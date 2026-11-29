@@ -2,6 +2,8 @@
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const api = window.cv;
+const tr = I18N.t;
+const needsKey = (m) => /ключ|key/i.test(m || '');
 
 const S = { settings: {}, jobs: new Map(), order: [], tools: {}, setup: {}, account: {}, detail: null };
 
@@ -14,7 +16,7 @@ function fmtTime(sec) {
 }
 function fmtSize(b) {
   if (b == null) return '…';
-  const u = ['Б', 'КБ', 'МБ', 'ГБ', 'ТБ'];
+  const u = [tr('Б'), tr('КБ'), tr('МБ'), tr('ГБ'), tr('ТБ')];
   let i = 0; while (b >= 1024 && i < u.length - 1) { b /= 1024; i++; }
   return (i >= 3 ? b.toFixed(1) : Math.round(b)).toString().replace('.', ',') + ' ' + u[i];
 }
@@ -73,19 +75,19 @@ function initComposer() {
     const r = await api.call('job:add-url', { url, phone: true });
     if (r.ok && r.existing) { $('#url').value = ''; openQr(r.id); }
     else if (r.ok && r.watchNow) { $('#url').value = ''; openQr(r.id, 'lan'); }
-    else if (r.ok) { $('#url').value = ''; toast('Скачую звук і шукаю мати. QR-код з\'явиться сам, коли все буде готово.'); }
-    else { toast(r.message, 'bad'); if (/ключ/.test(r.message)) openDrawer(true); }
+    else if (r.ok) { $('#url').value = ''; toast(tr('Скачую звук і шукаю мати. QR-код з\'явиться сам, коли все буде готово.')); }
+    else { toast(r.message, 'bad'); if (needsKey(r.message)) openDrawer(true); }
   });
   $('#url').addEventListener('paste', () => setTimeout(() => { $('#checkResult').hidden = true; }, 0));
   $('#checkBtn').addEventListener('click', async () => {
     const url = $('#url').value.trim();
     const box = $('#checkResult');
     if (!url) { $('#url').focus(); return; }
-    box.hidden = false; box.className = 'check-result'; box.textContent = 'Перевіряю доступ до відео…';
+    box.hidden = false; box.className = 'check-result'; box.textContent = tr('Перевіряю доступ до відео…');
     const r = await api.call('yt:check-url', url, quality.get());
     if (r.ok) {
-      const pot = !S.settings.pot ? '' : r.pot ? ' Генератор PO-токенів підключено.' : '';
-      box.innerHTML = `${r.thumb && r.thumb !== 'NA' ? `<img src="${esc(r.thumb)}" alt="">` : ''}<div><b>${esc(r.title)}</b>Доступ є. Скачається ${esc(r.resolution)}${r.fps && r.fps !== 'NA' ? ', ' + esc(r.fps) + ' кадрів/с' : ''}, кодек ${esc(r.vcodec)}${r.duration ? ', ' + fmtTime(r.duration) : ''}.${pot}</div>`;
+      const pot = !S.settings.pot ? '' : r.pot ? ' ' + tr('Генератор PO-токенів підключено.') : '';
+      box.innerHTML = `${r.thumb && r.thumb !== 'NA' ? `<img src="${esc(r.thumb)}" alt="">` : ''}<div><b>${esc(r.title)}</b>${tr('Доступ є. Скачається {res}', { res: esc(r.resolution) })}${r.fps && r.fps !== 'NA' ? ', ' + tr('{fps} кадрів/с', { fps: esc(r.fps) }) : ''}, ${tr('кодек {c}', { c: esc(r.vcodec) })}${r.duration ? ', ' + fmtTime(r.duration) : ''}.${pot}</div>`;
     } else { box.className = 'check-result bad'; box.textContent = r.message; }
   });
   $('#addFileBtn').addEventListener('click', () => addFiles());
@@ -95,9 +97,9 @@ function initComposer() {
 async function addFiles(paths, clean = true) {
   const r = await api.call('job:add-files', paths || null);
   if (!r.ok || !r.ids) return;
-  if (!r.ids.length) return toast('Ці файли не схожі на відео чи аудіо.', 'bad');
-  if (!clean) return toast(r.ids.length > 1 ? 'Файли додано до списку' : 'Файл додано до списку');
-  if (!S.settings.groqKey) return toast('Файл додано. Щоб очистити, додайте ключ Groq.');
+  if (!r.ids.length) return toast(tr('Ці файли не схожі на відео чи аудіо.'), 'bad');
+  if (!clean) return toast(r.ids.length > 1 ? tr('Файли додано до списку') : tr('Файл додано до списку'));
+  if (!S.settings.groqKey) return toast(tr('Файл додано. Щоб очистити, додайте ключ Groq.'));
   for (const id of r.ids) {
     const j = S.jobs.get(id);
     if (j && (j.clean || ACTIVE.includes(j.status))) continue;   // уже очищений чи в роботі
@@ -111,17 +113,17 @@ function renderBanners() {
   const st = S.setup || {};
   if (st.running) {
     const pct = st.total ? Math.round((st.got / st.total) * 100) : 0;
-    const what = st.unpacking ? `розпаковую ${esc(st.label)}` : `завантажую ${esc(st.label)}${st.size ? ` (≈${st.size} МБ)` : ''}`;
-    out.push(`<div class="banner"><b>Перший запуск</b><span class="grow">Програма готує інструменти: ${what}. Це один раз, кілька хвилин.</span><div class="bar"><i style="width:${st.unpacking ? 100 : pct}%"></i></div></div>`);
+    const what = st.unpacking ? tr('розпаковую {x}', { x: esc(st.label) }) : tr('завантажую {x}', { x: esc(st.label) }) + (st.size ? ` (≈${st.size} ${tr('МБ')})` : '');
+    out.push(`<div class="banner"><b>${tr('Перший запуск')}</b><span class="grow">${tr('Програма готує інструменти: {what}. Це один раз, кілька хвилин.', { what })}</span><div class="bar"><i style="width:${st.unpacking ? 100 : pct}%"></i></div></div>`);
   } else if (st.error) {
-    out.push(`<div class="banner err"><span class="grow">Не вдалося завантажити інструменти: ${esc(st.error)}</span><button class="ghost" data-act="setup">Спробувати ще раз</button></div>`);
+    out.push(`<div class="banner err"><span class="grow">${tr('Не вдалося завантажити інструменти: {e}', { e: esc(st.error) })}</span><button class="ghost" data-act="setup">${tr('Спробувати ще раз')}</button></div>`);
   } else if (S.tools && S.tools.core && !S.tools.firefox && S.settings.account === 'firefox' && S.platform === 'win32') {
-    out.push(`<div class="banner"><span class="grow">Вбудований Firefox для входу не завантажився. Відео без входу скачуватимуться і так.</span><button class="ghost" data-act="setup">Докачати</button></div>`);
+    out.push(`<div class="banner"><span class="grow">${tr('Вбудований Firefox для входу не завантажився. Відео без входу скачуватимуться і так.')}</span><button class="ghost" data-act="setup">${tr('Докачати')}</button></div>`);
   }
-  if (st.running || (S.tools && !S.tools.core)) out.push(`<div class="banner"><span class="grow">Уже є тестова версія з папкою bin? Програма перенесе інструменти й вхід звідти замість завантаження.</span><button class="ghost" data-act="import">Вказати папку старої версії</button></div>`);
-  if (S.update && S.update.state === 'ready') out.push(`<div class="banner upd"><span class="grow"><b>Доступна нова версія ${esc(S.update.version)}.</b> Встановиться за кілька секунд, програма відкриється знову.</span><button class="primary" data-act="update">Перезапустити й оновити</button></div>`);
-  if (!S.settings.groqKey) out.push(`<div class="banner key"><span class="txt"><b>Ключ Groq</b> потрібен, щоб очищати відео від матів. Створіть його на <button class="link" data-href="https://console.groq.com/keys">console.groq.com/keys</button> і вставте сюди. Скачувати й дивитися можна і без нього.</span>
-    <form class="key-row" id="keyForm"><input id="keyInput" type="password" placeholder="gsk_…" spellcheck="false" autocomplete="off"><button class="primary" type="submit">Зберегти ключ</button></form><small id="keyMsg"></small></div>`);
+  if (st.running || (S.tools && !S.tools.core)) out.push(`<div class="banner"><span class="grow">${tr('Уже є тестова версія з папкою bin? Програма перенесе інструменти й вхід звідти замість завантаження.')}</span><button class="ghost" data-act="import">${tr('Вказати папку старої версії')}</button></div>`);
+  if (S.update && S.update.state === 'ready') out.push(`<div class="banner upd"><span class="grow"><b>${tr('Доступна нова версія {v}.', { v: esc(S.update.version) })}</b> ${tr('Встановиться за кілька секунд, програма відкриється знову.')}</span><button class="primary" data-act="update">${tr('Перезапустити й оновити')}</button></div>`);
+  if (!S.settings.groqKey) out.push(`<div class="banner key"><span class="txt"><b>${tr('Ключ Groq')}</b> ${tr('потрібен, щоб очищати відео від матів. Створіть його на')} <button class="link" data-href="https://console.groq.com/keys">console.groq.com/keys</button> ${tr('і вставте сюди. Скачувати й дивитися можна і без нього.')}</span>
+    <form class="key-row" id="keyForm"><input id="keyInput" type="password" placeholder="gsk_…" spellcheck="false" autocomplete="off"><button class="primary" type="submit">${tr('Зберегти ключ')}</button></form><small id="keyMsg"></small></div>`);
   const keep = document.activeElement && document.activeElement.id === 'keyInput' ? $('#keyInput').value : null;
   b.innerHTML = out.join('');
   if (keep !== null && $('#keyInput')) { $('#keyInput').value = keep; $('#keyInput').focus(); }
@@ -132,11 +134,11 @@ document.addEventListener('submit', async (e) => {
   const key = $('#keyInput').value.trim();
   const msg = $('#keyMsg');
   if (!key) { $('#keyInput').focus(); return; }
-  msg.className = ''; msg.textContent = 'Перевіряю ключ…';
+  msg.className = ''; msg.textContent = tr('Перевіряю ключ…');
   const r = await api.call('groq:verify', key);
   if (!r.ok) { msg.className = 'bad'; msg.textContent = r.message; return; }
   await saveSetting({ groqKey: key });
-  toast('Ключ збережено. Тепер відео можна очищати.');
+  toast(tr('Ключ збережено. Тепер відео можна очищати.'));
 });
 document.addEventListener('click', (e) => {
   const a = e.target.closest('[data-act]');
@@ -154,7 +156,8 @@ async function importOld() {
 }
 
 // ---------------------------------------------------------------- список
-const STATUS_TEXT = { queued: 'У черзі', downloading: '', downloaded: 'Скачано', waiting: 'Чекає на очищення', analyzing: '', rendering: '', done: '', error: '', stopped: 'Зупинено' };
+const STATUS_TEXT = { queued: 'У черзі', downloading: '', downloaded: 'Скачано', waiting: 'Чекає на очищення', analyzing: '', rendering: '', done: '', error: '', stopped: 'Зупинено' };   // i18n-keys
+const stTxt = (k) => (STATUS_TEXT[k] ? tr(STATUS_TEXT[k]) : '');   // i18n-keys
 const ACTIVE = ['downloading', 'analyzing', 'rendering', 'queued', 'waiting'];
 
 function jobRow(j) {
@@ -182,20 +185,20 @@ function updateRow(el, j) {
   if (j.thumb && j.thumb !== 'NA') { th.style.backgroundImage = `url("${j.thumb.replace(/"/g, '%22')}")`; th.classList.remove('file'); }
   else { th.classList.add('file'); th.dataset.ext = j.source ? (j.source.split('.').pop() || '').toUpperCase() : 'YouTube'; }
   th.innerHTML = j.duration ? `<span class="dur">${fmtTime(j.duration)}</span>` : '';
-  $('.job-title', el).textContent = j.title || j.url || 'Без назви';
+  $('.job-title', el).textContent = j.title || j.url || tr('Без назви');
   $('.job-title', el).title = j.title || '';
-  let stage = j.status === 'error' ? (j.error || 'Помилка') : (j.stage || STATUS_TEXT[j.status] || '');
+  let stage = j.status === 'error' ? (j.error || tr('Помилка')) : (j.stage || stTxt(j.status));
   if (j.status === 'done') {
     const n = j.mutedWords ?? j.cutCount;
-    stage = n ? `Очищено, приглушено слів: ${n}` : n === 0 ? 'Очищено, матів не знайдено' : 'Є очищена версія';
+    stage = n ? tr('Очищено, приглушено слів: {n}', { n }) : n === 0 ? tr('Очищено, матів не знайдено') : tr('Є очищена версія');
   }
-  if (j.status === 'downloaded') stage = j.phone && j.analyzed ? `Готово для телефона${j.mutedWords ? `, приглушиться слів: ${j.mutedWords}` : ', матів не знайдено'}`
-    : j.analyzed ? 'Розпізнано, файл ще не зібрано' : 'Не очищено';
+  if (j.status === 'downloaded') stage = j.phone && j.analyzed ? (j.mutedWords ? tr('Готово для телефона, приглушиться слів: {n}', { n: j.mutedWords }) : tr('Готово для телефона, матів не знайдено'))
+    : j.analyzed ? tr('Розпізнано, файл ще не зібрано') : tr('Не очищено');
   $('.job-stage', el).textContent = stage;
   const meta = [];
-  if (j.size) meta.push(`<span>Оригінал ${fmtSize(j.size)}</span>`);
-  if (j.cleanSize) meta.push(`<span class="cleaned">Очищене ${fmtSize(j.cleanSize)}</span>`);
-  if (j.source && !j.inLib) meta.push(`<span>Не з папки з відео</span>`);
+  if (j.size) meta.push(`<span>${tr('Оригінал {size}', { size: fmtSize(j.size) })}</span>`);
+  if (j.cleanSize) meta.push(`<span class="cleaned">${tr('Очищене {size}', { size: fmtSize(j.cleanSize) })}</span>`);
+  if (j.source && !j.inLib) meta.push(`<span>${tr('Не з папки з відео')}</span>`);
   $('.job-meta', el).innerHTML = ACTIVE.includes(j.status) ? '' : meta.join('');
   const bar = $('.bar', el);
   const showBar = ['downloading', 'analyzing', 'rendering'].includes(j.status);
@@ -206,15 +209,15 @@ function updateRow(el, j) {
   if (!strip.hidden) strip.innerHTML = j.marks.map(([a, b]) => `<i style="left:${(a * 100).toFixed(3)}%;width:${Math.max(0, (b - a) * 100).toFixed(3)}%"></i>`).join('');
 
   const acts = [];
-  if (ACTIVE.includes(j.status)) acts.push(`<button class="ghost" data-a="stop">${['queued', 'waiting'].includes(j.status) ? 'Скасувати' : 'Зупинити'}</button>`);
+  if (ACTIVE.includes(j.status)) acts.push(`<button class="ghost" data-a="stop">${['queued', 'waiting'].includes(j.status) ? tr('Скасувати') : tr('Зупинити')}</button>`);
   else {
-    if (j.phone && j.analyzed && j.source) acts.push(`<button class="primary" data-a="phone">На телефон</button>`);
-    if (j.phone && !j.analyzed && j.source) acts.push(`<button class="primary" data-a="retry">Повторити</button>`);
-    if (j.source && !j.phone && ['downloaded', 'stopped', 'error'].includes(j.status)) acts.push(`<button class="ghost" data-a="clean">Очистити</button>`);
-    if (j.source && !j.phone) acts.push(`<button class="primary" data-a="open">Дивитися</button>`);
-    if (!j.source && ['error', 'stopped'].includes(j.status)) acts.push(`<button class="primary" data-a="retry">Повторити</button>`);
+    if (j.phone && j.analyzed && j.source) acts.push(`<button class="primary" data-a="phone">${tr('На телефон')}</button>`);
+    if (j.phone && !j.analyzed && j.source) acts.push(`<button class="primary" data-a="retry">${tr('Повторити')}</button>`);
+    if (j.source && !j.phone && ['downloaded', 'stopped', 'error'].includes(j.status)) acts.push(`<button class="ghost" data-a="clean">${tr('Очистити')}</button>`);
+    if (j.source && !j.phone) acts.push(`<button class="primary" data-a="open">${tr('Дивитися')}</button>`);
+    if (!j.source && ['error', 'stopped'].includes(j.status)) acts.push(`<button class="primary" data-a="retry">${tr('Повторити')}</button>`);
   }
-  acts.push(`<div class="more"><button class="icon-btn" data-a="menu" aria-label="Ще">⋯</button></div>`);
+  acts.push(`<div class="more"><button class="icon-btn" data-a="menu" aria-label="${tr('Ще')}">⋯</button></div>`);
   const sig = acts.join('');
   const box = $('.job-actions', el);
   if (box.dataset.sig !== sig) { box.innerHTML = sig; box.dataset.sig = sig; }
@@ -232,7 +235,7 @@ function renderJobs() {
   const total = S.jobs.size;
   $('#libCount').textContent = total ? String(total) : '';
   $('#empty').hidden = ids.length > 0 || !$('#subs').hidden;
-  $('#emptyText').textContent = total ? 'Нічого не знайдено.' : 'Тут з\'являться відео з вашої папки. Вставте посилання вище або перетягніть файл у вікно.';
+  $('#emptyText').textContent = total ? tr('Нічого не знайдено.') : tr('Тут з\'являться відео з вашої папки. Вставте посилання вище або перетягніть файл у вікно.');
   const existing = new Map($$('.job', list).map((el) => [el.dataset.id, el]));
   let prev = null;
   for (const id of ids) {
@@ -265,23 +268,23 @@ async function onRowClick(e) {
   if (act === 'phone') openQr(j.id);
   if (act === 'clean' || act === 'retry') {
     const r = await api.call(act === 'clean' ? 'job:clean' : 'job:retry', j.id);
-    if (!r.ok && r.message) { toast(r.message, 'bad'); if (/ключ/.test(r.message)) openDrawer(true); }
+    if (!r.ok && r.message) { toast(r.message, 'bad'); if (needsKey(r.message)) openDrawer(true); }
   }
   if (act === 'menu') {
     closeMenus();
     const m = document.createElement('div');
     m.className = 'menu';
     const items = [];
-    if (j.source && (j.vid || j.analyzed)) items.push(['phone', 'На телефон']);
-    if (j.phone && j.source) items.push(['open', 'Переглянути знайдені слова']);
-    if (j.source) items.push(['player', 'Відкрити в плеєрі']);
-    if (j.clean || j.source) items.push(['reveal', 'Показати у папці']);
-    if (j.source && j.analyzed && (!j.cleanUrl || j.needsRerender) && !ACTIVE.includes(j.status)) items.push(['render', 'Створити очищений файл']);
-    if (j.source && !ACTIVE.includes(j.status) && j.status === 'done') items.push(['reclean', 'Очистити заново']);
-    if (j.url || j.vid) items.push(['copy', 'Скопіювати посилання']);
+    if (j.source && (j.vid || j.analyzed)) items.push(['phone', tr('На телефон')]);
+    if (j.phone && j.source) items.push(['open', tr('Переглянути знайдені слова')]);
+    if (j.source) items.push(['player', tr('Відкрити в плеєрі')]);
+    if (j.clean || j.source) items.push(['reveal', tr('Показати у папці')]);
+    if (j.source && j.analyzed && (!j.cleanUrl || j.needsRerender) && !ACTIVE.includes(j.status)) items.push(['render', tr('Створити очищений файл')]);
+    if (j.source && !ACTIVE.includes(j.status) && j.status === 'done') items.push(['reclean', tr('Очистити заново')]);
+    if (j.url || j.vid) items.push(['copy', tr('Скопіювати посилання')]);
     if (!ACTIVE.includes(j.status)) {
-      if (j.source && j.inLib) items.push(['delete', 'Видалити файли…', 'danger']);
-      else items.push(['remove', 'Прибрати зі списку', 'danger']);
+      if (j.source && j.inLib) items.push(['delete', tr('Видалити файли…'), 'danger']);
+      else items.push(['remove', tr('Прибрати зі списку'), 'danger']);
     }
     m.innerHTML = items.map(([k, t, c]) => `<button data-m="${k}" class="${c || ''}">${t}</button>`).join('');
     a.parentElement.append(m);
@@ -294,31 +297,31 @@ async function onRowClick(e) {
       if (k === 'reveal') api.call('reveal', j.id);
       if (k === 'render') { const r = await api.call('job:render', j.id); if (!r.ok && r.message) toast(r.message, 'bad'); }
       if (k === 'delete') {
-        const what = j.clean ? 'оригінал і очищену версію' : 'файл';
-        if (!confirm(`Перемістити в кошик ${what}?\n\n${j.title}`)) return;
+        if (!confirm((j.clean ? tr('Перемістити в кошик оригінал і очищену версію?') : tr('Перемістити в кошик файл?')) + `\n\n${j.title}`)) return;
         const r = await api.call('job:delete-files', j.id);
-        if (!r.ok && r.message) toast(r.message, 'bad'); else toast('Переміщено в кошик');
+        if (!r.ok && r.message) toast(r.message, 'bad'); else toast(tr('Переміщено в кошик'));
       }
       if (k === 'reclean') {
-        if (!confirm('Знайти мати заново з поточними налаштуваннями? Ручні зміни у списку слів буде скинуто. Розпізнаний текст береться з кешу, Groq повторно не платиться.')) return;
+        if (!confirm(tr('Знайти мати заново з поточними налаштуваннями? Ручні зміни у списку слів буде скинуто. Розпізнаний текст береться з кешу, Groq повторно не платиться.'))) return;
         const r = await api.call('job:clean', j.id); if (!r.ok && r.message) toast(r.message, 'bad'); }
-      if (k === 'copy') { navigator.clipboard.writeText(j.url || 'https://www.youtube.com/watch?v=' + j.vid); toast('Посилання скопійовано'); }
-      if (k === 'remove') { const r = await api.call('job:remove', j.id); if (!r.ok && r.message) toast(r.message, 'bad'); else toast('Прибрано зі списку. Файли залишились у папці.'); }
+      if (k === 'copy') { navigator.clipboard.writeText(j.url || 'https://www.youtube.com/watch?v=' + j.vid); toast(tr('Посилання скопійовано')); }
+      if (k === 'remove') { const r = await api.call('job:remove', j.id); if (!r.ok && r.message) toast(r.message, 'bad'); else toast(tr('Прибрано зі списку. Файли залишились у папці.')); }
     });
   }
 }
 
 // ---------------------------------------------------------------- перегляд і правка
-const KIND = { strong: 'мат', mild: 'грубе слово', custom: 'ваше слово', masked: 'замасковане сервісом', manual: 'додано вручну' };
+const KIND = { strong: 'мат', mild: 'грубе слово', custom: 'ваше слово', masked: 'замасковане сервісом', manual: 'додано вручну' };   // i18n-keys
+const kindTxt = (k) => (KIND[k] ? tr(KIND[k]) : k);   // i18n-keys
 let viewMode;
 const D = { job: null, hits: [], words: [], dirty: false, raf: 0, wordEls: [], hitByWord: new Map() };
 
 async function openDetail(id) {
   const r = await api.call('job:detail', id);
-  if (!r.ok) return toast('Не вдалося відкрити', 'bad');
+  if (!r.ok) return toast(tr('Не вдалося відкрити'), 'bad');
   D.job = r.job; D.hits = r.hits.map((h) => ({ ...h })); D.words = r.words || []; D.dirty = false; D.lastHitCount = r.job.hitCount;
   S.detail = id;
-  if (r.retimed) toast('Виправлено зсув часу: у звуці цього файлу є пропуски, тому старий очищений файл глушив не там. Натисніть «Створити очищений файл», щоб зібрати його заново.');
+  if (r.retimed) toast(tr('Виправлено зсув часу: у звуці цього файлу є пропуски, тому старий очищений файл глушив не там. Натисніть «Створити очищений файл», щоб зібрати його заново.'));
   $('#dTitle').textContent = D.job.title || '';
   $('#detail').hidden = false;
   const startMode = D.job.cleanUrl && !r.retimed ? 'clean' : D.hits.length ? 'preview' : 'orig';
@@ -335,7 +338,7 @@ async function refreshDetailData() {
   renderHits(); renderTranscript(); renderTimeline();
 }
 function closeDetail() {
-  if (D.dirty && !confirm('Зміни ще не збережено у файл. Вийти без збереження?')) return;
+  if (D.dirty && !confirm(tr('Зміни ще не збережено у файл. Вийти без збереження?'))) return;
   $('#video').pause(); $('#video').removeAttribute('src'); $('#video').load();
   cancelAnimationFrame(D.raf);
   $('#detail').hidden = true; S.detail = null;
@@ -350,7 +353,7 @@ function setView(mode, initial) {
   if (!src) {
     v.removeAttribute('src'); v.load();
     $('#playerError').hidden = false;
-    $('#playerError').firstChild.textContent = mode === 'clean' ? 'Очищений файл ще не створено. ' : 'Оригінальний файл не знайдено. ';
+    $('#playerError').firstChild.textContent = (mode === 'clean' ? tr('Очищений файл ще не створено.') : tr('Оригінальний файл не знайдено.')) + ' ';
     return;
   }
   if (v.dataset.src !== src) {
@@ -358,8 +361,8 @@ function setView(mode, initial) {
     v.addEventListener('loadedmetadata', () => { v.currentTime = t; if (playing) v.play(); }, { once: true });
   }
   $('#dStatus').textContent = mode === 'preview'
-    ? 'Перегляд зі змінами: грає оригінал, програма глушить позначені слова на льоту. Щоб отримати файл, натисніть «Створити очищений файл».'
-    : mode === 'clean' ? 'Готовий файл, саме він піде на телефон.' : 'Оригінал без змін.';
+    ? tr('Перегляд зі змінами: грає оригінал, програма глушить позначені слова на льоту. Щоб отримати файл, натисніть «Створити очищений файл».')
+    : mode === 'clean' ? tr('Готовий файл, саме він піде на телефон.') : tr('Оригінал без змін.');
 }
 
 function intervals() {
@@ -391,25 +394,25 @@ function renderTimeline() {
 
 function renderHits() {
   const ol = $('#hits');
-  $('#hitCount').textContent = D.hits.length ? `${D.hits.filter((h) => h.on).length} з ${D.hits.length}` : '';
+  $('#hitCount').textContent = D.hits.length ? tr('{a} з {b}', { a: D.hits.filter((h) => h.on).length, b: D.hits.length }) : '';
   if (!D.hits.length) {
     const j = S.jobs.get(D.job.id) || D.job;
     ol.innerHTML = D.words.length
-      ? '<li class="hits-empty">Матів не знайдено. Якщо щось пропущено, знайдіть слово у вкладці «Увесь текст» і двічі клацніть його.</li>'
-      : `<li class="hits-empty">Це відео ще не очищено.${ACTIVE.includes(j.status) ? ` ${esc(j.stage || '')}` : `<br><button class="primary" data-a="detail-clean">Очистити від матів</button>`}</li>`;
+      ? `<li class="hits-empty">${tr('Матів не знайдено. Якщо щось пропущено, знайдіть слово у вкладці «Увесь текст» і двічі клацніть його.')}</li>`
+      : `<li class="hits-empty">${tr('Це відео ще не очищено.')}${ACTIVE.includes(j.status) ? ` ${esc(j.stage || '')}` : `<br><button class="primary" data-a="detail-clean">${tr('Очистити від матів')}</button>`}</li>`;
     return;
   }
   ol.innerHTML = D.hits.map((h, i) => `
     <li data-i="${i}" class="${h.on ? '' : 'off'}">
       <span class="t">${fmtTime(h.s)}</span>
-      <span><span class="w">${esc(h.w)}</span><span class="k">${KIND[h.kind] || h.kind}</span></span>
-      <label class="switch" title="${h.on ? 'Приглушується' : 'Не приглушується'}"><input type="checkbox" ${h.on ? 'checked' : ''}><span></span></label>
+      <span><span class="w">${esc(h.w)}</span><span class="k">${kindTxt(h.kind)}</span></span>
+      <label class="switch" title="${h.on ? tr('Приглушується') : tr('Не приглушується')}"><input type="checkbox" ${h.on ? 'checked' : ''}><span></span></label>
     </li>`).join('');
 }
 $('#hits').addEventListener('click', async (e) => {
   if (e.target.closest('[data-a="detail-clean"]')) {
     const r = await api.call('job:clean', D.job.id);
-    if (!r.ok && r.message) { toast(r.message, 'bad'); if (/ключ/.test(r.message)) openDrawer(true); }
+    if (!r.ok && r.message) { toast(r.message, 'bad'); if (needsKey(r.message)) openDrawer(true); }
     return;
   }
   const li = e.target.closest('li[data-i]');
@@ -427,7 +430,7 @@ function renderTranscript() {
   box.textContent = '';
   D.wordEls = [];
   D.hitByWord = new Map(D.hits.map((h) => [h.i, h]));
-  if (!D.words.length) { box.innerHTML = '<p class="hint">Текст з\'явиться після розпізнавання.</p>'; return; }
+  if (!D.words.length) { box.innerHTML = `<p class="hint">${tr('Текст з\'явиться після розпізнавання.')}</p>`; return; }
   const frag = document.createDocumentFragment();
   let p = null, last = -10;
   D.words.forEach((w, i) => {
@@ -477,26 +480,26 @@ function updateSave() {
   const busy = ACTIVE.includes(j.status);
   const btn = $('#dSave');
   $('#dStop').hidden = !busy;
-  $('#dStop').textContent = ['queued', 'waiting'].includes(j.status) ? 'Скасувати' : 'Зупинити';
+  $('#dStop').textContent = ['queued', 'waiting'].includes(j.status) ? tr('Скасувати') : tr('Зупинити');
   if (j.phone) {
     // «на телефон»: зміни глушить плеєр, файл - лише на вимогу
     btn.disabled = busy || !D.dirty;
-    btn.textContent = busy ? (j.stage || 'Обробляю…') : D.dirty ? 'Зберегти зміни' : 'Збережено';
+    btn.textContent = busy ? (j.stage || tr('Обробляю…')) : D.dirty ? tr('Зберегти зміни') : tr('Збережено');
     $('#dRender').hidden = busy || (!!j.cleanUrl && !j.needsRerender) || !j.analyzed;
     return;
   }
   $('#dRender').hidden = true;
   const fresh = !!j.cleanUrl && !j.needsRerender;
   btn.disabled = busy || (!D.dirty && fresh) || (!j.analyzed && !D.dirty);
-  btn.textContent = busy ? (j.stage || 'Обробляю…') : !fresh ? 'Створити очищений файл' : D.dirty ? 'Зберегти зміни у файл' : 'Збережено';
+  btn.textContent = busy ? (j.stage || tr('Обробляю…')) : !fresh ? tr('Створити очищений файл') : D.dirty ? tr('Зберегти зміни у файл') : tr('Збережено');
 }
 $('#dStop').addEventListener('click', () => api.call('job:stop', D.job.id));
 $('#dRender').addEventListener('click', async () => {
-  if (D.dirty) { const s = await api.call('job:save-hits', D.job.id, D.hits); if (!s.ok) return toast(s.message || 'Не вдалося зберегти', 'bad'); D.dirty = false; }
+  if (D.dirty) { const s = await api.call('job:save-hits', D.job.id, D.hits); if (!s.ok) return toast(s.message || tr('Не вдалося зберегти'), 'bad'); D.dirty = false; }
   const r = await api.call('job:render', D.job.id);
-  if (!r.ok) return toast(r.message || 'Не вдалося', 'bad');
+  if (!r.ok) return toast(r.message || tr('Не вдалося'), 'bad');
   updateSave();
-  toast('Збираю очищений файл. Можна повернутися до списку.');
+  toast(tr('Збираю очищений файл. Можна повернутися до списку.'));
 });
 function seek(t, play) {
   const v = $('#video');
@@ -513,7 +516,7 @@ $('#timeline').addEventListener('click', (e) => {
 $('#video').addEventListener('error', () => {
   if (!$('#video').getAttribute('src')) return;
   $('#playerError').hidden = false;
-  $('#playerError').firstChild.textContent = 'Цей файл не відтворюється у вбудованому плеєрі. ';
+  $('#playerError').firstChild.textContent = tr('Цей файл не відтворюється у вбудованому плеєрі.') + ' ';
 });
 $('#openExternal').addEventListener('click', () => api.call('open-player', D.job.id, viewMode.get() === 'clean' ? 'clean' : 'orig'));
 $('#backBtn').addEventListener('click', closeDetail);
@@ -524,9 +527,9 @@ $('#dSave').addEventListener('click', async () => {
   // плеєр тримає відкритим готовий файл; на Windows його тоді не вийде замінити
   if (viewMode.get() === 'clean') { viewMode.set('preview'); setView('preview'); }
   const r = await api.call('job:save-hits', D.job.id, D.hits);
-  if (!r.ok) return toast(r.message || 'Не вдалося зберегти', 'bad');
+  if (!r.ok) return toast(r.message || tr('Не вдалося зберегти'), 'bad');
   D.dirty = false; updateSave();
-  toast(r.phone ? 'Збережено. На телефоні буде так само: відскануйте QR ще раз.' : 'Збираю очищений файл. Можна повернутися до списку.');
+  toast(r.phone ? tr('Збережено. На телефоні буде так само: відскануйте QR ще раз.') : tr('Збираю очищений файл. Можна повернутися до списку.'));
 });
 // лише вкладки перегляду («Знайдені» / «Увесь текст»); у налаштуваннях - свої вкладки
 $$('.side .tabs button').forEach((b) => b.addEventListener('click', () => {
@@ -546,8 +549,8 @@ const SUBS = { channel: null, items: [], loading: false, channels: new Map() };
 function ago(ts) {
   if (!ts) return '';
   const d = (Date.now() / 1000 - ts) / 86400;
-  if (d < 1) { const h = Math.max(1, Math.round(d * 24)); return `${h} год тому`; }
-  if (d < 30) return `${Math.round(d)} дн тому`;
+  if (d < 1) { const h = Math.max(1, Math.round(d * 24)); return tr('{n} год тому', { n: h }); }
+  if (d < 30) return tr('{n} дн тому', { n: Math.round(d) });
   return new Date(ts * 1000).toLocaleDateString('uk-UA');
 }
 function showView(v) {
@@ -562,7 +565,7 @@ let feedReq = 0;
 async function loadFeed(force) {
   const my = ++feedReq;
   SUBS.loading = true;
-  $('#subsList').innerHTML = `<p class="subs-msg">${SUBS.channel ? 'Завантажую відео каналу…' : 'Завантажую стрічку підписок…'}</p>`;
+  $('#subsList').innerHTML = `<p class="subs-msg">${SUBS.channel ? tr('Завантажую відео каналу…') : tr('Завантажую стрічку підписок…')}</p>`;
   const r = await api.call('yt:feed', { channelUrl: SUBS.channel, force: !!force });
   if (my !== feedReq) return;   // поки чекали, вибрали інший канал
   SUBS.loading = false;
@@ -578,9 +581,9 @@ function renderChips() {
   const saved = S.settings.channels || [];
   const all = new Map(saved.map((c) => [c.url, { ...c, saved: true }]));
   [...SUBS.channels.values()].sort((a, b) => b.n - a.n).slice(0, 14).forEach((c) => { if (!all.has(c.url)) all.set(c.url, c); });
-  const chips = [`<button class="chip ${SUBS.channel ? '' : 'on'}" data-ch="">Усі підписки</button>`];
+  const chips = [`<button class="chip ${SUBS.channel ? '' : 'on'}" data-ch="">${tr('Усі підписки')}</button>`];
   for (const c of all.values()) chips.push(`<button class="chip ${SUBS.channel === c.url ? 'on' : ''}" data-ch="${esc(c.url)}" title="${esc(c.url)}">${esc(c.name)}</button>`);
-  chips.push(`<button class="chip add" data-ch="+">Додати канал</button>`);
+  chips.push(`<button class="chip add" data-ch="+">${tr('Додати канал')}</button>`);
   $('#chips').innerHTML = chips.join('');
 }
 $('#chips').addEventListener('click', async (e) => {
@@ -596,7 +599,7 @@ function showAddChannel() {
   if ($('#chAdd')) { $('#chAdd input').focus(); return; }
   const f = document.createElement('form');
   f.id = 'chAdd'; f.className = 'ch-add';
-  f.innerHTML = '<input type="text" placeholder="Посилання на канал або @назва" spellcheck="false"><button class="ghost" type="submit">Додати</button>';
+  f.innerHTML = `<input type="text" placeholder="${tr('Посилання на канал або @назва')}" spellcheck="false"><button class="ghost" type="submit">${tr('Додати')}</button>`;
   $('#chips').after(f);
   const inp = $('input', f); inp.focus();
   inp.addEventListener('keydown', (e) => { if (e.key === 'Escape') f.remove(); });
@@ -608,7 +611,7 @@ function showAddChannel() {
     let u = null;
     try { u = new URL(url); } catch { }
     const okPath = u && /^(www\.|m\.)?youtube\.com$/.test(u.hostname) && /^\/(@[\w.-]+|channel\/[\w-]+|c\/[^/]+|user\/[^/]+)/.test(u.pathname);
-    if (!okPath) return toast('Це не схоже на посилання на канал YouTube. Приклад: https://www.youtube.com/@назва', 'bad');
+    if (!okPath) return toast(tr('Це не схоже на посилання на канал YouTube. Приклад: https://www.youtube.com/@назва'), 'bad');
     url = 'https://www.youtube.com' + u.pathname.replace(/\/+(videos|streams|featured|shorts|live)?\/?$/, '');
     const name = (/\/(@[\w.-]+)/.exec(url) || [])[1] || decodeURIComponent(url.split('/').pop());
     const channels = (S.settings.channels || []).filter((c) => c.url !== url).concat([{ name, url }]);
@@ -618,20 +621,20 @@ function showAddChannel() {
   });
 }
 function renderFeed() {
-  if (!SUBS.items.length) { $('#subsList').innerHTML = '<p class="subs-msg">Нових відео не знайдено. Відео лише для спонсорів з\'являються тут, якщо ви увійшли акаунтом зі спонсорством; приватних YouTube не показує.</p>'; return; }
+  if (!SUBS.items.length) { $('#subsList').innerHTML = `<p class="subs-msg">${tr('Нових відео не знайдено. Відео лише для спонсорів з\'являються тут, якщо ви увійшли акаунтом зі спонсорством; приватних YouTube не показує.')}</p>`; return; }
   const libVids = new Set([...S.jobs.values()].filter((j) => j.vid).map((j) => j.vid));
   $('#subsList').innerHTML = SUBS.items.map((x) => {
     const badges = [];
-    if (x.availability === 'subscriber_only') badges.push('<span class="badge">Для спонсорів</span>');
-    if (x.live === 'is_live') badges.push('<span class="badge">Наживо</span>');
-    else if (x.live === 'is_upcoming') badges.push('<span class="badge">Запланована трансляція</span>');
-    else if (x.live === 'was_live') badges.push('<span>Запис трансляції</span>');
+    if (x.availability === 'subscriber_only') badges.push(`<span class="badge">${tr('Для спонсорів')}</span>`);
+    if (x.live === 'is_live') badges.push(`<span class="badge">${tr('Наживо')}</span>`);
+    else if (x.live === 'is_upcoming') badges.push(`<span class="badge">${tr('Запланована трансляція')}</span>`);
+    else if (x.live === 'was_live') badges.push(`<span>${tr('Запис трансляції')}</span>`);
     const inLib = libVids.has(x.vid);
     return `<article class="sv" data-vid="${esc(x.vid)}">
       <div class="thumb" style="background-image:url('https://i.ytimg.com/vi/${esc(x.vid)}/mqdefault.jpg')">${x.duration ? `<span class="dur">${fmtTime(x.duration)}</span>` : ''}</div>
       <h4 title="${esc(x.title)}">${esc(x.title)}</h4>
       <div class="ch">${x.channel && !SUBS.channel ? `<span>${esc(x.channel)}</span>` : ''}${x.ts ? `<span>${ago(x.ts)}</span>` : ''}${badges.join('')}</div>
-      <div class="acts">${inLib ? '<button class="ghost" data-s="lib">У бібліотеці</button>' : '<button class="ghost" data-s="dl">Скачати</button>'}<button class="primary" data-s="phone">На телефон</button></div>
+      <div class="acts">${inLib ? `<button class="ghost" data-s="lib">${tr('У бібліотеці')}</button>` : `<button class="ghost" data-s="dl">${tr('Скачати')}</button>`}<button class="primary" data-s="phone">${tr('На телефон')}</button></div>
     </article>`;
   }).join('');
 }
@@ -646,10 +649,10 @@ $('#subsList').addEventListener('click', async (e) => {
     const existing = [...S.jobs.values()].find((x) => x.vid === vid && x.analyzed);
     if (act === 'phone' && existing) return openQr(existing.id);
     const r = await api.call('job:add-url', act === 'phone' ? { url, phone: true } : { url, quality: quality.get(), autoClean: $('#autoClean').checked });
-    if (!r.ok) { toast(r.message, 'bad'); if (/ключ/.test(r.message || '')) openDrawer(true); return; }
+    if (!r.ok) { toast(r.message, 'bad'); if (needsKey(r.message)) openDrawer(true); return; }
     if (r.existing) return openQr(r.id);
     if (act === 'phone' && r.watchNow) return openQr(r.id, 'lan');
-    toast(act === 'phone' ? 'Готую для телефона: QR-код з\'явиться сам.' : 'Додано до скачування');
+    toast(act === 'phone' ? tr('Готую для телефона: QR-код з\'явиться сам.') : tr('Додано до скачування'));
     b.disabled = true;
   }
 });
@@ -661,28 +664,28 @@ async function openQr(id, mode) {
   const j = S.jobs.get(id) || {};
   $('#qrWrap').hidden = false;
   $('#qrName').textContent = j.title || '';
-  $('#qrImg').removeAttribute('src'); $('#qrMsg').textContent = 'Готую QR-код…';
+  $('#qrImg').removeAttribute('src'); $('#qrMsg').textContent = tr('Готую QR-код…');
   const r = await api.call('phone:qr', id, mode);
   if (qrJob !== id) return;
   qrMode.set(r.mode);
   qrUrl = r.url || '';
-  if (r.qr) { $('#qrImg').src = r.qr; $('#qrMsg').textContent = ''; } else { $('#qrImg').removeAttribute('src'); $('#qrMsg').textContent = r.message || 'Не вдалося створити QR-код.'; }
+  if (r.qr) { $('#qrImg').src = r.qr; $('#qrMsg').textContent = ''; } else { $('#qrImg').removeAttribute('src'); $('#qrMsg').textContent = r.message || tr('Не вдалося створити QR-код.'); }
   const lines = [];
   if (r.mode === 'yt') {
-    lines.push('Наведіть камеру телефона на код: відео відкриється в плеєрі YouTube, а програма глушитиме мати. З ноутбука нічого не передається, ноутбук можна навіть вимкнути.');
-    if (r.embeddable === false || /subscriber_only|needs_auth|private/.test(r.availability || '')) lines.push('Схоже, YouTube не дасть показати це відео поза своїм сайтом. Якщо не запрацює, виберіть «Через ноутбук».');
+    lines.push(tr('Наведіть камеру телефона на код: відео відкриється в плеєрі YouTube, а програма глушитиме мати. З ноутбука нічого не передається, ноутбук можна навіть вимкнути.'));
+    if (r.embeddable === false || /subscriber_only|needs_auth|private/.test(r.availability || '')) lines.push(tr('Схоже, YouTube не дасть показати це відео поза своїм сайтом. Якщо не запрацює, виберіть «Через ноутбук».'));
   } else {
-    if (r.live) lines.push('Можна сканувати вже зараз: відео почне грати за кілька секунд, поки воно ще качається. Місця, які програма ще не перевірила, йдуть без звуку.');
-    lines.push('Телефон має бути в тій самій мережі Wi-Fi, що й ноутбук, а програма відкрита. Інтернет-трафік з ноутбука на телефон не витрачається.');
-    lines.push('Якщо Windows запитає про брандмауер, дозвольте доступ. Якщо телефон не відкриває сторінку, у Windows для цієї мережі має бути вибрано «Приватна мережа».');
+    if (r.live) lines.push(tr('Можна сканувати вже зараз: відео почне грати за кілька секунд, поки воно ще качається. Місця, які програма ще не перевірила, йдуть без звуку.'));
+    lines.push(tr('Телефон має бути в тій самій мережі Wi-Fi, що й ноутбук, а програма відкрита. Інтернет-трафік з ноутбука на телефон не витрачається.'));
+    lines.push(tr('Якщо Windows запитає про брандмауер, дозвольте доступ. Якщо телефон не відкриває сторінку, у Windows для цієї мережі має бути вибрано «Приватна мережа».'));
     if (r.live) { /* поки відео готується, програма сама вирішить: плеєр YouTube чи файл з ноутбука */ }
-    else if (r.audioOnly && !r.canYt) lines.push('Для цього файлу є лише звук.');
-    else if (r.audioOnly) lines.push('Відео гратиме з YouTube, а ноутбук передаватиме лише таймкоди матів.');
-    if (r.ips && r.ips.length > 1) lines.push('Якщо не відкривається, можливо, ноутбук у кількох мережах: адреси ' + r.ips.join(', ') + '.');
+    else if (r.audioOnly && !r.canYt) lines.push(tr('Для цього файлу є лише звук.'));
+    else if (r.audioOnly) lines.push(tr('Відео гратиме з YouTube, а ноутбук передаватиме лише таймкоди матів.'));
+    if (r.ips && r.ips.length > 1) lines.push(tr('Якщо не відкривається, можливо, ноутбук у кількох мережах: адреси {ips}.', { ips: r.ips.join(', ') }));
   }
-  if (!r.analyzed && !r.live) lines.push('Відео ще не очищено, тож мати не глушитимуться.');
+  if (!r.analyzed && !r.live) lines.push(tr('Відео ще не очищено, тож мати не глушитимуться.'));
   else if (!r.analyzed) { /* перевіряється на льоту */ }
-  else lines.push(r.hits ? `Приглушиться місць: ${r.hits}.` : 'Матів не знайдено.');
+  else lines.push(r.hits ? tr('Приглушиться місць: {n}.', { n: r.hits }) : tr('Матів не знайдено.'));
   $('#qrHint').textContent = lines.join(' ');
   $('#qrCopy').hidden = !qrUrl;
 }
@@ -700,20 +703,20 @@ let segReplace, segFormat, segPhoneH;
 function fillDrawer() {
   const s = S.settings;
   $('#sKey').value = s.groqKey || '';
-  $('#sModel').value = s.model; $('#sLang').value = s.language;
+  $('#sModel').value = s.model; $('#sLang').value = s.language; $('#sUiLang').value = I18N.lang();
   $('#sMild').checked = !!s.mild; $('#sCustom').value = s.customWords || '';
   segReplace.set(s.replaceWith); segFormat.set(s.cleanFormat);
-  $('#sPad').value = s.padBefore; $('#padVal').textContent = s.padBefore + ' мс';
+  $('#sPad').value = s.padBefore; $('#padVal').textContent = s.padBefore + ' ' + tr('мс');
   $('#sCompat').checked = !!s.phoneCompat;
   $('#sAccount').value = s.account; $('#cookiesRow').hidden = s.account !== 'cookies'; $('#sCookies').value = s.cookiesFile || '';
   renderStorage(); api.call('storage').then((st) => { if (st) { S.storage = st; renderStorage(); } });
   $('#sCareful').checked = !!s.careful; $('#sPot').checked = !!s.pot; $('#sProxy').value = s.proxy || '';
   $('#sLan').checked = s.lan !== false;
   segPhoneH.set(String(s.phoneHeight || 720));
-  $('#sYtPad').value = s.ytPad ?? 120; $('#ytPadVal').textContent = (s.ytPad ?? 120) + ' мс';
+  $('#sYtPad').value = s.ytPad ?? 120; $('#ytPadVal').textContent = (s.ytPad ?? 120) + ' ' + tr('мс');
   fillLanInfo(); renderUpdate();
   const t = S.tools || {};
-  $('#toolsInfo').textContent = `Версія ${S.version}. Інструменти ${t.core ? 'готові' : 'ще не завантажені'}, генератор PO-токенів ${t.pot ? 'є' : 'відсутній'}, вбудований Firefox ${t.firefox ? 'є' : 'відсутній'}.`;
+  $('#toolsInfo').textContent = [tr('Версія {v}.', { v: S.version }), t.core ? tr('Інструменти готові.') : tr('Інструменти ще не завантажені.'), t.pot ? tr('Генератор PO-токенів є.') : tr('Генератора PO-токенів немає.'), t.firefox ? tr('Вбудований Firefox є.') : tr('Вбудованого Firefox немає.')].join(' ');
 }
 function showSettingsTab(tab) {
   $$('.drawer-tabs button').forEach((b) => b.classList.toggle('on', b.dataset.stab === tab));
@@ -731,7 +734,7 @@ function initDrawer() {
   $('#logBtn').addEventListener('click', () => api.call('open-log'));
   $('#checkUpd').addEventListener('click', async () => { S.update = await api.call('update:check'); renderUpdate(); });
   $('#sLan').addEventListener('change', (e) => saveSetting({ lan: e.target.checked }).then(fillLanInfo));
-  $('#sYtPad').addEventListener('input', (e) => { $('#ytPadVal').textContent = e.target.value + ' мс'; });
+  $('#sYtPad').addEventListener('input', (e) => { $('#ytPadVal').textContent = e.target.value + ' ' + tr('мс'); });
   $('#sYtPad').addEventListener('change', (e) => saveSetting({ ytPad: Number(e.target.value) }));
   segReplace = seg($('#sReplace'), 'silence', (v) => saveSetting({ replaceWith: v }));
   segFormat = seg($('#sFormat'), 'mp4', (v) => saveSetting({ cleanFormat: v }));
@@ -743,13 +746,15 @@ function initDrawer() {
   const bind = (sel, key, ev = 'change', map = (el) => el.value) => $(sel).addEventListener(ev, (e) => saveSetting({ [key]: map(e.target) }));
   bind('#sKey', 'groqKey', 'change', (el) => el.value.trim());
   bind('#sModel', 'model'); bind('#sLang', 'language');
+  // мова програми: зберігаємо й перезавантажуємо вікно, щоб усі тексти взяли нову мову
+  $('#sUiLang').addEventListener('change', async (e) => { await api.call('settings:set', { uiLang: e.target.value }); location.reload(); });
   bind('#sMild', 'mild', 'change', (el) => el.checked);
   bind('#sCustom', 'customWords');
   bind('#sCompat', 'phoneCompat', 'change', (el) => el.checked);
   bind('#sCareful', 'careful', 'change', (el) => el.checked);
   bind('#sPot', 'pot', 'change', (el) => el.checked);
   bind('#sProxy', 'proxy', 'change', (el) => el.value.trim());
-  $('#sPad').addEventListener('input', (e) => { $('#padVal').textContent = e.target.value + ' мс'; });
+  $('#sPad').addEventListener('input', (e) => { $('#padVal').textContent = e.target.value + ' ' + tr('мс'); });
   $('#sPad').addEventListener('change', (e) => saveSetting({ padBefore: Number(e.target.value), padAfter: Number(e.target.value) }));
   $('#sAccount').addEventListener('change', (e) => { $('#cookiesRow').hidden = e.target.value !== 'cookies'; saveSetting({ account: e.target.value }); });
   $('#pickCookies').addEventListener('click', async () => { const f = await api.call('pick-cookies'); if (f) { $('#sCookies').value = f; saveSetting({ cookiesFile: f }); } });
@@ -758,16 +763,16 @@ function initDrawer() {
   $('#verifyKey').addEventListener('click', async () => {
     const key = $('#sKey').value.trim();
     await saveSetting({ groqKey: key });
-    const st = $('#keyStatus'); st.className = ''; st.textContent = 'Перевіряю…';
+    const st = $('#keyStatus'); st.className = ''; st.textContent = tr('Перевіряю…');
     const r = await api.call('groq:verify', key);
     st.className = r.ok ? 'ok' : 'bad'; st.textContent = r.message;
   });
   $('#loginBtn').addEventListener('click', async () => { const r = await api.call('yt:login'); if (r && r.message) toast(r.message, r.ok ? '' : 'bad'); });
   $('#checkLoginBtn').addEventListener('click', () => api.call('yt:check-login'));
   $('#updateYt').addEventListener('click', async (e) => {
-    e.target.disabled = true; e.target.textContent = 'Оновлюю…';
+    e.target.disabled = true; e.target.textContent = tr('Оновлюю…');
     const r = await api.call('yt:update');
-    e.target.disabled = false; e.target.textContent = 'Оновити yt-dlp';
+    e.target.disabled = false; e.target.textContent = tr('Оновити yt-dlp');
     toast(r.message, r.ok ? '' : 'bad');
   });
   $('#openLog').addEventListener('click', () => api.call('open-log'));
@@ -779,33 +784,33 @@ function renderStorage() {
   $('#stVideoSize').textContent = st.videoDir === S.settings.outDir ? fmtSize(st.videoSize) : '…';
   $('#stDataDir').textContent = st.dataDir || S.home || '';
   $('#stDataSize').textContent = fmtSize(st.dataSize);
-  $('#libFolder').textContent = st.videoDir === S.settings.outDir && st.videoSize != null ? `Папка з відео: ${fmtSize(st.videoSize)}` : 'Папка з відео';
+  $('#libFolder').textContent = st.videoDir === S.settings.outDir && st.videoSize != null ? tr('Папка з відео: {size}', { size: fmtSize(st.videoSize) }) : tr('Папка з відео');
 }
 $('#libFolder').addEventListener('click', () => api.call('open-folder', 'video'));
 
 async function fillLanInfo() {
   const r = await api.call('phone:lan-info');
-  $('#lanInfo').textContent = !r || !r.enabled ? 'Вимкнено: телефон дивитиметься лише відео, доступні в плеєрі YouTube.'
-    : !r.addresses.length ? 'Ноутбук зараз не підключений до мережі Wi-Fi чи Ethernet.'
-    : `Адреса ноутбука в мережі: ${r.addresses.join(', ')}, порт ${r.port}.${r.running ? '' : ' Сервер запуститься, коли вперше покажете QR «Через ноутбук».'}`;
+  $('#lanInfo').textContent = !r || !r.enabled ? tr('Вимкнено: телефон дивитиметься лише відео, доступні в плеєрі YouTube.')
+    : !r.addresses.length ? tr('Ноутбук зараз не підключений до мережі Wi-Fi чи Ethernet.')
+    : tr('Адреса ноутбука в мережі: {ips}, порт {port}.', { ips: r.addresses.join(', '), port: r.port }) + (r.running ? '' : ' ' + tr('Сервер запуститься, коли вперше покажете QR «Через ноутбук».'));
 }
 
 // ---------------------------------------------------------------- оновлення
 function renderUpdate() {
   const u = S.update || {};
   const info = $('#updInfo');
-  if (info) info.textContent = !S.packaged ? 'Автооновлення працює у встановленій версії.'
-    : u.state === 'checking' ? 'Перевіряю оновлення…'
-    : u.state === 'latest' ? 'У вас найновіша версія.'
-    : u.state === 'downloading' ? `Завантажую версію ${u.version}: ${u.pct || 0}%`
-    : u.state === 'ready' ? `Версія ${u.version} готова до встановлення.`
-    : u.state === 'error' ? 'Не вдалося перевірити оновлення: ' + (u.message || '') : '';
+  if (info) info.textContent = !S.packaged ? tr('Автооновлення працює у встановленій версії.')
+    : u.state === 'checking' ? tr('Перевіряю оновлення…')
+    : u.state === 'latest' ? tr('У вас найновіша версія.')
+    : u.state === 'downloading' ? tr('Завантажую версію {v}: {p}%', { v: u.version, p: u.pct || 0 })
+    : u.state === 'ready' ? tr('Версія {v} готова до встановлення.', { v: u.version })
+    : u.state === 'error' ? tr('Не вдалося перевірити оновлення: {e}', { e: u.message || '' }) : '';
   renderBanners();
 }
 async function installUpdate() {
   let r = await api.call('update:install', false);
   if (r.busy) {
-    if (!confirm('Зараз іде скачування чи очищення. Перервати його й перезапустити програму? Після оновлення недороблене можна продовжити кнопкою «Повторити»: скачане й розпізнане не пропаде.')) return;
+    if (!confirm(tr('Зараз іде скачування чи очищення. Перервати його й перезапустити програму? Після оновлення недороблене можна продовжити кнопкою «Повторити»: скачане й розпізнане не пропаде.'))) return;
     r = await api.call('update:install', true);
   }
 }
@@ -815,8 +820,8 @@ function renderAccount() {
   const a = S.account || {};
   const btn = $('#accountBtn');
   btn.dataset.state = a.state || 'unknown';
-  const label = { ok: 'YouTube: ви увійшли', none: 'YouTube: без акаунта', checking: 'Перевіряю вхід…', login: 'Увійдіть у вікні Firefox і закрийте його' }[a.state];
-  $('#accountText').textContent = label || (a.state === 'bad' ? 'YouTube: вхід не підтверджено' : 'YouTube: вхід не перевірено');
+  const label = { ok: 'YouTube: ви увійшли', none: 'YouTube: без акаунта', checking: 'Перевіряю вхід…', login: 'Увійдіть у вікні Firefox і закрийте його' }[a.state];   // i18n-keys
+  $('#accountText').textContent = tr(label || (a.state === 'bad' ? 'YouTube: вхід не підтверджено' : 'YouTube: вхід не перевірено'));   // i18n-keys
   btn.title = a.text || '';
 }
 $('#accountBtn').addEventListener('click', async () => {
@@ -841,6 +846,10 @@ window.addEventListener('drop', (e) => {
 // ---------------------------------------------------------------- старт
 async function boot() {
   const st = await api.call('state');
+  I18N.setLang(st.uiLang);
+  document.documentElement.lang = st.uiLang;
+  I18N.translateDom(document.body);
+  document.title = 'Clean Video';
   S.settings = st.settings; S.tools = st.tools; S.setup = st.setup || {}; S.account = st.account || {};
   S.home = st.home; S.platform = st.platform; S.version = st.version;
   for (const j of st.jobs) S.jobs.set(j.id, j);
@@ -852,7 +861,7 @@ async function boot() {
   $('#qrClose').addEventListener('click', closeQr);
   $('#qrWrap').addEventListener('click', (e) => { if (e.target.id === 'qrWrap') closeQr(); });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#qrWrap').hidden) closeQr(); });
-  $('#qrCopy').addEventListener('click', () => { if (qrUrl) { navigator.clipboard.writeText(qrUrl); toast('Посилання скопійовано'); } });
+  $('#qrCopy').addEventListener('click', () => { if (qrUrl) { navigator.clipboard.writeText(qrUrl); toast(tr('Посилання скопійовано')); } });
   api.on('phone-ready', (id) => openQr(id));
   initComposer(); initDrawer();
   renderBanners(); renderJobs(); renderAccount();
@@ -870,14 +879,14 @@ async function boot() {
         // розпізнавання по ходу (перегляд під час скачування): підтягуємо нові слова
         D.lastHitCount = j.hitCount; D.lastRefresh = Date.now(); refreshDetailData();
       } else if (ACTIVE.includes(j.status) && !D.words.length) renderHits();
-      if (j.status === 'done' && j.cleanUrl && !D.dirty) $('#dStatus').textContent = 'Очищений файл збережено.';
+      if (j.status === 'done' && j.cleanUrl && !D.dirty) $('#dStatus').textContent = tr('Очищений файл збережено.');
     }
   });
   api.on('removed', (id) => { S.jobs.delete(id); renderJobs(); if (S.detail === id) { D.dirty = false; closeDetail(); } });
   api.on('jobs', (list) => {
     S.jobs = new Map(list.map((j) => [j.id, j]));
     renderJobs();
-    if (S.detail && !S.jobs.has(S.detail)) { D.dirty = false; closeDetail(); toast('Файл зник з папки з відео', 'bad'); }
+    if (S.detail && !S.jobs.has(S.detail)) { D.dirty = false; closeDetail(); toast(tr('Файл зник з папки з відео'), 'bad'); }
   });
   api.on('storage', (st) => { S.storage = st; renderStorage(); });
   api.on('update', (u) => { S.update = u; renderUpdate(); });
@@ -887,7 +896,7 @@ async function boot() {
     S.setup = ev;
     if (ev.status) S.tools = ev.status;
     if (ev.warn) toast(`${ev.label}: ${ev.warn}`, 'bad');
-    if (ev.done) toast('Інструменти готові');
+    if (ev.done) toast(tr('Інструменти готові'));
     renderBanners();
   });
   api.on('account', (a) => { S.account = a; renderAccount(); });

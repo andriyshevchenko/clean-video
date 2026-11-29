@@ -1,4 +1,5 @@
 'use strict';
+const { t: tr } = require('../ui/i18n');
 const net = require('net');
 const path = require('path');
 
@@ -70,33 +71,33 @@ function parseProgress(line) {
 function explain(lines, code) {
   const t = lines.join('\n');
   const R = (re) => re.test(t);
-  if (R(/not a bot|confirm you.re not a bot/i)) return 'YouTube просить підтвердити, що ви не бот. Це і є блок. Увійдіть в акаунт, спробуйте пізніше або з іншої мережі.';
-  if (R(/HTTP Error 429|Too Many Requests/)) return 'Забагато запитів: YouTube тимчасово обмежив вашу IP-адресу. Зачекайте годину-дві.';
-  if (R(/members-only|Join this channel|channel.s members/i)) return 'Відео лише для спонсорів каналу. Увійдіть акаунтом зі спонсорством.';
-  if (R(/Private video/i)) return 'Відео приватне: доступ лише за запрошенням власника.';
-  if (R(/Sign in to confirm your age|age-restricted/i)) return 'Відео з віковим обмеженням: потрібен вхід в акаунт.';
-  if (R(/Failed to decrypt|DPAPI|App-Bound|Could not copy .*cookie|could not find .*cookies database|cookies database/i)) return 'Не вдалося прочитати вхід. Натисніть «Увійти», увійдіть у вікні Firefox і закрийте його.';
-  if (R(/This live event will begin|Premieres in|is upcoming/i)) return 'Трансляція ще не почалась. Увімкніть «Чекати початку».';
-  if (R(/No space left on device|Errno 28|not enough space on the disk|ENOSPC/i)) return 'На диску закінчилось місце. Звільніть місце або виберіть іншу папку в налаштуваннях і натисніть «Повторити».';
-  if (R(/Conversion failed|Postprocessing:/i)) return 'Не вдалося склеїти відео і звук. Найчастіше причина - бракує місця на диску. Подробиці в журналі (log.txt).';
-  if (R(/HTTP Error 407|Proxy Authentication/i)) return 'Проксі мережі вимагає пароль (407). Спробуйте з іншої мережі.';
-  if (R(/googlevideo\.com.*timed out|timed out.*googlevideo/i)) return 'Мережа не пускає до відеосерверів YouTube (googlevideo.com). Це не блок YouTube. Спробуйте ще раз - докачування продовжиться.';
-  if (R(/timed out|Connection reset|getaddrinfo failed|Network is unreachable/i)) return 'Проблема зі з\'єднанням (час очікування вичерпано). Спробуйте ще раз.';
-  if (R(/HTTP Error 403|403: Forbidden/)) return 'YouTube відмовив у доступі до потоку (403). Спробуйте «Оновити yt-dlp» у налаштуваннях.';
-  if (R(/Requested format is not available/)) return 'Потрібної якості немає. Виберіть іншу якість.';
-  if (R(/Video unavailable|This video is unavailable/)) return 'Відео недоступне (видалене, заблоковане у країні чи помилка в посиланні).';
-  if (R(/requires authentication|login required|Sign in/i)) return 'Потрібен вхід в акаунт YouTube.';
-  if (R(/is not a valid URL|Unsupported URL/i)) return 'Це посилання не підтримується. Вставте посилання на відео YouTube.';
-  return 'Помилка (код ' + code + '). Подробиці в журналі (log.txt).';
+  if (R(/not a bot|confirm you.re not a bot/i)) return tr('YouTube просить підтвердити, що ви не бот. Це і є блок. Увійдіть в акаунт, спробуйте пізніше або з іншої мережі.');
+  if (R(/HTTP Error 429|Too Many Requests/)) return tr('Забагато запитів: YouTube тимчасово обмежив вашу IP-адресу. Зачекайте годину-дві.');
+  if (R(/members-only|Join this channel|channel.s members/i)) return tr('Відео лише для спонсорів каналу. Увійдіть акаунтом зі спонсорством.');
+  if (R(/Private video/i)) return tr('Відео приватне: доступ лише за запрошенням власника.');
+  if (R(/Sign in to confirm your age|age-restricted/i)) return tr('Відео з віковим обмеженням: потрібен вхід в акаунт.');
+  if (R(/Failed to decrypt|DPAPI|App-Bound|Could not copy .*cookie|could not find .*cookies database|cookies database/i)) return tr('Не вдалося прочитати вхід. Натисніть «Увійти», увійдіть у вікні Firefox і закрийте його.');
+  if (R(/This live event will begin|Premieres in|is upcoming/i)) return tr('Трансляція ще не почалась. Увімкніть «Чекати початку».');
+  if (R(/No space left on device|Errno 28|not enough space on the disk|ENOSPC/i)) return tr('На диску закінчилось місце. Звільніть місце або виберіть іншу папку в налаштуваннях і натисніть «Повторити».');
+  if (R(/Conversion failed|Postprocessing:/i)) return tr('Не вдалося склеїти відео і звук. Найчастіше причина - бракує місця на диску. Подробиці в журналі (log.txt).');
+  if (R(/HTTP Error 407|Proxy Authentication/i)) return tr('Проксі мережі вимагає пароль (407). Спробуйте з іншої мережі.');
+  if (R(/googlevideo\.com.*timed out|timed out.*googlevideo/i)) return tr('Мережа не пускає до відеосерверів YouTube (googlevideo.com). Це не блок YouTube. Спробуйте ще раз - докачування продовжиться.');
+  if (R(/timed out|Connection reset|getaddrinfo failed|Network is unreachable/i)) return tr('Проблема зі з\'єднанням (час очікування вичерпано). Спробуйте ще раз.');
+  if (R(/HTTP Error 403|403: Forbidden/)) return tr('YouTube відмовив у доступі до потоку (403). Спробуйте «Оновити yt-dlp» у налаштуваннях.');
+  if (R(/Requested format is not available/)) return tr('Потрібної якості немає. Виберіть іншу якість.');
+  if (R(/Video unavailable|This video is unavailable/)) return tr('Відео недоступне (видалене, заблоковане у країні чи помилка в посиланні).');
+  if (R(/requires authentication|login required|Sign in/i)) return tr('Потрібен вхід в акаунт YouTube.');
+  if (R(/is not a valid URL|Unsupported URL/i)) return tr('Це посилання не підтримується. Вставте посилання на відео YouTube.');
+  return tr('Помилка (код {code}). Подробиці в журналі (log.txt).', { code });
 }
 
 function tcpTest(host, port, ms) {
   return new Promise((resolve) => {
     const s = net.connect({ host, port });
     const done = (r) => { s.destroy(); resolve(r); };
-    s.setTimeout(ms, () => done('немає відповіді'));
+    s.setTimeout(ms, () => done(tr('немає відповіді')));
     s.on('connect', () => done('OK'));
-    s.on('error', (e) => done('помилка: ' + e.message));
+    s.on('error', (e) => done(tr('помилка: {e}', { e: e.message })));
   });
 }
 

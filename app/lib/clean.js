@@ -7,6 +7,7 @@ const groq = require('./groq');
 const { classify, parseCustom } = require('./profanity');
 const { cleanTarget } = require('./library');
 const L = require('./lang');
+const { t: tr } = require('../ui/i18n');
 
 const CHUNK = Number(process.env.CV_CHUNK) || 600;      // 10 хв ≈ 11 МБ FLAC 16 кГц моно: менше за ліміт 25 МБ безкоштовного тарифу
 const OVERLAP = 2;
@@ -16,7 +17,7 @@ const RAMP = 0.015;     // м'які краї приглушення, щоб н�
 async function probe(t, file) {
   const r = await run(t.ffprobe, ['-v', 'error', '-show_entries', 'format=duration:stream=index,codec_type,codec_name,width,height',
     '-of', 'json', file]).done;
-  if (r.code) throw new Error('ffprobe не зміг прочитати файл: ' + r.lines.slice(-2).join(' '));
+  if (r.code) throw new Error(tr('ffprobe не зміг прочитати файл: {e}', { e: r.lines.slice(-2).join(' ') }));
   const j = JSON.parse(r.lines.join('\n'));
   const streams = j.streams || [];
   const v = streams.find((s) => s.codec_type === 'video' && !['mjpeg', 'png'].includes(s.codec_name));
@@ -93,7 +94,7 @@ async function migrateOnce({ t, file, workDir, register, signal }) {
   const readTr = () => { try { return JSON.parse(fs.readFileSync(tf, 'utf8')); } catch { return null; } };
   if (!readTr() || readTr().tl === 2) return null;
   const tl = await audioGaps(t, file, register, signal);
-  if (signal && signal.aborted) throw new Error('Зупинено');
+  if (signal && signal.aborted) throw new Error(tr('Зупинено'));
   const tr = readTr();                       // перечитуємо: могли змінити, поки читали файл
   if (!tr || tr.tl === 2) return null;
   // яким способом розпізнавали: під час скачування (одна «склеєна» шкала) чи шматками з -ss.
@@ -137,12 +138,12 @@ async function measureDuration(t, file, register) {
 // ---------------------------------------------------------------- аналіз
 const PRE = 1;   // кожен шматок починається на 1 с раніше: слово на межі є в обох сусідніх шматках
 async function analyze({ t, fetcher, key, settings, file, workDir, signal, onProgress, onWait, register }) {
-  if (!key) throw new Error('Додайте ключ Groq у налаштуваннях.');
+  if (!key) throw new Error(tr('Додайте ключ Groq у налаштуваннях.'));
   fs.mkdirSync(workDir, { recursive: true });
   const info = await probe(t, file);
-  if (!info.hasAudio) throw new Error('У файлі немає звукової доріжки.');
+  if (!info.hasAudio) throw new Error(tr('У файлі немає звукової доріжки.'));
   if (!info.duration) info.duration = await measureDuration(t, file, register);
-  if (!info.duration) throw new Error('Не вдалося визначити тривалість звуку у файлі.');
+  if (!info.duration) throw new Error(tr('Не вдалося визначити тривалість звуку у файлі.'));
   const n = Math.max(1, Math.ceil(info.duration / CHUNK));
   const model = settings.model || 'whisper-large-v3-turbo';
   const lang = settings.language || 'auto';
@@ -167,7 +168,7 @@ async function analyze({ t, fetcher, key, settings, file, workDir, signal, onPro
         if (['model', 'lang', 'prompt', 'chunk', 'from', 'src'].every((x) => c[x] === meta[x])) return c;
       } catch { }
     }
-    if (sig.aborted) throw new groq.GroqError('Зупинено', 'abort');
+    if (sig.aborted) throw new groq.GroqError(tr('Зупинено'), 'abort');
     const flac = path.join(workDir, `chunk_${k}.flac`);
     const args = ['-y', '-v', 'error', '-ss', String(from)];
     if (k < n - 1) args.push('-t', String((k + 1) * CHUNK + OVERLAP - from));   // останній шматок - до самого кінця
@@ -175,8 +176,8 @@ async function analyze({ t, fetcher, key, settings, file, workDir, signal, onPro
     const p = run(t.ffmpeg, args);
     register && register(p.child);
     const r = await p.done;
-    if (sig.aborted) { fs.rmSync(flac, { force: true }); throw new groq.GroqError('Зупинено', 'abort'); }
-    if (r.code) throw new Error('ffmpeg не зміг витягти звук: ' + r.lines.slice(-2).join(' '));
+    if (sig.aborted) { fs.rmSync(flac, { force: true }); throw new groq.GroqError(tr('Зупинено'), 'abort'); }
+    if (r.code) throw new Error(tr('ffmpeg не зміг витягти звук: {e}', { e: r.lines.slice(-2).join(' ') }));
     try {
       const res = await groq.transcribe(fetcher, key, flac, { model, language: force || lang, prompt: settings.prompt, signal: sig, onWait });
       const out = { ...meta, ...res };
@@ -198,7 +199,7 @@ async function analyze({ t, fetcher, key, settings, file, workDir, signal, onPro
     }
   };
   await Promise.all([worker(), worker()]);
-  if (firstErr) throw (signal && signal.aborted ? new groq.GroqError('Зупинено', 'abort') : firstErr);
+  if (firstErr) throw (signal && signal.aborted ? new groq.GroqError(tr('Зупинено'), 'abort') : firstErr);
 
   // «Авто»: одна мова на все відео. Шматки, де Whisper вирішив інакше (музика на початку тощо), - ще раз з нею.
   let detected = null;
@@ -207,7 +208,7 @@ async function analyze({ t, fetcher, key, settings, file, workDir, signal, onPro
     // шматки без слів (тиша, музика) не перероблюємо: платити Groq нема за що
     const redo = detected ? results.map((r, k) => (r.language && L.code(r.language) !== detected && L.dropHallucinations(r.words, r.segments).length ? k : -1)).filter((k) => k >= 0) : [];
     for (const k of redo) {
-      if (sig.aborted) throw new groq.GroqError('Зупинено', 'abort');
+      if (sig.aborted) throw new groq.GroqError(tr('Зупинено'), 'abort');
       onProgress && onProgress(done, n + redo.length);
       results[k] = await doChunk(k, detected);
       done++;
@@ -218,7 +219,7 @@ async function analyze({ t, fetcher, key, settings, file, workDir, signal, onPro
   // старі шматки (до 0.4.1) розпізнавались у «склеєній» шкалі: переводимо в шкалу плеєра
   // пропуски рахуємо завжди: це й діагностика в журналі
   const tl = await audioGaps(t, file, register, sig);
-  if (sig.aborted) throw new groq.GroqError('Зупинено', 'abort');
+  if (sig.aborted) throw new groq.GroqError(tr('Зупинено'), 'abort');
   const conv = (r, x) => (r.tl === 2 ? r.from + x : toPlayerTime(r.from + x, tl, originFor(r.from, tl), r.from));
 
   // кожне слово належить тому шматку, у чию «власну» частину потрапляє його середина
@@ -253,7 +254,7 @@ function liveBounds(i) {
 
 // isDone() - скачування завершилось; onUpdate({ words, hits, until, final })
 async function analyzeLive({ t, fetcher, key, settings, pcm, bps, workDir, isDone, signal, onUpdate, onWait, register }) {
-  if (!key) throw new Error('Додайте ключ Groq у налаштуваннях.');
+  if (!key) throw new Error(tr('Додайте ключ Groq у налаштуваннях.'));
   fs.mkdirSync(workDir, { recursive: true });
   const model = settings.model || 'whisper-large-v3-turbo';
   const lang = settings.language || 'auto';
@@ -283,8 +284,8 @@ async function analyzeLive({ t, fetcher, key, settings, pcm, bps, workDir, isDon
     register && register(p.child);
     const r = await p.done;
     fs.rmSync(raw, { force: true });
-    if (aborted()) { fs.rmSync(flac, { force: true }); throw new groq.GroqError('Зупинено', 'abort'); }
-    if (r.code) throw new Error('ffmpeg не зміг підготувати звук: ' + r.lines.slice(-2).join(' '));
+    if (aborted()) { fs.rmSync(flac, { force: true }); throw new groq.GroqError(tr('Зупинено'), 'abort'); }
+    if (r.code) throw new Error(tr('ffmpeg не зміг підготувати звук: {e}', { e: r.lines.slice(-2).join(' ') }));
     try {
       const res = { ...meta, ...(await groq.transcribe(fetcher, key, flac, { model, language, prompt: settings.prompt, signal, onWait })) };
       fs.writeFileSync(cache, JSON.stringify(res));
@@ -319,7 +320,7 @@ async function analyzeLive({ t, fetcher, key, settings, pcm, bps, workDir, isDon
     const from = Math.max(0, lo - PRE), to = hi + OVERLAP;
     // чекаємо, доки звуку вистачить на шматок (або скачування закінчиться)
     while (size() < to * bps && !isDone()) {
-      if (aborted()) throw new groq.GroqError('Зупинено', 'abort');
+      if (aborted()) throw new groq.GroqError(tr('Зупинено'), 'abort');
       await sleep(700);
     }
     const have = size();
@@ -392,7 +393,7 @@ async function renameRetry(from, to) {
       if (i >= 8 || !['EBUSY', 'EPERM', 'EACCES'].includes(e.code)) {
         try { fs.rmSync(from, { force: true }); } catch { }
         throw new Error(e.code === 'EBUSY' || e.code === 'EPERM' || e.code === 'EACCES'
-          ? 'Попередня очищена версія відкрита в іншій програмі (плеєрі). Закрийте її і збережіть ще раз.' : 'Не вдалося зберегти файл: ' + e.message);
+          ? tr('Попередня очищена версія відкрита в іншій програмі (плеєрі). Закрийте її і збережіть ще раз.') : tr('Не вдалося зберегти файл: {e}', { e: e.message }));
       }
       await sleepMs(500 * (i + 1));
     }
@@ -402,9 +403,9 @@ async function renameRetry(from, to) {
 async function render({ t, settings, file, hits, signal, onProgress, register }) {
   const aborted = () => signal && signal.aborted;
   const info = await probe(t, file);
-  if (aborted()) throw new Error('Зупинено');
+  if (aborted()) throw new Error(tr('Зупинено'));
   if (!info.duration) info.duration = await measureDuration(t, file, register);
-  if (aborted()) throw new Error('Зупинено');
+  if (aborted()) throw new Error(tr('Зупинено'));
   const iv = intervals(hits, settings);
   const out = outPath(file, info, settings);
   const tmp = out.replace(/(\.\w+)$/, '.part$1');
@@ -483,9 +484,9 @@ async function render({ t, settings, file, hits, signal, onProgress, register })
     dec.child.stdout.on('end', () => enc.child.stdin.end());
     enc.child.stdin.on('error', () => killTree(dec.child));   // причину покаже код виходу й журнал кодувальника
     Promise.all([dec.done, enc.done]).then(([d, e]) => {
-      if (signal && signal.aborted) return fail(new Error('Зупинено'));
-      if (e.code) return fail(new Error('Не вдалося зібрати файл: ' + (e.lines.slice(-2).join(' ') || 'код ' + e.code)));
-      if (d.code) return fail(new Error('Не вдалося прочитати звук: ' + (d.lines.slice(-2).join(' ') || 'код ' + d.code)));
+      if (signal && signal.aborted) return fail(new Error(tr('Зупинено')));
+      if (e.code) return fail(new Error(tr('Не вдалося зібрати файл: {e}', { e: e.lines.slice(-2).join(' ') || 'code ' + e.code })));
+      if (d.code) return fail(new Error(tr('Не вдалося прочитати звук: {e}', { e: d.lines.slice(-2).join(' ') || 'code ' + d.code })));
       resolve();
     });
   }).catch((e) => { killTree(dec.child); killTree(enc.child); try { fs.rmSync(tmp, { force: true }); } catch { } throw e; });

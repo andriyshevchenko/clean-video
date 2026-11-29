@@ -1,4 +1,5 @@
 'use strict';
+const { t: tr } = require('../ui/i18n');
 // Інструменти, які застосунок качає сам при першому запуску (як у тестовій версії на PowerShell).
 const fs = require('fs');
 const path = require('path');
@@ -45,18 +46,18 @@ const STEPS = [
     pick: ['ffmpeg.exe', 'ffprobe.exe'] },
   { id: 'deno', label: 'deno', size: 45, need: (t) => !has(t.deno),
     url: GH + '/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip', zip: true, pick: ['deno.exe'] },
-  { id: 'pot', label: 'генератор PO-токенів', size: 46, optional: true, need: (t) => !has(t.pot),
+  { id: 'pot', label: 'генератор PO-токенів', size: 46, optional: true, need: (t) => !has(t.pot),   // i18n-keys
     url: GH + '/jim60105/bgutil-ytdlp-pot-provider-rs/releases/latest/download/bgutil-pot-windows-x86_64.exe', file: (t) => t.pot },
-  { id: 'pot-plugin', label: 'плагін генератора', size: 1, optional: true, need: (t) => !fs.existsSync(t.potPluginDir),
+  { id: 'pot-plugin', label: 'плагін генератора', size: 1, optional: true, need: (t) => !fs.existsSync(t.potPluginDir),   // i18n-keys
     url: GH + '/jim60105/bgutil-ytdlp-pot-provider-rs/releases/latest/download/bgutil-ytdlp-pot-provider-rs.zip', zip: true,
     unzipTo: (t) => path.join(t.potPlugins, 'bgutil-ytdlp-pot-provider-rs') },
-  { id: 'firefox', label: 'Firefox для входу в YouTube', size: 98, optional: true, need: (t) => !has(t.firefox),
+  { id: 'firefox', label: 'Firefox для входу в YouTube', size: 98, optional: true, need: (t) => !has(t.firefox),   // i18n-keys
     url: 'https://download.mozilla.org/?product=firefox-latest-ssl&os=win64&lang=uk', firefox: true },
 ];
 
 async function download(fetcher, url, dest, onProgress) {
   const res = await fetcher(url, { redirect: 'follow' });
-  if (!res.ok) throw new Error('HTTP ' + res.status + ' для ' + url);
+  if (!res.ok) throw new Error(tr('HTTP {code} для {url}', { code: res.status, url }));
   const total = Number(res.headers.get('content-length')) || 0;
   let got = 0, last = 0;
   const body = Readable.fromWeb(res.body);
@@ -79,7 +80,7 @@ async function unzip(zip, dir) {
   if (fs.existsSync(sysTar)) { const r = await run(sysTar, ['-xf', zip, '-C', dir]).done; if (r.code === 0) return; }
   const ps = `Expand-Archive -LiteralPath '${zip.replace(/'/g, "''")}' -DestinationPath '${dir.replace(/'/g, "''")}' -Force`;
   const r = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps]).done;
-  if (r.code) throw new Error('не вдалося розпакувати ' + path.basename(zip) + ': ' + r.lines.slice(-3).join(' '));
+  if (r.code) throw new Error(tr('не вдалося розпакувати {f}: {e}', { f: path.basename(zip), e: r.lines.slice(-3).join(' ') }));
 }
 
 function findFiles(dir, names, out = {}) {
@@ -100,7 +101,7 @@ async function setup(home, fetcher, onEvent) {
   try {
     for (const s of STEPS) {
       if (!s.need(t)) continue;
-      const ev = (extra) => onEvent && onEvent({ step: s.id, label: s.label, size: s.size, ...extra });
+      const ev = (extra) => onEvent && onEvent({ step: s.id, label: tr(s.label), size: s.size, ...extra });
       ev({ got: 0, total: 0 });
       try {
         if (s.file) { await download(fetcher, s.url, s.file(t), (got, total) => ev({ got, total })); continue; }
@@ -114,13 +115,13 @@ async function setup(home, fetcher, onEvent) {
           await unzip(dl, x);
           const found = findFiles(x, s.pick);
           for (const n of s.pick) {
-            if (!found[n]) throw new Error(n + ' не знайдено в архіві');
+            if (!found[n]) throw new Error(tr('{f} не знайдено в архіві', { f: n }));
             fs.copyFileSync(found[n], path.join(t.bin, n));
           }
         }
       } catch (e) {
         if (!s.optional) throw e;
-        warnings.push(s.label + ': ' + e.message);
+        warnings.push(tr(s.label) + ': ' + e.message);
         ev({ warn: e.message });
       }
     }
@@ -137,7 +138,7 @@ async function installFirefox(setupExe, dest) {
   try {
     const r = await run(setupExe, ['/ExtractDir=' + x]).done;
     const found = fs.existsSync(x) ? findFiles(x, ['firefox.exe']) : {};
-    if (!found['firefox.exe']) throw new Error('firefox.exe не знайдено після розпакування (код ' + r.code + ')');
+    if (!found['firefox.exe']) throw new Error(tr('firefox.exe не знайдено після розпакування (код {code})', { code: r.code }));
     fs.mkdirSync(dest, { recursive: true });
     fs.cpSync(path.dirname(found['firefox.exe']), dest, { recursive: true, force: true });
   } finally {

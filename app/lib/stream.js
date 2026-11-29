@@ -1,4 +1,5 @@
 'use strict';
+const { t: tr } = require('../ui/i18n');
 // Скачування «дивитися відразу»: yt-dlp зливає відео і звук на льоту (--downloader ffmpeg -o -),
 // а наш ffmpeg з того самого потоку одночасно робить:
 //   1) шматки HLS для телефона (з'являються кожні ~4 с, телефон грає вже скачане);
@@ -67,7 +68,7 @@ function start({ t, ytArgs, url, workDir, outFile, audioOnly, onProgress, onLine
     if (ok) {
       for (let i = 0; ; i++) {
         try { fs.renameSync(tmpOut, outFile); break; }
-        catch (e) { if (i >= 8) { ok = false; error = 'Не вдалося зберегти файл: ' + e.message; break; } await new Promise((r) => setTimeout(r, 500 * (i + 1))); }
+        catch (e) { if (i >= 8) { ok = false; error = tr('Не вдалося зберегти файл: {e}', { e: e.message }); break; } await new Promise((r) => setTimeout(r, 500 * (i + 1))); }
       }
     }
     if (!ok) { try { fs.rmSync(tmpOut, { force: true }); } catch { } }

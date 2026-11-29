@@ -8,6 +8,8 @@ const tools = require('./lib/tools');
 const yt = require('./lib/ytdlp');
 const groq = require('./lib/groq');
 const clean = require('./lib/clean');
+const I18N = require('./ui/i18n');
+const tr = I18N.t;
 const updater = require('./lib/updater');
 const phone = require('./lib/phone');
 const stream = require('./lib/stream');
@@ -60,6 +62,7 @@ const DEFAULTS = {
   careful: true, pot: true, proxy: '', autoClean: true,
   mild: false, customWords: '', padBefore: 60, padAfter: 60, replaceWith: 'silence', cleanFormat: 'mp4', phoneCompat: false,
   lan: true, ytPad: 120, channels: [], phoneToken: '', lanPort: 0, phoneHeight: 720,
+  uiLang: '',   // порожньо: за мовою Windows
 };
 let settings = { ...DEFAULTS };
 try {
@@ -83,7 +86,7 @@ const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // ---------------------------------------------------------------- завдання
 let jobs = [];
 try { jobs = JSON.parse(fs.readFileSync(P.jobs, 'utf8')); } catch { }
-for (const j of jobs) if (['downloading', 'analyzing', 'rendering', 'queued', 'waiting'].includes(j.status)) { j.status = j.source ? 'stopped' : 'error'; j.stage = 'Перервано закриттям програми'; }
+for (const j of jobs) if (['downloading', 'analyzing', 'rendering', 'queued', 'waiting'].includes(j.status)) { j.status = j.source ? 'stopped' : 'error'; j.stage = tr('Перервано закриттям програми'); }
 for (const j of jobs) if (j.live) { j.live = false; j.analyzedUntil = j.analyzed ? -1 : 0; }
 // шматки HLS і сирий звук потрібні лише під час потокового перегляду: прибираємо після перезапуску
 for (const j of jobs) {
@@ -178,7 +181,7 @@ async function streamBody(job, r, t, proxy) {
   // кеш розпізнаних шматків (live_N.json) лишаємо: повтор не платить Groq удруге
   for (const f of ['hits.json', 'transcript.json']) fs.rmSync(path.join(wd, f), { force: true });
   update(job, { status: 'downloading', live: true, streaming: !audioOnly, analyzedUntil: 0, analyzed: false, quality: audioOnly ? 'audio' : String(height),
-    stage: 'Починаю скачування…', pct: 0, error: null, mutedWords: 0, marks: [], partFile: outFile.replace(/(\.\w+)$/, '.part$1') });
+    stage: tr('Починаю скачування…'), pct: 0, error: null, mutedWords: 0, marks: [], partFile: outFile.replace(/(\.\w+)$/, '.part$1') });
   const ytArgs = stream.streamArgs(yt.baseArgs(t, settings, { proxy, profile: P.profile }), { audioOnly, height });
   log('job', job.id, 'stream >', ytArgs.join(' ').replace(t.bin, '<bin>'), job.url);
   let seconds = 0, until = 0, finished = false, lastUi = 0;
@@ -187,8 +190,8 @@ async function streamBody(job, r, t, proxy) {
     if (now - lastUi < 700) return;
     lastUi = now;
     const dur = job.duration || 0;
-    const parts = [`${audioOnly ? 'Звук' : 'Відео'}: скачано ${fmtT(seconds)}${dur ? ' з ' + fmtT(dur) : ''}`];
-    parts.push(until === -1 ? 'мати перевірено' : `мати перевірено до ${fmtT(until)}`);
+    const parts = [(dur ? tr(audioOnly ? 'Звук: скачано {a} з {b}' : 'Відео: скачано {a} з {b}', { a: fmtT(seconds), b: fmtT(dur) }) : tr(audioOnly ? 'Звук: скачано {a}' : 'Відео: скачано {a}', { a: fmtT(seconds) }))];   // i18n-keys
+    parts.push(until === -1 ? tr('мати перевірено') : tr('мати перевірено до {t}', { t: fmtT(until) }));
     update(job, { pct: dur ? Math.min(100, seconds / dur * 100) : 0, stage: parts.join(', ') });
   };
   // окрема «стоп-кнопка» аналізу: зупиняється і разом із завданням, і коли скачування не вдалося
@@ -200,7 +203,7 @@ async function streamBody(job, r, t, proxy) {
   let anErr = null;
   const an = clean.analyzeLive({ t, fetcher, key: settings.groqKey, settings, pcm: st.pcm, bps: stream.PCM_BPS, workDir: wd,
     isDone: () => finished, signal: anSignal, register: (c) => r.children.add(c),
-    onWait: (sec, code) => update(job, { stage: code === 429 ? `Ліміт безкоштовного Groq: чекаю ${sec} с (неперевірене йде без звуку)` : `Groq зайнятий, повтор через ${sec} с` }),
+    onWait: (sec, code) => update(job, { stage: code === 429 ? tr('Ліміт безкоштовного Groq: чекаю {s} с (неперевірене йде без звуку)', { s: sec }) : tr('Groq зайнятий, повтор через {s} с', { s: sec }) }),
     onUpdate: ({ hits, until: u }) => {
       until = u === Infinity ? -1 : u;
       update(job, { analyzedUntil: until, hitCount: hits.length, mutedWords: hits.filter((h) => h.on).length, marks: marksFor(job, hits) });
@@ -209,7 +212,7 @@ async function streamBody(job, r, t, proxy) {
   const cleanupPcm = () => { try { fs.rmSync(st.pcm, { force: true }); } catch { } };
   let res;
   try { res = await st.done; } finally { finished = true; }
-  if (r.stopped) { anAbort.abort(); await an; cleanupPcm(); return update(job, { status: 'stopped', live: false, stage: 'Зупинено.' }); }
+  if (r.stopped) { anAbort.abort(); await an; cleanupPcm(); return update(job, { status: 'stopped', live: false, stage: tr('Зупинено.') }); }
   const dur = job.duration || 0;
   const short = res.ok && dur > 30 && seconds < dur - 5;
   if (!res.ok || res.truncated || short) {
@@ -217,10 +220,10 @@ async function streamBody(job, r, t, proxy) {
     if (res.outFile) { try { fs.rmSync(res.outFile, { force: true }); } catch { } }
     log('job', job.id, 'stream failed after', seconds.toFixed(1), 's', res.error || '', res.truncated ? 'truncated' : '', short ? 'short' : '');
     if (seconds < 5 && !res.error) {   // потік навіть не почався - пробуємо звичайне скачування
-      update(job, { live: false, hlsDir: null, streamFailed: true, stage: 'Потокове скачування не вдалося, качаю звичайним способом…' });
+      update(job, { live: false, hlsDir: null, streamFailed: true, stage: tr('Потокове скачування не вдалося, качаю звичайним способом…') });
       return 'fallback';
     }
-    const why = res.error || (res.truncated || short ? `Скачування обірвалося на ${fmtT(seconds)}${dur ? ' з ' + fmtT(dur) : ''}. Натисніть «Повторити».` : yt.explain(res.ytLines.concat(res.ffLines), 1));
+    const why = res.error || (res.truncated || short ? (dur ? tr('Скачування обірвалося на {a} з {b}. Натисніть «Повторити».', { a: fmtT(seconds), b: fmtT(dur) }) : tr('Скачування обірвалося на {a}. Натисніть «Повторити».', { a: fmtT(seconds) })) : yt.explain(res.ytLines.concat(res.ffLines), 1));
     return update(job, { status: 'error', live: false, error: why, stage: '' });
   }
   // файл уже в бібліотеці: прив'язуємо його до завдання одразу, ще до кінця аналізу, щоб синхронізація не створила дубль
@@ -231,17 +234,17 @@ async function streamBody(job, r, t, proxy) {
   cleanupPcm();
   const ok = !anErr;
   update(job, { live: false, status: 'downloaded', pct: 100, analyzed: ok, analyzedUntil: ok ? -1 : until,
-    stage: ok ? '' : 'Скачано, але пошук матів не завершився: ' + (anErr.message || anErr) });
+    stage: ok ? '' : tr('Скачано, але пошук матів не завершився: {e}', { e: anErr.message || anErr }) });
   log('job', job.id, 'stream done', res.outFile, ok ? 'analyzed' : 'analysis failed: ' + (anErr && anErr.message));
   syncLibrary();
   if (!job.watchNow) send('phone-ready', job.id);
   // пошук матів не вдався (наприклад, ліміт Groq) - повторюємо звичайним способом по готовому файлу
-  if (!ok && !(anErr && anErr.kind === 'auth')) setImmediate(() => { update(job, { status: 'waiting', stage: 'Чекає на пошук матів' }); enqueue('clean', job.id, { analyzeOnly: true }); });
+  if (!ok && !(anErr && anErr.kind === 'auth')) setImmediate(() => { update(job, { status: 'waiting', stage: tr('Чекає на пошук матів') }); enqueue('clean', job.id, { analyzeOnly: true }); });
 }
 
 // ---------------------------------------------------------------- місце на диску
 const GB = 1024 ** 3;
-const fmtGB = (b) => (b / GB < 10 ? (b / GB).toFixed(1) : Math.round(b / GB)) + ' ГБ';
+const fmtGB = (b) => (b / GB < 10 ? (b / GB).toFixed(1) : Math.round(b / GB)) + ' ' + tr('ГБ');
 function freeBytes(dir) {
   try { const st = fs.statfsSync(dir); return Number(st.bavail) * Number(st.bsize); } catch { return null; }
 }
@@ -266,12 +269,12 @@ async function rescueMerge(job, files, target, r) {
   log('job', job.id, 'merge failed; parts', parts.map((f) => path.basename(f) + ' ' + sizeOf(f)).join(', '), 'free', free);
   if (parts.length < 2 || !target) return null;
   if (free !== null && free < total * 1.03) {
-    return { error: `Не вистачає місця, щоб склеїти відео і звук: потрібно ще ${fmtGB(total * 1.03 - free)} (вільно ${fmtGB(free)}). Звільніть місце і натисніть «Повторити» - скачане не пропаде.` };
+    return { error: tr('Не вистачає місця, щоб склеїти відео і звук: потрібно ще {need} (вільно {free}). Звільніть місце і натисніть «Повторити» - скачане не пропаде.', { need: fmtGB(total * 1.03 - free), free: fmtGB(free) }) };
   }
   const info = await Promise.all(parts.map((f) => clean.probe(t, f).catch(() => ({}))));
   const v = parts[info.findIndex((x) => x.hasVideo)], a = parts[info.findIndex((x) => x.hasAudio && !x.hasVideo)];
   if (!v || !a) return null;
-  update(job, { stage: 'Склеюю відео і звук…' });
+  update(job, { stage: tr('Склеюю відео і звук…') });
   const tmp = target.replace(/(\.\w+)$/, '.merge$1');
   const args = ['-y', '-v', 'error', '-i', v, '-i', a, '-map', '0:v:0', '-map', '1:a:0', '-c', 'copy'];
   if (!/\.mkv$/i.test(target)) args.push('-movflags', '+faststart');
@@ -282,7 +285,7 @@ async function rescueMerge(job, files, target, r) {
     log('job', job.id, 'own merge failed:', res.lines.slice(-6).join(' | '));
     try { fs.rmSync(tmp, { force: true }); } catch { }
     if (r.stopped) return null;
-    return { error: 'Не вдалося склеїти відео і звук: ' + (res.lines.slice(-1)[0] || 'код ' + res.code) + '. Подробиці в журналі (log.txt).' };
+    return { error: tr('Не вдалося склеїти відео і звук: {e}. Подробиці в журналі (log.txt).', { e: res.lines.slice(-1)[0] || 'code ' + res.code }) };
   }
   for (let i = 0; ; i++) {   // Windows: антивірус може ще тримати щойно записаний файл
     try { fs.renameSync(tmp, target); break; }
@@ -299,17 +302,17 @@ async function doDownload(job) {
 }
 async function downloadBody(job, r) {
   const t = tp();
-  if (!tools.status(HOME).core) throw new Error('Інструменти ще не завантажені.');
+  if (!tools.status(HOME).core) throw new Error(tr('Інструменти ще не завантажені.'));
   fs.mkdirSync(settings.outDir, { recursive: true });
   const proxy = await proxyFor();
-  if (r.stopped) return update(job, { status: 'stopped', stage: 'Зупинено.' });
+  if (r.stopped) return update(job, { status: 'stopped', stage: tr('Зупинено.') });
   if (job.phone && !job.phoneChecked) {
     // для плеєра YouTube досить звуку; якщо YouTube не дає вбудовувати (спонсори, приватне) - потрібне відео для Wi-Fi
-    update(job, { status: 'downloading', stage: 'Перевіряю, чи покаже його плеєр YouTube…', pct: 0 });
+    update(job, { status: 'downloading', stage: tr('Перевіряю, чи покаже його плеєр YouTube…'), pct: 0 });
     const pr = run(t.ytdlp, yt.probeArgs(t, settings, { proxy, profile: P.profile }, job.url), { cwd: HOME });
     r.children.add(pr.child);
     const res0 = await pr.done;
-    if (r.stopped) return update(job, { status: 'stopped', stage: 'Зупинено.' });
+    if (r.stopped) return update(job, { status: 'stopped', stage: tr('Зупинено.') });
     const line = res0.lines.find((x) => x.startsWith('CVPROBE\t'));
     if (res0.code || !line) return update(job, { status: 'error', error: yt.explain(res0.lines, res0.code), stage: '' });
     const [, vid, title, thumb, dur, embed, avail] = line.split('\t');
@@ -324,7 +327,7 @@ async function downloadBody(job, r) {
   }
   const args = yt.downloadArgs(t, settings, { proxy, profile: P.profile }, job.url, job);
   log('job', job.id, 'download >', 'yt-dlp', args.join(' ').replace(t.bin, '<bin>'));
-  update(job, { status: 'downloading', stage: 'Підключаюсь до YouTube…', pct: 0, error: null });
+  update(job, { status: 'downloading', stage: tr('Підключаюсь до YouTube…'), pct: 0, error: null });
   let phase = 0, noSpace = null, mergeTarget = null, sizeInfo = null, spaceChecked = false;
   const files = [];
   const p = run(t.ytdlp, args, {
@@ -333,10 +336,10 @@ async function downloadBody(job, r) {
       if (/^\[debug\]/.test(l)) return;
       const pr = yt.parseProgress(l);
       if (pr) {
-        const what = job.quality === 'audio' ? 'Звук' : (phase <= 1 ? 'Відео' : 'Звук');
-        const parts = [`${what}: ${pr.pct.toFixed(1)}%${pr.size ? ' з ' + pr.size : ''}`];
+        const what = job.quality === 'audio' ? tr('Звук') : (phase <= 1 ? tr('Відео') : tr('Звук'));
+        const parts = [`${what}: ${pr.pct.toFixed(1)}%${pr.size ? ' ' + tr('з {size}', { size: pr.size }) : ''}`];
         if (pr.speed) parts.push(pr.speed);
-        if (pr.eta) parts.push('ще ' + pr.eta);
+        if (pr.eta) parts.push(tr('ще {eta}', { eta: pr.eta }));
         return update(job, { pct: pr.pct, stage: parts.join(', ') });
       }
       log('job', job.id, l);
@@ -362,25 +365,25 @@ async function downloadBody(job, r) {
           const need = sizeInfo.size * 2.05 - partsOf(sizeInfo.vid).reduce((a, f) => a + sizeOf(f), 0);
           log('job', job.id, 'size ~', sizeInfo.size, 'need', Math.round(need), 'free', free);
           if (free !== null && need > free) {
-            noSpace = `Мало місця на диску: для цього відео треба приблизно ${fmtGB(need)}, а вільно ${fmtGB(free)}. Звільніть місце або виберіть іншу папку в налаштуваннях.`;
+            noSpace = tr('Мало місця на диску: для цього відео треба приблизно {need}, а вільно {free}. Звільніть місце або виберіть іншу папку в налаштуваннях.', { need: fmtGB(need), free: fmtGB(free) });
             killTree(p.child);
           }
         }
       }
       else if (/^\[download\] (.+) has already been downloaded/.test(l)) files.push(/^\[download\] (.+) has already been downloaded/.exec(l)[1].trim());
-      else if (/^\[Merger\] Merging formats into "(.+)"/.test(l)) { mergeTarget = /^\[Merger\] Merging formats into "(.+)"/.exec(l)[1]; update(job, { stage: 'Склеюю відео і звук…', pct: 100 }); }
-      else if (/^\[Merger\]|^\[ExtractAudio\]/.test(l)) update(job, { stage: 'Склеюю відео і звук…', pct: 100 });
+      else if (/^\[Merger\] Merging formats into "(.+)"/.test(l)) { mergeTarget = /^\[Merger\] Merging formats into "(.+)"/.exec(l)[1]; update(job, { stage: tr('Склеюю відео і звук…'), pct: 100 }); }
+      else if (/^\[Merger\]|^\[ExtractAudio\]/.test(l)) update(job, { stage: tr('Склеюю відео і звук…'), pct: 100 });
       else if (/Sleeping|Waiting for/.test(l)) update(job, { stage: l.replace(/^\[\w+\]\s*/, '') });
-      else if (/Resuming download at byte/.test(l)) update(job, { stage: 'Продовжую недокачане…' });
+      else if (/Resuming download at byte/.test(l)) update(job, { stage: tr('Продовжую недокачане…') });
     },
   });
   r.children.add(p.child);
   const res = await p.done;
   if (noSpace) return update(job, { status: 'error', error: noSpace, stage: '' });
-  if (r.stopped) return update(job, { status: 'stopped', stage: 'Зупинено. Недокачане продовжиться при наступному запуску.' });
+  if (r.stopped) return update(job, { status: 'stopped', stage: tr('Зупинено. Недокачане продовжиться при наступному запуску.') });
   if (res.code !== 0 && mergeTarget && /Conversion failed|Postprocessing/i.test(res.lines.slice(-30).join('\n'))) {
     const m = await rescueMerge(job, files, mergeTarget, r).catch((e) => { log('job', job.id, 'rescue error', e.message); return null; });
-    if (r.stopped) return update(job, { status: 'stopped', stage: 'Зупинено.' });
+    if (r.stopped) return update(job, { status: 'stopped', stage: tr('Зупинено.') });
     if (m && m.error) return update(job, { status: 'error', error: m.error, stage: '' });
     if (m && m.file) { update(job, { source: m.file, inLib: inDir(m.file, settings.outDir) }); res.code = 0; }
   }
@@ -389,16 +392,16 @@ async function downloadBody(job, r) {
     if (/googlevideo\.com.*timed out/i.test(res.lines.join('\n'))) {
       const d = await yt.netDiag(res.lines);
       log('job', job.id, 'netdiag', JSON.stringify(d));
-      if (d.cdn === 'OK') msg = 'Відеосервер YouTube тимчасово не відповідав, зараз доступний. Натисніть «Повторити» - докачування продовжиться.';
-      else if (d.cdn) msg = 'Мережа не пускає до відеосерверів YouTube (googlevideo.com), хоча YouTube відкривається. Так буває в корпоративних мережах і з VPN.';
+      if (d.cdn === 'OK') msg = tr('Відеосервер YouTube тимчасово не відповідав, зараз доступний. Натисніть «Повторити» - докачування продовжиться.');
+      else if (d.cdn) msg = tr('Мережа не пускає до відеосерверів YouTube (googlevideo.com), хоча YouTube відкривається. Так буває в корпоративних мережах і з VPN.');
     }
     return update(job, { status: 'error', error: msg, stage: '' });
   }
-  update(job, { status: 'downloaded', stage: 'Скачано', pct: 100 });
+  update(job, { status: 'downloaded', stage: tr('Скачано'), pct: 100 });
   syncLibrary();
   if (job.autoClean) {
-    if (settings.groqKey) { update(job, { status: 'waiting', stage: 'Чекає на очищення' }); setImmediate(() => enqueue('clean', job.id, { analyzeOnly: !!job.phone })); }
-    else update(job, { stage: 'Скачано. Щоб очистити, додайте ключ Groq у налаштуваннях.' });
+    if (settings.groqKey) { update(job, { status: 'waiting', stage: tr('Чекає на очищення') }); setImmediate(() => enqueue('clean', job.id, { analyzeOnly: !!job.phone })); }
+    else update(job, { stage: tr('Скачано. Щоб очистити, додайте ключ Groq у налаштуваннях.') });
   }
 }
 
@@ -415,28 +418,28 @@ async function doClean(job, opts = {}) {
 }
 async function cleanBody(job, { renderOnly = false, analyzeOnly = false } = {}, r) {
   const t = tp();
-  if (!job.source || !fs.existsSync(job.source)) throw new Error('Файл не знайдено: ' + (job.source || '—'));
+  if (!job.source || !fs.existsSync(job.source)) throw new Error(tr('Файл не знайдено: {f}', { f: job.source || '—' }));
   const register = (c) => r.children.add(c);
   let hits;
   if (!renderOnly) {
-    update(job, { status: 'analyzing', stage: 'Готую звук…', pct: 0, error: null });
+    update(job, { status: 'analyzing', stage: tr('Готую звук…'), pct: 0, error: null });
     try {
       const a = await clean.analyze({
         t, fetcher, key: settings.groqKey, settings, file: job.source, workDir: workDir(job), signal: r.abort.signal, register,
-        onProgress: (d, n) => update(job, { pct: (d / n) * 100, stage: `Розпізнаю мовлення: ${d} з ${n} частин` }),
-        onWait: (s, code) => update(job, { stage: code === 429 ? `Ліміт безкоштовного Groq: чекаю ${s} с…` : `Groq зайнятий, повтор через ${s} с…` }),
+        onProgress: (d, n) => update(job, { pct: (d / n) * 100, stage: tr('Розпізнаю мовлення: {d} з {n} частин', { d, n }) }),
+        onWait: (s, code) => update(job, { stage: code === 429 ? tr('Ліміт безкоштовного Groq: чекаю {s} с…', { s }) : tr('Groq зайнятий, повтор через {s} с…', { s }) }),
       });
       hits = a.hits;
       log('job', job.id, 'audio start', a.transcript.audioStart, 'gaps', a.transcript.gaps, 'total', a.transcript.gapTotal, 's; language', a.transcript.detected || a.transcript.lang);
       update(job, { duration: job.duration || a.info.duration, hitCount: hits.length, analyzed: true });
       log('job', job.id, 'analyzed', a.transcript.words.length, 'words', hits.length, 'hits');
     } catch (e) {
-      if (r.stopped) return update(job, { status: 'stopped', stage: 'Зупинено. Розпізнані частини збережено - повтор продовжить з місця зупинки.' });
+      if (r.stopped) return update(job, { status: 'stopped', stage: tr('Зупинено. Розпізнані частини збережено - повтор продовжить з місця зупинки.') });
       throw e;
     }
   } else {
     await retime(job, register, r.abort.signal);
-    if (r.stopped) return update(job, { status: job.clean ? 'done' : 'downloaded', stage: 'Зупинено.' });
+    if (r.stopped) return update(job, { status: job.clean ? 'done' : 'downloaded', stage: tr('Зупинено.') });
     hits = readHits(job);
   }
   if (analyzeOnly) {
@@ -446,19 +449,19 @@ async function cleanBody(job, { renderOnly = false, analyzeOnly = false } = {}, 
     return;
   }
   const nOn = hits.filter((h) => h.on).length;
-  update(job, { status: 'rendering', hitCount: hits.length, mutedWords: nOn, stage: nOn ? `Знайдено матів: ${nOn}. Збираю файл…` : 'Матів не знайдено, копіюю…', pct: 0 });
+  update(job, { status: 'rendering', hitCount: hits.length, mutedWords: nOn, stage: nOn ? tr('Знайдено матів: {n}. Збираю файл…', { n: nOn }) : tr('Матів не знайдено, копіюю…'), pct: 0 });
   try {
     const out = await clean.render({ t, settings, file: job.source, hits, signal: r.abort.signal, register,
-      onProgress: (p) => update(job, { pct: p * 100, stage: `${nOn ? `Знайдено матів: ${nOn}. ` : ''}Збираю очищений файл: ${(p * 100).toFixed(0)}%` }) });
+      onProgress: (p) => update(job, { pct: p * 100, stage: (nOn ? tr('Знайдено матів: {n}.', { n: nOn }) + ' ' : '') + tr('Збираю очищений файл: {p}%', { p: (p * 100).toFixed(0) }) }) });
     const dur = job.duration || (await clean.probe(t, job.source)).duration || 1;
     const marks = out.intervals.slice(0, 800).map(([a, b]) => [+(a / dur).toFixed(5), +(b / dur).toFixed(5)]);
     update(job, { status: 'done', clean: out.out, needsRerender: false, pct: 100, cutCount: out.intervals.length, mutedWords: hits.filter((h) => h.on).length, marks,
-      stage: hits.filter((h) => h.on).length ? `Приглушено: ${hits.filter((h) => h.on).length}` : 'Матів не знайдено' });
+      stage: hits.filter((h) => h.on).length ? tr('Приглушено: {n}', { n: hits.filter((h) => h.on).length }) : tr('Матів не знайдено') });
     log('job', job.id, 'rendered', out.out, out.intervals.length, 'intervals');
     try { update(job, { cleanSize: fs.statSync(out.out).size }); } catch { }
     refreshStorage();
   } catch (e) {
-    if (r.stopped) return update(job, { status: 'stopped', stage: 'Зупинено.' });
+    if (r.stopped) return update(job, { status: 'stopped', stage: tr('Зупинено.') });
     throw e;
   }
 }
@@ -578,13 +581,13 @@ function ensureProfile() {
 
 async function checkLogin() {
   const t = tp();
-  if (settings.account === 'none') return setAccount('none', 'Без акаунта');
-  if (!tools.status(HOME).core) return setAccount('unknown', 'Інструменти ще завантажуються');
-  setAccount('checking', 'Перевіряю вхід…');
+  if (settings.account === 'none') return setAccount('none', tr('Без акаунта'));
+  if (!tools.status(HOME).core) return setAccount('unknown', tr('Інструменти ще завантажуються'));
+  setAccount('checking', tr('Перевіряю вхід…'));
   const args = yt.loginArgs(t, settings, { proxy: await proxyFor(), profile: P.profile });
   const res = await run(t.ytdlp, args, { cwd: HOME }).done;
   log('login check code', res.code, res.lines.slice(-4).join(' | '));
-  if (res.code === 0 && res.lines.some((l) => /^[\w-]{11}$/.test(l.trim()))) setAccount('ok', 'Вхід підтверджено');
+  if (res.code === 0 && res.lines.some((l) => /^[\w-]{11}$/.test(l.trim()))) setAccount('ok', tr('Вхід підтверджено'));
   else setAccount('bad', yt.explain(res.lines, res.code));
 }
 
@@ -593,21 +596,21 @@ function openLogin() {
   const t = tp();
   const url = 'https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fwww.youtube.com%2F';
   if (settings.account !== 'firefox') { shell.openExternal(url); return { ok: true }; }
-  if (!tools.status(HOME).firefox) return { ok: false, message: 'Вбудований Firefox ще не завантажено.' };
-  if (ffChild && ffChild.exitCode === null) return { ok: true, message: 'Вікно Firefox уже відкрите.' };
+  if (!tools.status(HOME).firefox) return { ok: false, message: tr('Вбудований Firefox ще не завантажено.') };
+  if (ffChild && ffChild.exitCode === null) return { ok: true, message: tr('Вікно Firefox уже відкрите.') };
   ensureProfile();
   const { spawn } = require('child_process');
   // -wait-for-browser: на Windows firefox.exe інакше одразу завершується, передавши роботу іншому процесу
   ffChild = spawn(t.firefox, ['-no-remote', '-wait-for-browser', '-profile', P.profile, url], { windowsHide: false });
   const started = Date.now();
-  setAccount('login', 'Увійдіть у вікні Firefox і закрийте його');
+  setAccount('login', tr('Увійдіть у вікні Firefox і закрийте його'));
   ffChild.on('exit', () => {
     ffChild = null;
     // вхід записується на диск при закритті вікна; якщо процес вийшов одразу, чекаємо ручної перевірки
     if (Date.now() - started > 8000) setTimeout(checkLogin, 1500);
-    else setAccount('login', 'Увійдіть у вікні Firefox, закрийте його і натисніть «Перевірити вхід»');
+    else setAccount('login', tr('Увійдіть у вікні Firefox, закрийте його і натисніть «Перевірити вхід»'));
   });
-  ffChild.on('error', (e) => setAccount('bad', 'Не вдалося відкрити Firefox: ' + e.message));
+  ffChild.on('error', (e) => setAccount('bad', tr('Не вдалося відкрити Firefox: {e}', { e: e.message })));
   return { ok: true };
 }
 
@@ -658,11 +661,12 @@ const H = (ch, fn) => ipcMain.handle(ch, async (_e, ...a) => {
   try { return await fn(...a); } catch (e) { log('ipc', ch, 'error', e.stack || e); return { ok: false, message: String(e.message || e) }; }
 });
 
-H('state', () => ({ settings, jobs: jobs.map(pub), tools: tools.status(HOME), setup: setupState, account, home: HOME, storage, update: upd.get(), packaged: app.isPackaged, platform: process.platform, version: app.getVersion() }));
+H('state', () => ({ uiLang: I18N.lang(), settings, jobs: jobs.map(pub), tools: tools.status(HOME), setup: setupState, account, home: HOME, storage, update: upd.get(), packaged: app.isPackaged, platform: process.platform, version: app.getVersion() }));
 H('settings:set', (patch) => {
   const before = { ...settings };
   for (const k of Object.keys(patch || {})) if (k in DEFAULTS) settings[k] = patch[k];
   saveSettings();
+  if (before.uiLang !== settings.uiLang) applyLang();
   if (['account', 'cookiesFile'].some((k) => before[k] !== settings[k])) checkLogin();
   if (before.lan !== settings.lan && !settings.lan) stopLan();
   if (before.outDir !== settings.outDir) { fs.mkdirSync(settings.outDir, { recursive: true }); syncLibrary(); }
@@ -671,33 +675,33 @@ H('settings:set', (patch) => {
 H('setup:run', () => { runSetup(); return { ok: true }; });
 H('job:add-url', ({ url, quality, autoClean, liveFromStart, waitLive, phone: forPhone }) => {
   url = String(url || '').trim();
-  if (!/^https?:\/\//i.test(url)) return { ok: false, message: 'Вставте посилання на відео (починається з https://).' };
+  if (!/^https?:\/\//i.test(url)) return { ok: false, message: tr('Вставте посилання на відео (починається з https://).') };
   const vidOf = (u) => (/(?:[?&]v=|youtu\.be\/|\/(?:live|shorts|embed)\/)([\w-]{11})/.exec(u || '') || [])[1];
   const vid = vidOf(url);
   const same = jobs.filter((j) => j.url === url || (vid && (j.vid === vid || vidOf(j.url) === vid)));
-  if (same.some((j) => ACTIVE_ST.includes(j.status) && !!j.phone === !!forPhone)) return { ok: false, message: forPhone ? 'Це відео вже готується для телефона.' : 'Це відео вже в черзі.' };
+  if (same.some((j) => ACTIVE_ST.includes(j.status) && !!j.phone === !!forPhone)) return { ok: false, message: forPhone ? tr('Це відео вже готується для телефона.') : tr('Це відео вже в черзі.') };
   if (forPhone) {
     const ready = same.find((j) => j.analyzed && j.source && fs.existsSync(j.source));
     if (ready) return { ok: true, id: ready.id, existing: true };
     // відео вже скачане, але ще не перевірене: не качаємо вдруге, лише шукаємо мати
     const have = same.find((j) => j.source && fs.existsSync(j.source) && !ACTIVE_ST.includes(j.status));
     if (have && settings.groqKey) {
-      update(have, { phone: true, status: 'waiting', stage: 'Чекає на пошук матів', error: null });
+      update(have, { phone: true, status: 'waiting', stage: tr('Чекає на пошук матів'), error: null });
       enqueue('clean', have.id, { analyzeOnly: true });
       return { ok: true, id: have.id, watchNow: !!settings.lan && phone.lanAddresses().length > 0 };
     }
   }
-  if (forPhone && !settings.groqKey) return { ok: false, message: 'Щоб глушити мати на телефоні, спершу додайте ключ Groq.' };
+  if (forPhone && !settings.groqKey) return { ok: false, message: tr('Щоб глушити мати на телефоні, спершу додайте ключ Groq.') };
   const job = { id: newId(), kind: 'yt', url, title: url, quality: quality || settings.quality, autoClean: forPhone ? true : !!autoClean, phone: !!forPhone,
-    liveFromStart: !!liveFromStart, waitLive: !!waitLive, status: 'queued', stage: 'У черзі', pct: 0, createdAt: Date.now() };
+    liveFromStart: !!liveFromStart, waitLive: !!waitLive, status: 'queued', stage: tr('У черзі'), pct: 0, createdAt: Date.now() };
   job.watchNow = !!forPhone && !!settings.lan && phone.lanAddresses().length > 0;
   jobs.unshift(job); update(job, {}); enqueue('dl', job.id);
   return { ok: true, id: job.id, watchNow: job.watchNow };
 });
 H('job:add-files', async (files) => {
   if (!files || !files.length) {
-    const r = await dialog.showOpenDialog(win, { title: 'Виберіть відео', properties: ['openFile', 'multiSelections'],
-      filters: [{ name: 'Відео й аудіо', extensions: ['mkv', 'mp4', 'webm', 'mov', 'm4a', 'mp3', 'opus', 'wav', 'avi'] }] });
+    const r = await dialog.showOpenDialog(win, { title: tr('Виберіть відео'), properties: ['openFile', 'multiSelections'],
+      filters: [{ name: tr('Відео й аудіо'), extensions: ['mkv', 'mp4', 'webm', 'mov', 'm4a', 'mp3', 'opus', 'wav', 'avi'] }] });
     if (r.canceled) return { ok: false };
     files = r.filePaths;
   }
@@ -718,18 +722,18 @@ H('job:add-files', async (files) => {
 H('job:clean', (id) => {
   const job = jobs.find((j) => j.id === id);
   if (!job) return { ok: false };
-  if (!settings.groqKey) return { ok: false, message: 'Спершу додайте ключ Groq у налаштуваннях.' };
-  update(job, { status: 'waiting', stage: 'Чекає на очищення', error: null });
+  if (!settings.groqKey) return { ok: false, message: tr('Спершу додайте ключ Groq у налаштуваннях.') };
+  update(job, { status: 'waiting', stage: tr('Чекає на очищення'), error: null });
   enqueue('clean', id, { analyzeOnly: !!job.phone });
   return { ok: true };
 });
 H('job:retry', (id) => {
   const job = jobs.find((j) => j.id === id);
   if (!job) return { ok: false };
-  if (job.kind === 'yt' && !(job.source && fs.existsSync(job.source))) { update(job, { status: 'queued', stage: 'У черзі', error: null, streamFailed: false }); enqueue('dl', id); }
+  if (job.kind === 'yt' && !(job.source && fs.existsSync(job.source))) { update(job, { status: 'queued', stage: tr('У черзі'), error: null, streamFailed: false }); enqueue('dl', id); }
   else {
-    if (!settings.groqKey) return { ok: false, message: 'Спершу додайте ключ Groq у налаштуваннях.' };
-    update(job, { status: 'waiting', stage: 'Чекає на очищення', error: null }); enqueue('clean', id, { analyzeOnly: !!job.phone });
+    if (!settings.groqKey) return { ok: false, message: tr('Спершу додайте ключ Groq у налаштуваннях.') };
+    update(job, { status: 'waiting', stage: tr('Чекає на очищення'), error: null }); enqueue('clean', id, { analyzeOnly: !!job.phone });
   }
   return { ok: true };
 });
@@ -737,10 +741,10 @@ H('job:retry', (id) => {
 H('job:render', (id) => {
   const job = jobs.find((j) => j.id === id);
   if (!job) return { ok: false };
-  if (running.has(id) || ACTIVE_ST.includes(job.status)) return { ok: false, message: 'Зачекайте завершення поточної обробки.' };
-  if (!job.source || !fs.existsSync(job.source)) return { ok: false, message: 'Файл відео не знайдено.' };
-  if (!fs.existsSync(path.join(workDir(job), 'hits.json'))) return { ok: false, message: 'Спершу очистіть відео: знайдених слів ще немає.' };
-  update(job, { status: 'waiting', stage: 'Чекає на збирання файлу', error: null });
+  if (running.has(id) || ACTIVE_ST.includes(job.status)) return { ok: false, message: tr('Зачекайте завершення поточної обробки.') };
+  if (!job.source || !fs.existsSync(job.source)) return { ok: false, message: tr('Файл відео не знайдено.') };
+  if (!fs.existsSync(path.join(workDir(job), 'hits.json'))) return { ok: false, message: tr('Спершу очистіть відео: знайдених слів ще немає.') };
+  update(job, { status: 'waiting', stage: tr('Чекає на збирання файлу'), error: null });
   enqueue('clean', id, { renderOnly: true });
   return { ok: true };
 });
@@ -749,11 +753,11 @@ H('job:stop', (id) => {
   unqueue(id);
   const job = jobs.find((j) => j.id === id);
   if (r) { r.stopped = true; r.abort.abort(); for (const c of r.children) killTree(c); }
-  else if (job && ['queued', 'waiting'].includes(job.status)) update(job, { status: job.source ? 'downloaded' : 'stopped', stage: 'Скасовано' });
+  else if (job && ['queued', 'waiting'].includes(job.status)) update(job, { status: job.source ? 'downloaded' : 'stopped', stage: tr('Скасовано') });
   return { ok: true };
 });
 H('job:remove', (id) => {
-  if (running.has(id)) return { ok: false, message: 'Спершу зупиніть завдання.' };
+  if (running.has(id)) return { ok: false, message: tr('Спершу зупиніть завдання.') };
   unqueue(id);
   jobs = jobs.filter((j) => j.id !== id); saveJobs();
   fs.rm(path.join(P.work, id), { recursive: true, force: true }, () => {});
@@ -772,7 +776,7 @@ H('job:detail', async (id) => {
 H('job:save-hits', (id, hits) => {
   const job = jobs.find((j) => j.id === id);
   if (!job) return { ok: false };
-  if (running.has(id)) return { ok: false, message: 'Зачекайте завершення поточної обробки.' };
+  if (running.has(id)) return { ok: false, message: tr('Зачекайте завершення поточної обробки.') };
   fs.mkdirSync(workDir(job), { recursive: true });
   fs.writeFileSync(path.join(workDir(job), 'hits.json'), JSON.stringify(hits));
   if (job.phone && !(job.clean && fs.existsSync(job.clean))) {
@@ -781,7 +785,7 @@ H('job:save-hits', (id, hits) => {
     return { ok: true, phone: true };
   }
   // очищений файл уже є (і для телефона) - перезбираємо, щоб він не розходився зі списком
-  update(job, { hitCount: hits.length, status: 'waiting', stage: 'Чекає на збирання файлу' });
+  update(job, { hitCount: hits.length, status: 'waiting', stage: tr('Чекає на збирання файлу') });
   enqueue('clean', id, { renderOnly: true });
   return { ok: true };
 });
@@ -797,7 +801,7 @@ H('yt:login', () => openLogin());
 H('yt:check-login', () => checkLogin());
 H('yt:check-url', async (url, quality) => {
   const t = tp();
-  if (!/^https?:\/\//i.test(String(url || ''))) return { ok: false, message: 'Вставте посилання.' };
+  if (!/^https?:\/\//i.test(String(url || ''))) return { ok: false, message: tr('Вставте посилання.') };
   const args = yt.checkArgs(t, settings, { proxy: await proxyFor(), profile: P.profile }, url.trim(), quality);
   const res = await run(t.ytdlp, args, { cwd: HOME }).done;
   log('check', url, 'code', res.code);
@@ -814,7 +818,7 @@ H('yt:update', async () => {
   const t = tp();
   const res = await run(t.ytdlp, ['-U'], { cwd: HOME }).done;
   log('update', res.lines.join(' | '));
-  return { ok: res.code === 0, message: res.code === 0 ? (res.lines.find((l) => /up to date|Updated/i.test(l)) || 'yt-dlp оновлено.') : yt.explain(res.lines, res.code) };
+  return { ok: res.code === 0, message: res.code === 0 ? (res.lines.find((l) => /up to date|Updated/i.test(l)) || tr('yt-dlp оновлено.')) : yt.explain(res.lines, res.code) };
 });
 H('groq:verify', (key) => groq.verifyKey(fetcher, key || settings.groqKey));
 H('pick-folder', async () => {
@@ -884,7 +888,7 @@ function stopLan() {
 H('phone:lan-info', () => ({ enabled: !!settings.lan, running: !!lan.server, port: lan.port || Number(settings.lanPort) || 8765, addresses: phone.lanAddresses(), error: lan.error }));
 H('phone:qr', async (id, mode) => {
   const j = jobs.find((x) => x.id === id);
-  if (!j) return { ok: false, message: 'Відео не знайдено.' };
+  if (!j) return { ok: false, message: tr('Відео не знайдено.') };
   const hits = readHits(j);
   const analyzed = !!j.analyzed;
   const ips = phone.lanAddresses();
@@ -897,24 +901,24 @@ H('phone:qr', async (id, mode) => {
   if (!mode) mode = busyNow && canLan ? 'lan' : canYt && j.embeddable !== false ? 'yt' : canLan ? 'lan' : canYt ? 'yt' : 'lan';
   let url = null, message = '';
   if (mode === 'yt') {
-    if (!canYt) message = 'Це не відео з YouTube, тож його можна дивитися лише з ноутбука через Wi-Fi.';
-    else if (busyNow) message = 'Посилання для будь-якої мережі з\'явиться, коли програма перевірить усе відео. Поки що дивіться через Wi-Fi.';
+    if (!canYt) message = tr('Це не відео з YouTube, тож його можна дивитися лише з ноутбука через Wi-Fi.');
+    else if (busyNow) message = tr('Посилання для будь-якої мережі з\'явиться, коли програма перевірить усе відео. Поки що дивіться через Wi-Fi.');
     else {
       const extra = (Number(settings.ytPad) || 0);
       const iv = clean.intervals(hits, { ...settings, padBefore: (Number(settings.padBefore) || 0) + extra, padAfter: (Number(settings.padAfter) || 0) + extra / 2 });
-      url = phone.youtubeUrl({ vid: j.vid, title: j.title, duration: j.duration, intervals: iv });
+      url = phone.youtubeUrl({ vid: j.vid, title: j.title, duration: j.duration, intervals: iv, lang: I18N.lang() });
     }
   } else {
-    if (!settings.lan) message = 'Перегляд через Wi-Fi вимкнено в налаштуваннях (вкладка «Телефон»).';
-    else if (!lan.server) message = 'Не вдалося запустити сервер для телефона: ' + (lan.error || 'невідома помилка') + '.';
-    else if (!ips.length) message = 'Ноутбук не підключений до мережі Wi-Fi чи Ethernet.';
-    else if (!j.phone && (!j.source || !fs.existsSync(j.source))) message = 'Файл відео не знайдено на ноутбуці.';
-    else url = `http://${ips[0]}:${lan.port}/w/${encodeURIComponent(j.id)}?k=${settings.phoneToken}`;
+    if (!settings.lan) message = tr('Перегляд через Wi-Fi вимкнено в налаштуваннях (вкладка «Телефон»).');
+    else if (!lan.server) message = tr('Не вдалося запустити сервер для телефона: {e}.', { e: lan.error || tr('невідома помилка') });
+    else if (!ips.length) message = tr('Ноутбук не підключений до мережі Wi-Fi чи Ethernet.');
+    else if (!j.phone && (!j.source || !fs.existsSync(j.source))) message = tr('Файл відео не знайдено на ноутбуці.');
+    else url = `http://${ips[0]}:${lan.port}/w/${encodeURIComponent(j.id)}?k=${settings.phoneToken}&l=${I18N.lang()}`;
   }
   let qr = null;
   if (url) {
     try { qr = await require('qrcode').toDataURL(url, { errorCorrectionLevel: 'L', margin: 2, width: 440, color: { dark: '#16172aff', light: '#ffffffff' } }); }
-    catch (e) { message = 'Забагато місць для приглушення, щоб вмістити їх у QR-код. Скористайтеся режимом «Через ноутбук».'; url = null; }
+    catch (e) { message = tr('Забагато місць для приглушення, щоб вмістити їх у QR-код. Скористайтеся режимом «Через ноутбук».'); url = null; }
   }
   return { ok: !!url, mode, url, qr, message, canYt, canLan: !!settings.lan, analyzed, hits: hits.filter((h) => h.on).length, live: !!j.live || ACTIVE_ST.includes(j.status),
     audioOnly: !hasVideoFile, embeddable: j.embeddable, availability: j.availability, ips };
@@ -934,8 +938,8 @@ function parseFeed(lines) {
   return out;
 }
 H('yt:feed', async ({ channelUrl, force } = {}) => {
-  if (!tools.status(HOME).core) return { ok: false, message: 'Інструменти ще завантажуються.' };
-  if (!channelUrl && settings.account === 'none') return { ok: false, message: 'Для стрічки підписок потрібен вхід в акаунт YouTube. Увійдіть у налаштуваннях (вкладка YouTube).' };
+  if (!tools.status(HOME).core) return { ok: false, message: tr('Інструменти ще завантажуються.') };
+  if (!channelUrl && settings.account === 'none') return { ok: false, message: tr('Для стрічки підписок потрібен вхід в акаунт YouTube. Увійдіть у налаштуваннях (вкладка YouTube).') };
   const key = channelUrl || ':ytsubs';
   const c = feedCache.get(key);
   if (c && !force && Date.now() - c.at < 10 * 60 * 1000) return { ok: true, items: c.items, cached: true, at: c.at };
@@ -944,8 +948,8 @@ H('yt:feed', async ({ channelUrl, force } = {}) => {
   let base = null;
   if (channelUrl) {
     let u;
-    try { u = new URL(String(channelUrl)); } catch { return { ok: false, message: 'Неправильне посилання на канал.' }; }
-    if (u.protocol !== 'https:' || !/^(www\.|m\.)?youtube\.com$/.test(u.hostname) || !/^\/(@[\w.-]+|channel\/[\w-]+|c\/[^/]+|user\/[^/]+)/.test(u.pathname)) return { ok: false, message: 'Це не посилання на канал YouTube.' };
+    try { u = new URL(String(channelUrl)); } catch { return { ok: false, message: tr('Неправильне посилання на канал.') }; }
+    if (u.protocol !== 'https:' || !/^(www\.|m\.)?youtube\.com$/.test(u.hostname) || !/^\/(@[\w.-]+|channel\/[\w-]+|c\/[^/]+|user\/[^/]+)/.test(u.pathname)) return { ok: false, message: tr('Це не посилання на канал YouTube.') };
     base = 'https://www.youtube.com' + u.pathname.replace(/\/+(videos|streams|featured|shorts|live)?\/?$/, '');
   }
   const urls = base ? [base + '/videos', base + '/streams'] : [':ytsubs'];
@@ -978,10 +982,10 @@ H('open-player', (id, which) => {
 H('job:delete-files', async (id) => {
   const j = jobs.find((x) => x.id === id);
   if (!j) return { ok: false };
-  if (running.has(id) || ACTIVE_ST.includes(j.status)) return { ok: false, message: 'Спершу зупиніть обробку.' };
-  if (!j.inLib) return { ok: false, message: 'Видаляти можна лише файли з папки з відео.' };
+  if (running.has(id) || ACTIVE_ST.includes(j.status)) return { ok: false, message: tr('Спершу зупиніть обробку.') };
+  if (!j.inLib) return { ok: false, message: tr('Видаляти можна лише файли з папки з відео.') };
   try { for (const f of [j.clean, j.source]) if (f && fs.existsSync(f)) await shell.trashItem(f); }
-  catch (e) { return { ok: false, message: 'Не вдалося перемістити в кошик: ' + e.message + '. Можливо, файл відкритий у плеєрі.' }; }
+  catch (e) { return { ok: false, message: tr('Не вдалося перемістити в кошик: {e}. Можливо, файл відкритий у плеєрі.', { e: e.message }) }; }
   unqueue(id);
   jobs = jobs.filter((x) => x.id !== id); saveJobs();
   fs.rm(path.join(P.work, id), { recursive: true, force: true }, () => {});
@@ -993,12 +997,12 @@ H('tools:import', async () => {
   const r = await dialog.showOpenDialog(win, { title: 'Папка старої версії Clean Video (там, де лежить bin)', properties: ['openDirectory'] });
   if (r.canceled) return { ok: false };
   const found = library.findOld(r.filePaths[0]);
-  if (!found.bin && !found.profile) return { ok: false, message: 'У цій папці немає ні bin, ні firefox-profile. Виберіть папку, де лежить Start.bat або Clean Video.exe старої версії.' };
+  if (!found.bin && !found.profile) return { ok: false, message: tr('У цій папці немає ні bin, ні firefox-profile. Виберіть папку, де лежить Start.bat або Clean Video.exe старої версії.') };
   const done = await library.importOld(found, HOME);
   log('import from', r.filePaths[0], done.join(', '));
   send('setup', { ...setupState, status: tools.status(HOME) });
   if (tools.status(HOME).core) { checkLogin(); syncLibrary(); }
-  return { ok: true, message: done.length ? 'Перенесено: ' + done.join(', ') : 'Усе потрібне вже було на місці.', status: tools.status(HOME) };
+  return { ok: true, message: done.length ? tr('Перенесено: {list}', { list: done.join(', ') }) : tr('Усе потрібне вже було на місці.'), status: tools.status(HOME) };
 });
 
 // ---------------------------------------------------------------- вікно
@@ -1028,7 +1032,10 @@ const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) app.quit();
 app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } });
 
+// мова програми: вибрана в налаштуваннях або мова Windows
+function applyLang() { I18N.setLang(settings.uiLang || I18N.pick(app.getLocale())); }
 if (gotLock) app.whenReady().then(() => {
+  applyLang();
   log('start', app.getVersion(), process.platform, 'data', HOME);
   if (migrated.length) log('migrated from exe folder:', migrated.join(', '));
   createWindow();

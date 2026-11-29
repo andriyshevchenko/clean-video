@@ -1,4 +1,5 @@
 'use strict';
+const { t: tr } = require('../ui/i18n');
 const fs = require('fs');
 const path = require('path');
 
@@ -9,17 +10,17 @@ class GroqError extends Error {
 }
 
 async function verifyKey(fetcher, key) {
-  if (!key) return { ok: false, message: 'Ключ не введено.' };
+  if (!key) return { ok: false, message: tr('Ключ не введено.') };
   try {
     const r = await fetcher(API + '/models', { headers: { Authorization: 'Bearer ' + key } });
-    if (r.status === 401) return { ok: false, message: 'Groq не прийняв ключ (401). Перевірте, чи скопійовано повністю.' };
-    if (!r.ok) return { ok: false, message: 'Groq відповів помилкою ' + r.status + '.' };
+    if (r.status === 401) return { ok: false, message: tr('Groq не прийняв ключ (401). Перевірте, чи скопійовано повністю.') };
+    if (!r.ok) return { ok: false, message: tr('Groq відповів помилкою {code}.', { code: r.status }) };
     const j = await r.json();
     const ids = (j.data || []).map((m) => m.id);
     const has = ids.some((i) => /whisper/.test(i));
-    return { ok: true, message: has ? 'Ключ працює.' : 'Ключ працює, але моделей Whisper у списку немає.' };
+    return { ok: true, message: has ? tr('Ключ працює.') : tr('Ключ працює, але моделей Whisper у списку немає.') };
   } catch (e) {
-    return { ok: false, message: 'Немає зв\'язку з api.groq.com: ' + e.message };
+    return { ok: false, message: tr('Немає зв\'язку з api.groq.com: {e}', { e: e.message }) };
   }
 }
 
@@ -35,8 +36,8 @@ function multipart(fields, fileField, fileName, data) {
 
 function sleep(ms, signal) {
   return new Promise((res, rej) => {
-    if (signal && signal.aborted) return rej(new GroqError('Зупинено', 'abort'));
-    const onAbort = () => { clearTimeout(t); rej(new GroqError('Зупинено', 'abort')); };
+    if (signal && signal.aborted) return rej(new GroqError(tr('Зупинено'), 'abort'));
+    const onAbort = () => { clearTimeout(t); rej(new GroqError(tr('Зупинено'), 'abort')); };
     const t = setTimeout(() => { signal && signal.removeEventListener('abort', onAbort); res(); }, ms);
     signal && signal.addEventListener('abort', onAbort, { once: true });
   });
@@ -52,14 +53,14 @@ async function transcribe(fetcher, key, file, { model, language, prompt, signal,
   // окремі лічильники: довге очікування ліміту не має з'їдати спроби на мережеві збої
   let net = 0, busy = 0, bad = 0;
   for (;;) {
-    if (signal && signal.aborted) throw new GroqError('Зупинено', 'abort');
+    if (signal && signal.aborted) throw new GroqError(tr('Зупинено'), 'abort');
     const { body, type } = multipart(fields, 'file', path.basename(file), buf);
     let r;
     try {
       r = await fetcher(API + '/audio/transcriptions', { method: 'POST', headers: { Authorization: 'Bearer ' + key, 'Content-Type': type }, body, signal });
     } catch (e) {
-      if (signal && signal.aborted) throw new GroqError('Зупинено', 'abort');
-      if (++net > 4) throw new GroqError('Немає зв\'язку з Groq: ' + e.message, 'network');
+      if (signal && signal.aborted) throw new GroqError(tr('Зупинено'), 'abort');
+      if (++net > 4) throw new GroqError(tr('Немає зв\'язку з Groq: {e}', { e: e.message }), 'network');
       await sleep(3000 * net, signal);
       continue;
     }
@@ -67,25 +68,25 @@ async function transcribe(fetcher, key, file, { model, language, prompt, signal,
       let j;
       try { j = JSON.parse(await r.text()); } catch { j = null; }
       if (!j || typeof j !== 'object') {   // напр. сторінка проксі замість відповіді
-        if (++bad > 2) throw new GroqError('Groq повернув незрозумілу відповідь (не JSON). Можливо, її підмінює проксі мережі.', 'http');
+        if (++bad > 2) throw new GroqError(tr('Groq повернув незрозумілу відповідь (не JSON). Можливо, її підмінює проксі мережі.'), 'http');
         await sleep(3000, signal);
         continue;
       }
       return { text: j.text || '', words: j.words || [], segments: (j.segments || []).map((x) => ({ start: x.start, end: x.end, text: x.text, no_speech_prob: x.no_speech_prob, avg_logprob: x.avg_logprob })), language: j.language };
     }
     const errText = await r.text().catch(() => '');
-    if (r.status === 401) throw new GroqError('Groq не прийняв ключ (401). Перевірте ключ у налаштуваннях.', 'auth');
-    if (r.status === 413) throw new GroqError('Шматок аудіо завеликий для Groq (413).', 'size');
+    if (r.status === 401) throw new GroqError(tr('Groq не прийняв ключ (401). Перевірте ключ у налаштуваннях.'), 'auth');
+    if (r.status === 413) throw new GroqError(tr('Шматок аудіо завеликий для Groq (413).'), 'size');
     if (r.status === 429 || r.status >= 500) {
-      if (++busy > 30) throw new GroqError('Groq не відповідає після багатьох спроб.', 'retry');
+      if (++busy > 30) throw new GroqError(tr('Groq не відповідає після багатьох спроб.'), 'retry');
       let wait = Number(r.headers.get('retry-after'));
       if (!wait || !isFinite(wait)) wait = Math.min(60, 5 * 2 ** Math.min(busy, 4));
-      if (r.status === 429 && /per day|daily/i.test(errText) && wait > 600) throw new GroqError('Вичерпано денний ліміт Groq. Продовжте завтра або перейдіть на платний тариф.', 'quota');
+      if (r.status === 429 && /per day|daily/i.test(errText) && wait > 600) throw new GroqError(tr('Вичерпано денний ліміт Groq. Продовжте завтра або перейдіть на платний тариф.'), 'quota');
       onWait && onWait(Math.ceil(wait), r.status);
       await sleep(Math.ceil(wait) * 1000 + 250, signal);
       continue;
     }
-    throw new GroqError('Groq відповів помилкою ' + r.status + ': ' + errText.slice(0, 200), 'http');
+    throw new GroqError(tr('Groq відповів помилкою {code}: {text}', { code: r.status, text: errText.slice(0, 200) }), 'http');
   }
 }
 

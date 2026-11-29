@@ -43,6 +43,50 @@
 </main>
 <script>
 'use strict';
+// ---------------------------------------------------------------- мова сторінки: з адреси (l=) або мова телефона
+const TR = {
+  ru: {
+    'приглушено': 'заглушено', 'Де приглушено': 'Где заглушено',
+    'Бурштинові позначки: місця, де звук приглушено. Пунктир: ще не перевірено, там поки тиша.': 'Янтарные отметки: места, где звук заглушён. Пунктир: ещё не проверено, там пока тишина.',
+    'Приглушено місць: {n}': 'Заглушено мест: {n}', 'Шукаю мати…': 'Ищу мат…', 'Матів не знайдено': 'Мата не найдено', 'перевіряю звук…': 'проверяю звук…',
+    'YouTube не дозволяє показувати це відео поза своїм сайтом (лише для спонсорів чи вимкнене вбудовування). Відкрийте його з ноутбука: у програмі виберіть «Через ноутбук (Wi-Fi)».': 'YouTube не разрешает показывать это видео вне своего сайта (только для спонсоров или встраивание отключено). Откройте его с ноутбука: в программе выберите «Через ноутбук (Wi-Fi)».',
+    'Відео не знайдено або воно приватне. Відкрийте його з ноутбука: «Через ноутбук (Wi-Fi)».': 'Видео не найдено или оно приватное. Откройте его с ноутбука: «Через ноутбук (Wi-Fi)».',
+    'Плеєр YouTube повідомив про помилку {c}.': 'Плеер YouTube сообщил об ошибке {c}.',
+    'Посилання пошкоджене: мати не глушитимуться. Відскануйте QR-код ще раз.': 'Ссылка повреждена: мат не будет заглушаться. Отсканируйте QR-код ещё раз.',
+    'Плеєр YouTube': 'Плеер YouTube', 'Помилка на ноутбуці: {e}': 'Ошибка на ноутбуке: {e}', 'Готую…': 'Готовлю…',
+    'Посилання застаріло. Відскануйте QR-код у програмі ще раз.': 'Ссылка устарела. Отсканируйте QR-код в программе ещё раз.',
+    'Немає зв\'язку з ноутбуком. Перевірте, що телефон і ноутбук в одній мережі Wi-Fi і програма відкрита.': 'Нет связи с ноутбуком. Проверьте, что телефон и ноутбук в одной сети Wi-Fi и программа открыта.',
+    'Готую відео: ще кілька секунд…': 'Готовлю видео: ещё несколько секунд…', 'Не вдалося скачати відео. Подробиці в програмі на ноутбуці.': 'Не удалось скачать видео. Подробности в программе на ноутбуке.',
+    'Готую відео…': 'Готовлю видео…', 'Телефон не може відтворити цей файл (кодек). На ноутбуці скачайте відео з якістю 720p чи 1080p.': 'Телефон не может воспроизвести этот файл (кодек). На ноутбуке скачайте видео в качестве 720p или 1080p.',
+    'Відкрийте цю сторінку, відсканувавши QR-код у програмі Clean Video на ноутбуці.': 'Откройте эту страницу, отсканировав QR-код в программе Clean Video на ноутбуке.',
+    'Через ноутбук (Wi-Fi)': 'Через ноутбук (Wi-Fi)',
+  },
+  en: {
+    'приглушено': 'muted', 'Де приглушено': 'Where it is muted',
+    'Бурштинові позначки: місця, де звук приглушено. Пунктир: ще не перевірено, там поки тиша.': 'Amber marks show where the sound is muted. Dashed: not checked yet, silent for now.',
+    'Приглушено місць: {n}': 'Muted spots: {n}', 'Шукаю мати…': 'Looking for swear words…', 'Матів не знайдено': 'No swear words found', 'перевіряю звук…': 'checking the sound…',
+    'YouTube не дозволяє показувати це відео поза своїм сайтом (лише для спонсорів чи вимкнене вбудовування). Відкрийте його з ноутбука: у програмі виберіть «Через ноутбук (Wi-Fi)».': 'YouTube does not allow this video outside its site (members only or embedding turned off). Open it from the laptop: in the app choose “From the laptop (Wi-Fi)”.',
+    'Відео не знайдено або воно приватне. Відкрийте його з ноутбука: «Через ноутбук (Wi-Fi)».': 'The video was not found or is private. Open it from the laptop: “From the laptop (Wi-Fi)”.',
+    'Плеєр YouTube повідомив про помилку {c}.': 'The YouTube player reported error {c}.',
+    'Посилання пошкоджене: мати не глушитимуться. Відскануйте QR-код ще раз.': 'The link is damaged, so swear words will not be muted. Scan the QR code again.',
+    'Плеєр YouTube': 'YouTube player', 'Помилка на ноутбуці: {e}': 'Error on the laptop: {e}', 'Готую…': 'Preparing…',
+    'Посилання застаріло. Відскануйте QR-код у програмі ще раз.': 'This link has expired. Scan the QR code in the app again.',
+    'Немає зв\'язку з ноутбуком. Перевірте, що телефон і ноутбук в одній мережі Wi-Fi і програма відкрита.': 'Cannot reach the laptop. Check that the phone and the laptop are on the same Wi-Fi network and the app is open.',
+    'Готую відео: ще кілька секунд…': 'Preparing the video: a few more seconds…', 'Не вдалося скачати відео. Подробиці в програмі на ноутбуці.': 'The video could not be downloaded. See the app on the laptop for details.',
+    'Готую відео…': 'Preparing the video…', 'Телефон не може відтворити цей файл (кодек). На ноутбуці скачайте відео з якістю 720p чи 1080p.': 'The phone cannot play this file (codec). On the laptop, download the video in 720p or 1080p.',
+    'Відкрийте цю сторінку, відсканувавши QR-код у програмі Clean Video на ноутбуці.': 'Open this page by scanning the QR code in the Clean Video app on the laptop.',
+  },
+};
+const LANG = (() => {
+  const l = new URLSearchParams(location.hash.slice(1)).get('l') || new URLSearchParams(location.search).get('l') || navigator.language || 'uk';
+  const x = l.toLowerCase();
+  return x.startsWith('uk') ? 'uk' : /^(ru|be|kk)/.test(x) ? 'ru' : 'en';
+})();
+const tr = (k, v) => { const s = (TR[LANG] && TR[LANG][k]) || k; return v ? s.replace(/\{(\w+)\}/g, (m, n) => (n in v ? v[n] : m)) : s; };
+document.documentElement.lang = LANG;
+for (const el of document.querySelectorAll('[aria-label]')) el.setAttribute('aria-label', tr(el.getAttribute('aria-label')));
+for (const el of document.querySelectorAll('#flag, p.hint')) el.textContent = tr(el.textContent.trim());
+
 // ---------------------------------------------------------------- спільне
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -84,7 +128,7 @@ function drawStrip() {
     u.style.left = Math.min(100, UNTIL / d * 100) + '%'; u.style.right = '0';
     $('#strip').append(u);
   }
-  $('#count').innerHTML = IV.length ? `<span class="on">Приглушено місць: ${IV.length}</span>` : (UNTIL >= 0 ? 'Шукаю мати…' : 'Матів не знайдено');
+  $('#count').innerHTML = IV.length ? `<span class="on">${tr('Приглушено місць: {n}', { n: IV.length })}</span>` : (UNTIL >= 0 ? tr('Шукаю мати…') : tr('Матів не знайдено'));
 }
 function setHead(t) { const d = DUR || 1; $('#head').style.left = Math.min(100, t / d * 100) + '%'; }
 function stripSeek(fn) {
@@ -93,7 +137,7 @@ function stripSeek(fn) {
 }
 function flag(state) {
   $('#flag').classList.toggle('show', !!state);
-  $('#flag').textContent = state === 'check' ? 'перевіряю звук…' : 'приглушено';
+  $('#flag').textContent = state === 'check' ? tr('перевіряю звук…') : tr('приглушено');
 }
 
 // ---------------------------------------------------------------- плеєр YouTube + приглушення за таймкодами
@@ -108,9 +152,9 @@ function youtubePlayer(vid, start) {
         onError: (e) => {
           const c = e.data;
           note(c === 101 || c === 150 || c === 152 || c === 153
-            ? 'YouTube не дозволяє показувати це відео поза своїм сайтом (лише для спонсорів чи вимкнене вбудовування). Відкрийте його з ноутбука: у програмі виберіть «Через ноутбук (Wi-Fi)».'
-            : c === 100 ? 'Відео не знайдено або воно приватне. Відкрийте його з ноутбука: «Через ноутбук (Wi-Fi)».'
-            : 'Плеєр YouTube повідомив про помилку ' + c + '.', true);
+            ? tr('YouTube не дозволяє показувати це відео поза своїм сайтом (лише для спонсорів чи вимкнене вбудовування). Відкрийте його з ноутбука: у програмі виберіть «Через ноутбук (Wi-Fi)».')
+            : c === 100 ? tr('Відео не знайдено або воно приватне. Відкрийте його з ноутбука: «Через ноутбук (Wi-Fi)».')
+            : tr('Плеєр YouTube повідомив про помилку {c}.', { c }), true);
         },
       },
     });
@@ -145,12 +189,12 @@ function youtubePlayer(vid, start) {
 
 // ---------------------------------------------------------------- режим YouTube за публічним посиланням
 function startPublic(p) {
-  try { IV = decodeIntervals(p.get('m') || ''); } catch { IV = []; note('Посилання пошкоджене: мати не глушитимуться. Відскануйте QR-код ще раз.', true); }
+  try { IV = decodeIntervals(p.get('m') || ''); } catch { IV = []; note(tr('Посилання пошкоджене: мати не глушитимуться. Відскануйте QR-код ще раз.'), true); }
   DUR = Number(p.get('d')) || 0;
   let title = '';
   try { if (p.get('t')) { const b = p.get('t').replace(/-/g, '+').replace(/_/g, '/'); title = decodeURIComponent(escape(atob(b + '==='.slice((b.length + 3) % 4)))); } } catch { title = ''; }
   if (title) { $('#title').textContent = title; document.title = title + ' - Clean Video'; }
-  $('#mode').textContent = 'Плеєр YouTube';
+  $('#mode').textContent = tr('Плеєр YouTube');
   drawStrip();
   youtubePlayer(p.get('v'), Number(p.get('s')) || 0);
 }
@@ -168,19 +212,19 @@ async function startLan() {
     IV = x.intervals || []; UNTIL = x.analyzedUntil == null ? -1 : x.analyzedUntil; DUR = x.duration || DUR;
     $('#title').textContent = x.title || 'Clean Video'; document.title = (x.title || 'Clean Video') + ' - Clean Video';
     drawStrip();
-    const st = x.status === 'error' ? `Помилка на ноутбуці: ${esc(x.stage || '')}` : x.live ? esc(x.stage || 'Готую…') : '';
+    const st = x.status === 'error' ? tr('Помилка на ноутбуці: {e}', { e: esc(x.stage || '') }) : x.live ? esc(x.stage || tr('Готую…')) : '';
     $('#mode').innerHTML = st;
   };
   async function poll() {
     try {
       const r = await fetch(api, { cache: 'no-store' });
-      if (r.status === 403) { note('Посилання застаріло. Відскануйте QR-код у програмі ще раз.', true); return; }
+      if (r.status === 403) { note(tr('Посилання застаріло. Відскануйте QR-код у програмі ще раз.'), true); return; }
       if (!r.ok) throw new Error('HTTP ' + r.status);
       fails = 0;
       apply(await r.json());
       if (!started) tryStart();
     } catch (e) {
-      if (++fails === 3) note('Немає зв\'язку з ноутбуком. Перевірте, що телефон і ноутбук в одній мережі Wi-Fi і програма відкрита.', true);
+      if (++fails === 3) note(tr('Немає зв\'язку з ноутбуком. Перевірте, що телефон і ноутбук в одній мережі Wi-Fi і програма відкрита.'), true);
     }
     if (!info || info.live || UNTIL >= 0 || !started) setTimeout(poll, info && !info.live ? 4000 : 2000);
   }
@@ -189,13 +233,13 @@ async function startLan() {
     if (info.hls) {
       const r = await fetch(info.hls, { cache: 'no-store' }).catch(() => null);
       const txt = r && r.ok ? await r.text() : '';
-      if ((txt.match(/#EXTINF/g) || []).length < 2) { note('Готую відео: ще кілька секунд…'); return; }
+      if ((txt.match(/#EXTINF/g) || []).length < 2) { note(tr('Готую відео: ще кілька секунд…')); return; }
       started = true; note('');
       return playVideo(info.hls, true);
     }
     if (info.video) { started = true; note(''); return playVideo(info.video, false); }
-    if (info.status === 'error') note('Не вдалося скачати відео. Подробиці в програмі на ноутбуці.', true);
-    else note('Готую відео…');
+    if (info.status === 'error') note(tr('Не вдалося скачати відео. Подробиці в програмі на ноутбуці.'), true);
+    else note(tr('Готую відео…'));
   }
   async function playVideo(src, hls) {
     const v = document.createElement('video');
@@ -212,7 +256,7 @@ async function startLan() {
       } else v.src = src;
     } else v.src = src;
     v.addEventListener('loadedmetadata', () => { if (isFinite(v.duration)) DUR = DUR || v.duration; drawStrip(); });
-    v.addEventListener('error', () => { if (!hls) note('Телефон не може відтворити цей файл (кодек). На ноутбуці скачайте відео з якістю 720p чи 1080p.', true); });
+    v.addEventListener('error', () => { if (!hls) note(tr('Телефон не може відтворити цей файл (кодек). На ноутбуці скачайте відео з якістю 720p чи 1080p.'), true); });
     // приглушуємо мати й неперевірене; звук, вимкнений людиною, не вмикаємо
     let ours = null, userMuted = false, lastSet = false;
     v.addEventListener('volumechange', () => { if (v.muted !== lastSet) userMuted = v.muted; });
@@ -234,7 +278,7 @@ async function startLan() {
 const hp = new URLSearchParams(location.hash.slice(1));
 if (hp.get('v')) startPublic(hp);
 else if (location.pathname.startsWith('/w/')) startLan();
-else note('Відкрийте цю сторінку, відсканувавши QR-код у програмі Clean Video на ноутбуці.');
+else note(tr('Відкрийте цю сторінку, відсканувавши QR-код у програмі Clean Video на ноутбуці.'));
 </script>
 </body>
 </html>

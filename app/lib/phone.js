@@ -23,11 +23,12 @@ function encodeIntervals(iv) {
   return '1' + Buffer.from(bytes).toString('base64url');
 }
 
-function youtubeUrl({ vid, title, duration, intervals }) {
+function youtubeUrl({ vid, title, duration, intervals, lang }) {
   const t = Buffer.from(String(title || '').slice(0, 60), 'utf8').toString('base64url');
   const parts = ['v=' + encodeURIComponent(vid), 'm=' + encodeIntervals(intervals)];
   if (duration) parts.push('d=' + Math.round(duration));
   if (t) parts.push('t=' + t);
+  if (lang) parts.push('l=' + lang);   // мова сторінки на телефоні - як у програмі
   return PUBLIC_PAGE + '#' + parts.join('&');
 }
 
