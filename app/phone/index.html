@@ -82,9 +82,11 @@ function flag(on) { $('#flag').classList.toggle('show', on); }
 
 // ---------------------------------------------------------------- режим YouTube: плеєр YouTube + приглушення за таймкодами
 function startYouTube(p) {
-  IV = decodeIntervals(p.get('m') || '');
+  // пошкоджене посилання не повинно лишати порожню сторінку
+  try { IV = decodeIntervals(p.get('m') || ''); } catch { IV = []; note('Посилання пошкоджене: мати не глушитимуться. Відскануйте QR-код ще раз.', true); }
   DUR = Number(p.get('d')) || 0;
-  const title = p.get('t') ? decodeURIComponent(escape(atob(p.get('t').replace(/-/g, '+').replace(/_/g, '/')))) : '';
+  let title = '';
+  try { if (p.get('t')) { const b = p.get('t').replace(/-/g, '+').replace(/_/g, '/'); title = decodeURIComponent(escape(atob(b + '==='.slice((b.length + 3) % 4)))); } } catch { title = ''; }
   if (title) { $('#title').textContent = title; document.title = title + ' - Clean Video'; }
   $('#mode').textContent = 'Плеєр YouTube';
   drawStrip();
@@ -156,13 +158,15 @@ async function startLan() {
   $('#yt').replaceWith(v);
   v.addEventListener('loadedmetadata', () => { DUR = DUR || v.duration; drawStrip(); });
   v.addEventListener('error', () => note('Телефон не може відтворити цей файл (кодек). На ноутбуці скачайте відео з якістю «Для телефона».', true));
-  // якщо очищеного файлу ще немає, приглушуємо на льоту, як у програмі
-  let ours = false;
+  // якщо очищеного файлу ще немає, приглушуємо на льоту, як у програмі;
+  // звук, вимкнений людиною, не вмикаємо
+  let ours = false, userMuted = false, lastSet = false;
+  v.addEventListener('volumechange', () => { if (v.muted !== lastSet) userMuted = v.muted; });
   (function tick() {
     setHead(v.currentTime);
     if (!info.clean) {
       const want = inMute(IV, v.currentTime);
-      if (want !== ours) { v.muted = want; ours = want; }
+      if (want !== ours) { lastSet = want || userMuted; v.muted = lastSet; ours = want; }
       flag(want);
     }
     requestAnimationFrame(tick);

@@ -53,7 +53,8 @@ function initComposer() {
     const url = $('#url').value.trim();
     if (!url) { $('#url').focus(); return; }
     const r = await api.call('job:add-url', { url, phone: true });
-    if (r.ok) { $('#url').value = ''; toast('Скачую звук і шукаю мати. QR-код з\'явиться сам, коли все буде готово.'); }
+    if (r.ok && r.existing) { $('#url').value = ''; openQr(r.id); }
+    else if (r.ok) { $('#url').value = ''; toast('Скачую звук і шукаю мати. QR-код з\'явиться сам, коли все буде готово.'); }
     else { toast(r.message, 'bad'); if (/ключ/.test(r.message)) openDrawer(true); }
   });
   $('#url').addEventListener('paste', () => setTimeout(() => { $('#checkResult').hidden = true; }, 0));
@@ -189,6 +190,7 @@ function updateRow(el, j) {
   if (ACTIVE.includes(j.status)) acts.push(`<button class="ghost" data-a="stop">${['queued', 'waiting'].includes(j.status) ? 'Скасувати' : 'Зупинити'}</button>`);
   else {
     if (j.phone && j.analyzed && j.source) acts.push(`<button class="primary" data-a="phone">На телефон</button>`);
+    if (j.phone && !j.analyzed && j.source) acts.push(`<button class="primary" data-a="retry">Повторити</button>`);
     if (j.source && !j.phone && ['downloaded', 'stopped', 'error'].includes(j.status)) acts.push(`<button class="ghost" data-a="clean">Очистити</button>`);
     if (j.source && !j.phone) acts.push(`<button class="primary" data-a="open">Дивитися</button>`);
     if (!j.source && ['error', 'stopped'].includes(j.status)) acts.push(`<button class="primary" data-a="retry">Повторити</button>`);
@@ -483,7 +485,7 @@ $('#dSave').addEventListener('click', async () => {
   const r = await api.call('job:save-hits', D.job.id, D.hits);
   if (!r.ok) return toast(r.message || 'Не вдалося зберегти', 'bad');
   D.dirty = false; updateSave();
-  toast('Збираю очищений файл. Можна повернутися до списку.');
+  toast(r.phone ? 'Збережено. На телефоні буде так само: відскануйте QR ще раз.' : 'Збираю очищений файл. Можна повернутися до списку.');
 });
 $$('.tabs button').forEach((b) => b.addEventListener('click', () => {
   $$('.tabs button').forEach((x) => x.classList.toggle('on', x === b));
@@ -514,10 +516,13 @@ function showView(v) {
   if (subs) { $('#empty').hidden = true; if (!SUBS.items.length && !SUBS.loading) loadFeed(); renderChips(); }
   else renderJobs();
 }
+let feedReq = 0;
 async function loadFeed(force) {
+  const my = ++feedReq;
   SUBS.loading = true;
   $('#subsList').innerHTML = `<p class="subs-msg">${SUBS.channel ? 'Завантажую відео каналу…' : 'Завантажую стрічку підписок…'}</p>`;
   const r = await api.call('yt:feed', { channelUrl: SUBS.channel, force: !!force });
+  if (my !== feedReq) return;   // поки чекали, вибрали інший канал
   SUBS.loading = false;
   if (!r.ok) { $('#subsList').innerHTML = `<p class="subs-msg">${esc(r.message)}</p>`; return; }
   SUBS.items = r.items;
@@ -558,8 +563,11 @@ function showAddChannel() {
     let url = inp.value.trim();
     if (!url) return;
     if (/^@[\w.-]+$/.test(url)) url = 'https://www.youtube.com/' + url;
-    if (!/^https:\/\/(www\.|m\.)?youtube\.com\/(@[\w.-]+|channel\/[\w-]+|c\/[^/?#]+|user\/[^/?#]+)/.test(url)) return toast('Це не схоже на посилання на канал YouTube. Приклад: https://www.youtube.com/@назва', 'bad');
-    url = url.replace(/^https:\/\/(m\.)?youtube/, 'https://www.youtube').replace(/[?#].*$/, '').replace(/\/+(videos|streams|featured|shorts|live)?\/?$/, '');
+    let u = null;
+    try { u = new URL(url); } catch { }
+    const okPath = u && /^(www\.|m\.)?youtube\.com$/.test(u.hostname) && /^\/(@[\w.-]+|channel\/[\w-]+|c\/[^/]+|user\/[^/]+)/.test(u.pathname);
+    if (!okPath) return toast('Це не схоже на посилання на канал YouTube. Приклад: https://www.youtube.com/@назва', 'bad');
+    url = 'https://www.youtube.com' + u.pathname.replace(/\/+(videos|streams|featured|shorts|live)?\/?$/, '');
     const name = (/\/(@[\w.-]+)/.exec(url) || [])[1] || decodeURIComponent(url.split('/').pop());
     const channels = (S.settings.channels || []).filter((c) => c.url !== url).concat([{ name, url }]);
     await saveSetting({ channels });
@@ -597,6 +605,7 @@ $('#subsList').addEventListener('click', async (e) => {
     if (act === 'phone' && existing) return openQr(existing.id);
     const r = await api.call('job:add-url', act === 'phone' ? { url, phone: true } : { url, quality: quality.get(), autoClean: $('#autoClean').checked });
     if (!r.ok) { toast(r.message, 'bad'); if (/ключ/.test(r.message || '')) openDrawer(true); return; }
+    if (r.existing) return openQr(r.id);
     toast(act === 'phone' ? 'Готую для телефона: QR-код з\'явиться сам.' : 'Додано до скачування');
     b.disabled = true;
   }
@@ -621,6 +630,7 @@ async function openQr(id, mode) {
     if (r.embeddable === false || /subscriber_only|needs_auth|private/.test(r.availability || '')) lines.push('Схоже, YouTube не дасть показати це відео поза своїм сайтом. Якщо не запрацює, виберіть «Через ноутбук».');
   } else {
     lines.push('Телефон має бути в тій самій мережі Wi-Fi, що й ноутбук, а програма відкрита. Відео йде з ноутбука, інтернет-трафік не витрачається.');
+    lines.push('Якщо Windows запитає про брандмауер, дозвольте доступ. Якщо телефон не відкриває сторінку, у Windows для цієї мережі має бути вибрано «Приватна мережа».');
     if (r.audioOnly) lines.push('Для цього відео скачано лише звук. Щоб дивитися через ноутбук, скачайте його з якістю «Для телефона».');
     if (r.ips && r.ips.length > 1) lines.push('Якщо не відкривається, можливо, ноутбук у кількох мережах: адреси ' + r.ips.join(', ') + '.');
   }
@@ -727,7 +737,8 @@ $('#libFolder').addEventListener('click', () => api.call('open-folder', 'video')
 async function fillLanInfo() {
   const r = await api.call('phone:lan-info');
   $('#lanInfo').textContent = !r || !r.enabled ? 'Вимкнено: телефон дивитиметься лише відео, доступні в плеєрі YouTube.'
-    : r.addresses.length ? `Адреса ноутбука в мережі: ${r.addresses.join(', ')}, порт ${r.port}.` : 'Ноутбук зараз не підключений до мережі Wi-Fi чи Ethernet.';
+    : !r.addresses.length ? 'Ноутбук зараз не підключений до мережі Wi-Fi чи Ethernet.'
+    : `Адреса ноутбука в мережі: ${r.addresses.join(', ')}, порт ${r.port}.${r.running ? '' : ' Сервер запуститься, коли вперше покажете QR «Через ноутбук».'}`;
 }
 
 // ---------------------------------------------------------------- оновлення
@@ -745,7 +756,7 @@ function renderUpdate() {
 async function installUpdate() {
   let r = await api.call('update:install', false);
   if (r.busy) {
-    if (!confirm('Зараз іде скачування чи очищення. Перервати його й перезапустити програму? Недороблене продовжиться після перезапуску.')) return;
+    if (!confirm('Зараз іде скачування чи очищення. Перервати його й перезапустити програму? Після оновлення недороблене можна продовжити кнопкою «Повторити»: скачане й розпізнане не пропаде.')) return;
     r = await api.call('update:install', true);
   }
 }

@@ -31,26 +31,27 @@ function downloadArgs(t, s, ctx, url, opt) {
     '--no-simulate', '--no-quiet',
     '-O', 'before_dl:CVINFO\t%(id)s\t%(title)s\t%(thumbnail)s\t%(duration)s\t%(resolution)s\t%(vcodec)s\t%(playable_in_embed)s\t%(availability)s',
     '-O', 'after_move:CVFILE\t%(filepath)s',
-    url);
+    '--', url);
   return a;
 }
 
 function checkArgs(t, s, ctx, url, quality) {
   return baseArgs(t, s, ctx).concat(formatArgs(quality || s.quality), ['-v', '--simulate',
-    '--print', 'CVCHECK\t%(title)s\t%(availability)s\t%(resolution)s\t%(fps)s\t%(vcodec)s\t%(thumbnail)s\t%(duration)s', url]);
+    '--print', 'CVCHECK\t%(title)s\t%(availability)s\t%(resolution)s\t%(fps)s\t%(vcodec)s\t%(thumbnail)s\t%(duration)s', '--', url]);
 }
 
 // для «На телефон»: чи покаже відео плеєр YouTube поза youtube.com
 function probeArgs(t, s, ctx, url) {
   return baseArgs(t, s, ctx).concat(['--simulate', '-f', 'ba/b',
-    '--print', 'CVPROBE\t%(id)s\t%(title)s\t%(thumbnail)s\t%(duration)s\t%(playable_in_embed)s\t%(availability)s', url]);
+    '--print', 'CVPROBE\t%(id)s\t%(title)s\t%(thumbnail)s\t%(duration)s\t%(playable_in_embed)s\t%(availability)s', '--', url]);
 }
 
 // стрічка підписок або вкладка каналу, без завантаження відео
 function feedArgs(t, s, ctx, url, max) {
-  return baseArgs(t, s, ctx).concat(['--flat-playlist', '-I', '1:' + (max || 40), '--ignore-errors',
+  // approximate_date: без нього у плоскому списку немає дат публікації
+  return baseArgs(t, s, ctx).concat(['--flat-playlist', '-I', '1:' + (max || 40), '--ignore-errors', '--extractor-args', 'youtubetab:approximate_date',
     '--print', 'CVFEED\t%(id)s\t%(title)s\t%(channel,uploader)s\t%(channel_url,uploader_url)s\t%(duration)s\t%(availability)s\t%(live_status)s\t%(timestamp,release_timestamp)s\t%(view_count)s',
-    url]);
+    '--', url]);
 }
 
 function loginArgs(t, s, ctx) {

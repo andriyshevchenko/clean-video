@@ -58,7 +58,7 @@ const DEFAULTS = {
   account: 'firefox', cookiesFile: '', quality: 'max', outDir: path.join(app.getPath('videos'), 'YouTube'),
   careful: true, pot: true, proxy: '', autoClean: true,
   mild: false, customWords: '', padBefore: 60, padAfter: 60, replaceWith: 'silence', cleanFormat: 'mp4', phoneCompat: false,
-  lan: true, ytPad: 120, channels: [], phoneToken: '',
+  lan: true, ytPad: 120, channels: [], phoneToken: '', lanPort: 0,
 };
 let settings = { ...DEFAULTS };
 try {
@@ -149,7 +149,8 @@ async function pump(q) {
 }
 
 // чи покаже відео плеєр YouTube на чужій сторінці: дозволене вбудовування і доступне без входу
-const isEmbeddable = (embed, avail) => embed === 'True' && !['subscriber_only', 'premium_only', 'needs_auth', 'private'].includes(avail);
+// NA (невідомо) вважаємо дозволеним: вистачить звуку, а якщо YouTube не покаже - сторінка підкаже режим Wi-Fi
+const isEmbeddable = (embed, avail) => embed !== 'False' && !['subscriber_only', 'premium_only', 'needs_auth', 'private'].includes(avail);
 
 // ---------------------------------------------------------------- скачування
 async function doDownload(job) {
@@ -456,7 +457,7 @@ H('settings:set', (patch) => {
   for (const k of Object.keys(patch || {})) if (k in DEFAULTS) settings[k] = patch[k];
   saveSettings();
   if (['account', 'cookiesFile'].some((k) => before[k] !== settings[k])) checkLogin();
-  if (before.lan !== settings.lan) { if (settings.lan) startLan(); else stopLan(); }
+  if (before.lan !== settings.lan && !settings.lan) stopLan();
   if (before.outDir !== settings.outDir) { fs.mkdirSync(settings.outDir, { recursive: true }); syncLibrary(); }
   return settings;
 });
@@ -464,8 +465,11 @@ H('setup:run', () => { runSetup(); return { ok: true }; });
 H('job:add-url', ({ url, quality, autoClean, liveFromStart, waitLive, phone: forPhone }) => {
   url = String(url || '').trim();
   if (!/^https?:\/\//i.test(url)) return { ok: false, message: 'Вставте посилання на відео (починається з https://).' };
-  const existing = jobs.find((j) => j.url === url && ['queued', 'downloading'].includes(j.status));
-  if (existing) return { ok: false, message: 'Це відео вже в черзі.' };
+  const vidOf = (u) => (/(?:[?&]v=|youtu\.be\/|\/(?:live|shorts|embed)\/)([\w-]{11})/.exec(u || '') || [])[1];
+  const vid = vidOf(url);
+  const same = jobs.filter((j) => j.url === url || (vid && (j.vid === vid || vidOf(j.url) === vid)));
+  if (same.some((j) => ACTIVE_ST.includes(j.status) && !!j.phone === !!forPhone)) return { ok: false, message: forPhone ? 'Це відео вже готується для телефона.' : 'Це відео вже в черзі.' };
+  if (forPhone) { const ready = same.find((j) => j.analyzed && j.source && fs.existsSync(j.source)); if (ready) return { ok: true, id: ready.id, existing: true }; }
   if (forPhone && !settings.groqKey) return { ok: false, message: 'Щоб глушити мати на телефоні, спершу додайте ключ Groq.' };
   const job = { id: newId(), kind: 'yt', url, title: url, quality: quality || settings.quality, autoClean: forPhone ? true : !!autoClean, phone: !!forPhone,
     liveFromStart: !!liveFromStart, waitLive: !!waitLive, status: 'queued', stage: 'У черзі', pct: 0, createdAt: Date.now() };
@@ -498,14 +502,17 @@ H('job:clean', (id) => {
   if (!job) return { ok: false };
   if (!settings.groqKey) return { ok: false, message: 'Спершу додайте ключ Groq у налаштуваннях.' };
   update(job, { status: 'waiting', stage: 'Чекає на очищення', error: null });
-  enqueue('clean', id);
+  enqueue('clean', id, { analyzeOnly: !!job.phone });
   return { ok: true };
 });
 H('job:retry', (id) => {
   const job = jobs.find((j) => j.id === id);
   if (!job) return { ok: false };
   if (job.kind === 'yt' && !(job.source && fs.existsSync(job.source))) { update(job, { status: 'queued', stage: 'У черзі', error: null }); enqueue('dl', id); }
-  else { update(job, { status: 'waiting', stage: 'Чекає на очищення', error: null }); enqueue('clean', id); }
+  else {
+    if (!settings.groqKey) return { ok: false, message: 'Спершу додайте ключ Groq у налаштуваннях.' };
+    update(job, { status: 'waiting', stage: 'Чекає на очищення', error: null }); enqueue('clean', id, { analyzeOnly: !!job.phone });
+  }
   return { ok: true };
 });
 H('job:stop', (id) => {
@@ -537,6 +544,11 @@ H('job:save-hits', (id, hits) => {
   if (running.has(id)) return { ok: false, message: 'Зачекайте завершення поточної обробки.' };
   fs.mkdirSync(workDir(job), { recursive: true });
   fs.writeFileSync(path.join(workDir(job), 'hits.json'), JSON.stringify(hits));
+  if (job.phone) {
+    // для телефона файл не збираємо: плеєр бере таймкоди з hits.json
+    update(job, { hitCount: hits.length, mutedWords: hits.filter((h) => h.on).length, marks: marksFor(job, hits) });
+    return { ok: true, phone: true };
+  }
   update(job, { hitCount: hits.length, status: 'waiting', stage: 'Чекає на збирання файлу' });
   enqueue('clean', id, { renderOnly: true });
   return { ok: true };
@@ -585,7 +597,8 @@ H('open-log', () => { if (!fs.existsSync(P.log)) fs.writeFileSync(P.log, ''); re
 H('update:state', () => upd.get());
 H('update:check', () => { upd.check(); return upd.get(); });
 H('update:install', (force) => {
-  const r = force ? (running.size ? (stopAll(), upd.install()) : upd.install()) : upd.install();
+  if (force) { queues.dl = []; queues.clean = []; stopAll(); saveJobs(); }
+  const r = upd.install(!!force);
   return { ok: r === true, busy: r === 'busy' };
 });
 // ---- телефон
@@ -596,14 +609,27 @@ function phoneJob(id) {
   const hasClean = !!(j.clean && fs.existsSync(j.clean));
   return { title: j.title, duration: j.duration || 0, file: hasClean ? j.clean : j.source, clean: hasClean, intervals: clean.intervals(readHits(j), settings) };
 }
-async function startLan() {
-  if (!settings.lan || lan.server) return;
+// сервер стартує лише при першому QR «Через ноутбук»: інакше Windows питала б про брандмауер усіх, навіть хто телефоном не користується
+let lanStarting = null;
+function startLan() {
+  if (!settings.lan) return Promise.resolve(lan);
+  if (lan.server) return Promise.resolve(lan);
+  if (lanStarting) return lanStarting;
   if (!settings.phoneToken) { settings.phoneToken = require('crypto').randomBytes(16).toString('hex'); saveSettings(); }
-  lan = await phone.startServer({ token: settings.phoneToken, getJob: phoneJob, log, port: 8765 });
-  log('phone server', lan.port ? 'listening on ' + lan.port : 'failed ' + lan.error);
+  lanStarting = phone.startServer({ token: settings.phoneToken, getJob: phoneJob, log, port: Number(settings.lanPort) || 8765 }).then((r) => {
+    lan = r; lanStarting = null;
+    log('phone server', r.port ? 'listening on ' + r.port : 'failed ' + r.error);
+    if (r.port && r.port !== settings.lanPort) { settings.lanPort = r.port; saveSettings(); }   // той самий порт наступного разу: старі QR працюють
+    if (!settings.lan) stopLan();
+    return lan;
+  });
+  return lanStarting;
 }
-function stopLan() { if (lan.server) { lan.server.close(); lan = { server: null, port: 0 }; } }
-H('phone:lan-info', () => ({ enabled: !!settings.lan && !!lan.server, port: lan.port, addresses: phone.lanAddresses(), error: lan.error }));
+function stopLan() {
+  if (lan.server) { try { lan.server.closeAllConnections(); } catch { } lan.server.close(); }
+  lan = { server: null, port: 0 };
+}
+H('phone:lan-info', () => ({ enabled: !!settings.lan, running: !!lan.server, port: lan.port || Number(settings.lanPort) || 8765, addresses: phone.lanAddresses(), error: lan.error }));
 H('phone:qr', async (id, mode) => {
   const j = jobs.find((x) => x.id === id);
   if (!j) return { ok: false, message: 'Відео не знайдено.' };
@@ -612,7 +638,8 @@ H('phone:qr', async (id, mode) => {
   const ips = phone.lanAddresses();
   const canYt = !!j.vid;
   const hasVideoFile = !!(j.source && fs.existsSync(j.source) && !/\.(m4a|mp3|opus|wav|flac|ogg)$/i.test(j.source));
-  const canLan = !!settings.lan && !!lan.server && !!j.source && fs.existsSync(j.source) && ips.length > 0;
+  const canLan = !!settings.lan && !!j.source && fs.existsSync(j.source) && ips.length > 0;
+  if (mode === 'lan' || (!mode && !(canYt && j.embeddable !== false) && canLan)) await startLan();
   if (!mode) mode = canYt && j.embeddable !== false ? 'yt' : canLan ? 'lan' : canYt ? 'yt' : 'lan';
   let url = null, message = '';
   if (mode === 'yt') {
@@ -659,7 +686,13 @@ H('yt:feed', async ({ channelUrl, force } = {}) => {
   if (c && !force && Date.now() - c.at < 10 * 60 * 1000) return { ok: true, items: c.items, cached: true, at: c.at };
   const t = tp();
   const ctx = { proxy: await proxyFor(), profile: P.profile };
-  const base = channelUrl ? String(channelUrl).replace(/\/+(videos|streams|featured|shorts|live)?\/?$/, '') : null;
+  let base = null;
+  if (channelUrl) {
+    let u;
+    try { u = new URL(String(channelUrl)); } catch { return { ok: false, message: 'Неправильне посилання на канал.' }; }
+    if (u.protocol !== 'https:' || !/^(www\.|m\.)?youtube\.com$/.test(u.hostname) || !/^\/(@[\w.-]+|channel\/[\w-]+|c\/[^/]+|user\/[^/]+)/.test(u.pathname)) return { ok: false, message: 'Це не посилання на канал YouTube.' };
+    base = 'https://www.youtube.com' + u.pathname.replace(/\/+(videos|streams|featured|shorts|live)?\/?$/, '');
+  }
   const urls = base ? [base + '/videos', base + '/streams'] : [':ytsubs'];
   let items = [], lastErr = null;
   for (const u of urls) {
@@ -745,7 +778,6 @@ if (gotLock) app.whenReady().then(() => {
   if (migrated.length) log('migrated from exe folder:', migrated.join(', '));
   createWindow();
   upd = updater.start({ app, log, send, isBusy: () => running.size > 0 });
-  startLan();
   win.webContents.once('did-finish-load', () => {
     if (!tools.status(HOME).core) runSetup();
     else checkLogin();
@@ -754,9 +786,7 @@ if (gotLock) app.whenReady().then(() => {
   });
 });
 function stopAll() { for (const r of running.values()) { r.stopped = true; r.abort.abort(); for (const c of r.children) killTree(c); } }
-app.on('window-all-closed', () => {
-  stopAll();
-  saveJobs();
-  app.quit();
-});
+app.on('window-all-closed', () => app.quit());
+// і при закритті вікна, і при встановленні оновлення (quitAndInstall не викликає window-all-closed)
+app.on('before-quit', () => { stopAll(); clearTimeout(saveTimer); saveJobs(); stopLan(); });
 process.on('uncaughtException', (e) => { log('uncaught', e.stack || e); });

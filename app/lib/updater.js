@@ -23,9 +23,9 @@ function start({ app, log, send, isBusy }) {
   return {
     get: () => state,
     check,
-    install: () => {
+    install: (force) => {
       if (state.state !== 'ready') return false;
-      if (isBusy()) return 'busy';
+      if (!force && isBusy()) return 'busy';
       setImmediate(() => autoUpdater.quitAndInstall(true, true));   // тихо встановити й запустити знову
       return true;
     },
