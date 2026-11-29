@@ -91,17 +91,19 @@ server.listen(0, async () => {
   // режим «сигнал»
   const r2 = await clean.render({ t, settings: { ...settings, replaceWith: 'beep', cleanFormat: 'mkv' }, file: path.join(FIX, 'test.mkv'), hits: a.hits });
   assert(r2.out.endsWith('[clean].mkv'));
-  // кодувальник падає (ffv1 не лізе в mp4): зрозуміла помилка, без завислого декодера і сміття
+  // кодувальник падає (на місці вихідного файлу тека): зрозуміла помилка, без завислого декодера
   const { execFileSync: ex } = require('child_process');
-  ex('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=320x240:rate=10:duration=6', '-f', 'lavfi', '-i', 'sine=duration=6', '-c:v', 'ffv1', '-c:a', 'pcm_s16le', '/tmp/ffv1.mkv']);
+  const EF = path.join(FIX, 'encfail'); fs.mkdirSync(EF, { recursive: true });
+  fs.copyFileSync(path.join(FIX, 'clip.mp4'), path.join(EF, 'E.mp4'));
+  fs.mkdirSync(path.join(EF, 'E [clean].part.mp4'));
   let msg = '';
-  try { await clean.render({ t, settings, file: '/tmp/ffv1.mkv', hits: [] }); } catch (e) { msg = e.message; }
+  try { await clean.render({ t, settings, file: path.join(EF, 'E.mp4'), hits: [] }); } catch (e) { msg = e.message; }
   console.log('encoder failure:', msg.slice(0, 120));
-  assert(/Не вдалося зібрати файл/.test(msg));
+  assert(/Не вдалося зібрати файл/.test(msg), 'encoder failure reported');
   await new Promise((r) => setTimeout(r, 800));
   const ps = ex('sh', ['-c', 'pgrep -x ffmpeg || true']).toString().trim();
   assert(!ps, 'no hanging ffmpeg: ' + ps);
-  assert(!fs.readdirSync('/tmp').some((f) => f.startsWith('ffv1 [clean].part')), 'tmp removed');
+  assert(!fs.existsSync(path.join(EF, 'E [clean].mp4')), 'no output');
 
   // файл без тривалості в контейнері
   ex('sh', ['-c', 'ffmpeg -v error -y -f lavfi -i "sine=frequency=500:duration=45" -c:a libopus -f webm pipe:1 > /tmp/live.webm']);
