@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#16172a">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>Clean Video</title>
+<style>
+  :root { --ink: #16172a; --ink-2: #1d1f37; --ink-3: #262946; --line: #34375c; --text: #eeedf6; --text-2: #a7a6c4; --text-3: #727194; --amber: #f5b841; --red: #ff8a80; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--ink); color: var(--text); font: 15px/1.5 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; -webkit-font-smoothing: antialiased; }
+  .player { position: relative; width: 100%; aspect-ratio: 16 / 9; background: #000; }
+  .player iframe, .player video, #yt { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: #000; }
+  main { padding: 14px 16px 40px; max-width: 900px; margin: 0 auto; }
+  h1 { font-size: 17px; line-height: 1.35; margin: 2px 0 8px; font-weight: 700; }
+  .meta { color: var(--text-2); font-size: 13px; display: flex; gap: 14px; flex-wrap: wrap; align-items: center; }
+  .meta .on { color: var(--amber); font-weight: 600; }
+  .strip { position: relative; height: 26px; margin: 14px 0 6px; border-radius: 3px; cursor: pointer;
+    background: repeating-linear-gradient(90deg, #34375c 0 2px, transparent 2px 6px); touch-action: none; }
+  .strip i { position: absolute; top: 3px; bottom: 3px; min-width: 2px; background: var(--amber); border-radius: 1px; }
+  .strip b { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--text); left: 0; }
+  .hint { color: var(--text-3); font-size: 12px; margin: 0; }
+  .msg { margin: 16px 0; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--line); color: var(--text-2); font-size: 14px; }
+  .msg.bad { border-color: rgba(255,138,128,.5); color: var(--red); }
+  .muted-flag { position: absolute; left: 10px; top: 10px; background: rgba(22,23,42,.85); color: var(--amber); font-size: 12px; font-weight: 700; padding: 3px 9px; border-radius: 999px; opacity: 0; transition: opacity .12s; pointer-events: none; z-index: 3; }
+  .muted-flag.show { opacity: 1; }
+  @media (orientation: landscape) and (max-height: 500px) {
+    .player { height: 100vh; aspect-ratio: auto; }
+    main { display: none; }
+  }
+</style>
+</head>
+<body>
+<div class="player" id="player"><div id="yt"></div><span class="muted-flag" id="flag">приглушено</span></div>
+<main>
+  <h1 id="title">Clean Video</h1>
+  <div class="meta"><span id="count"></span><span id="mode"></span></div>
+  <div class="strip" id="strip" aria-label="Де приглушено"><b id="head"></b></div>
+  <p class="hint">Бурштинові позначки: місця, де звук приглушено.</p>
+  <div id="note"></div>
+</main>
+<script>
+'use strict';
+// ---------------------------------------------------------------- спільне
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+function note(text, bad) { $('#note').innerHTML = text ? `<div class="msg${bad ? ' bad' : ''}">${text}</div>` : ''; }
+
+// Інтервали в адресі: "1" + base64url(varint пар [пауза до початку, довжина] у сотих секунди)
+function decodeIntervals(str) {
+  if (!str || str[0] !== '1') return [];
+  const b64 = str.slice(1).replace(/-/g, '+').replace(/_/g, '/');
+  const bin = atob(b64 + '==='.slice((b64.length + 3) % 4));
+  const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+  const nums = []; let cur = 0, shift = 0;
+  for (const b of bytes) { cur |= (b & 0x7f) << shift; if (b & 0x80) shift += 7; else { nums.push(cur); cur = 0; shift = 0; } }
+  const out = []; let t = 0;
+  for (let i = 0; i + 1 < nums.length; i += 2) { const a = t + nums[i]; const e = a + nums[i + 1]; out.push([a / 100, e / 100]); t = e; }
+  return out;
+}
+const inMute = (iv, t) => { for (const [a, b] of iv) { if (t < a) return false; if (t <= b) return true; } return false; };
+
+let IV = [], DUR = 0;
+function drawStrip() {
+  const d = DUR || (IV.length ? IV[IV.length - 1][1] : 0);
+  if (!d) return;
+  $('#strip').querySelectorAll('i').forEach((x) => x.remove());
+  for (const [a, b] of IV) {
+    const i = document.createElement('i');
+    i.style.left = (a / d * 100) + '%'; i.style.width = (Math.max(0.05, b - a) / d * 100) + '%';
+    $('#strip').append(i);
+  }
+  $('#count').innerHTML = IV.length ? `<span class="on">Приглушено місць: ${IV.length}</span>` : 'Матів не знайдено';
+}
+function setHead(t) { const d = DUR || 1; $('#head').style.left = Math.min(100, t / d * 100) + '%'; }
+function stripSeek(fn) {
+  const go = (e) => { const r = $('#strip').getBoundingClientRect(); const x = (e.touches ? e.touches[0].clientX : e.clientX) - r.left; if (DUR) fn(Math.max(0, Math.min(1, x / r.width)) * DUR); };
+  $('#strip').addEventListener('click', go);
+}
+function flag(on) { $('#flag').classList.toggle('show', on); }
+
+// ---------------------------------------------------------------- режим YouTube: плеєр YouTube + приглушення за таймкодами
+function startYouTube(p) {
+  IV = decodeIntervals(p.get('m') || '');
+  DUR = Number(p.get('d')) || 0;
+  const title = p.get('t') ? decodeURIComponent(escape(atob(p.get('t').replace(/-/g, '+').replace(/_/g, '/')))) : '';
+  if (title) { $('#title').textContent = title; document.title = title + ' - Clean Video'; }
+  $('#mode').textContent = 'Плеєр YouTube';
+  drawStrip();
+  window.onYouTubeIframeAPIReady = () => {
+    const player = new YT.Player('yt', {
+      videoId: p.get('v'),
+      host: 'https://www.youtube.com',
+      playerVars: { playsinline: 1, rel: 0, origin: location.origin, start: Number(p.get('s')) || 0 },
+      events: {
+        onReady: () => { DUR = DUR || player.getDuration(); drawStrip(); loop(); },
+        onError: (e) => {
+          const c = e.data;
+          note(c === 101 || c === 150 || c === 152 || c === 153
+            ? 'YouTube не дозволяє показувати це відео поза своїм сайтом (лише для спонсорів чи вимкнене вбудовування). Відкрийте його з ноутбука: у програмі виберіть «Через ноутбук (Wi-Fi)».'
+            : c === 100 ? 'Відео не знайдено або воно приватне. Відкрийте його з ноутбука: «Через ноутбук (Wi-Fi)».'
+            : 'Плеєр YouTube повідомив про помилку ' + c + '.', true);
+        },
+      },
+    });
+    // час від плеєра приходить із затримкою: між оновленнями рахуємо самі
+    let last = 0, at = 0, ourMute = false, userMuted = false;
+    function now() {
+      const st = player.getPlayerState ? player.getPlayerState() : -1;
+      const rep = player.getCurrentTime ? player.getCurrentTime() : 0;
+      const ms = performance.now();
+      if (rep !== last || st !== 1) { last = rep; at = ms; return rep; }
+      return rep + ((ms - at) / 1000) * (player.getPlaybackRate ? player.getPlaybackRate() : 1);
+    }
+    function loop() {
+      const t = now();
+      setHead(t);
+      const muted = player.isMuted ? player.isMuted() : false;
+      if (muted && !ourMute) userMuted = true;          // людина сама вимкнула звук - не вмикаємо
+      if (!muted && userMuted) userMuted = false;
+      const want = inMute(IV, t);
+      if (want && !muted) { player.mute(); ourMute = true; }
+      else if (!want && ourMute) { if (!userMuted) player.unMute(); ourMute = false; }
+      flag(want);
+      setTimeout(loop, 25);
+    }
+    window.__cvPlayer = player;
+    stripSeek((t) => player.seekTo(Math.max(0, t - 2), true));
+  };
+  const s = document.createElement('script');
+  s.src = 'https://www.youtube.com/iframe_api';
+  document.head.append(s);
+}
+
+// ---------------------------------------------------------------- режим Wi-Fi: відео з ноутбука
+async function startLan() {
+  const id = location.pathname.split('/').pop();
+  const k = new URLSearchParams(location.search).get('k');
+  let info;
+  try {
+    const r = await fetch(`/api/${encodeURIComponent(id)}?k=${encodeURIComponent(k)}`);
+    if (!r.ok) throw new Error(r.status === 403 ? 'Посилання застаріло. Відскануйте QR-код у програмі ще раз.' : 'Ноутбук відповів помилкою ' + r.status);
+    info = await r.json();
+  } catch (e) {
+    note(esc(e.message || 'Немає зв\'язку з ноутбуком. Перевірте, що телефон і ноутбук в одній мережі Wi-Fi і програма відкрита.'), true);
+    return;
+  }
+  $('#title').textContent = info.title; document.title = info.title + ' - Clean Video';
+  $('#mode').textContent = info.clean ? 'З ноутбука, очищений файл' : 'З ноутбука';
+  IV = info.intervals || []; DUR = info.duration || 0;
+  drawStrip();
+  const v = document.createElement('video');
+  v.controls = true; v.playsInline = true; v.preload = 'metadata';
+  v.src = info.video;
+  $('#yt').replaceWith(v);
+  v.addEventListener('loadedmetadata', () => { DUR = DUR || v.duration; drawStrip(); });
+  v.addEventListener('error', () => note('Телефон не може відтворити цей файл (кодек). На ноутбуці скачайте відео з якістю «Для телефона».', true));
+  // якщо очищеного файлу ще немає, приглушуємо на льоту, як у програмі
+  let ours = false;
+  (function tick() {
+    setHead(v.currentTime);
+    if (!info.clean) {
+      const want = inMute(IV, v.currentTime);
+      if (want !== ours) { v.muted = want; ours = want; }
+      flag(want);
+    }
+    requestAnimationFrame(tick);
+  })();
+  stripSeek((t) => { v.currentTime = Math.max(0, t - 2); v.play().catch(() => {}); });
+}
+
+// ---------------------------------------------------------------- старт
+const hp = new URLSearchParams(location.hash.slice(1));
+if (hp.get('v')) startYouTube(hp);
+else if (location.pathname.startsWith('/w/')) startLan();
+else note('Відкрийте цю сторінку, відсканувавши QR-код у програмі Clean Video на ноутбуці.');
+</script>
+</body>
+</html>

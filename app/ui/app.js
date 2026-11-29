@@ -1,0 +1,832 @@
+'use strict';
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const api = window.cv;
+
+const S = { settings: {}, jobs: new Map(), order: [], tools: {}, setup: {}, account: {}, detail: null };
+
+// ---------------------------------------------------------------- дрібниці
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+function fmtTime(sec) {
+  sec = Math.max(0, Math.floor(sec || 0));
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+  return h ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}` : `${m}:${String(s).padStart(2, '0')}`;
+}
+function fmtSize(b) {
+  if (b == null) return '…';
+  const u = ['Б', 'КБ', 'МБ', 'ГБ', 'ТБ'];
+  let i = 0; while (b >= 1024 && i < u.length - 1) { b /= 1024; i++; }
+  return (i >= 3 ? b.toFixed(1) : Math.round(b)).toString().replace('.', ',') + ' ' + u[i];
+}
+function toast(text, kind) {
+  const el = document.createElement('div');
+  el.className = 'toast' + (kind === 'bad' ? ' bad' : '');
+  el.textContent = text;
+  $('#toasts').append(el);
+  setTimeout(() => el.remove(), kind === 'bad' ? 7000 : 3500);
+}
+function seg(el, value, onChange) {
+  const btns = $$('button', el);
+  const set = (v) => btns.forEach((b) => b.setAttribute('aria-checked', String(b.dataset.v === v)));
+  set(value);
+  btns.forEach((b) => b.addEventListener('click', () => { set(b.dataset.v); onChange && onChange(b.dataset.v); }));
+  return { set, get: () => (btns.find((b) => b.getAttribute('aria-checked') === 'true') || {}).dataset?.v };
+}
+const saveSetting = (patch) => api.call('settings:set', patch).then((s) => { S.settings = s; renderBanners(); });
+
+// ---------------------------------------------------------------- головний екран
+let quality;
+function initComposer() {
+  quality = seg($('#quality'), S.settings.quality || 'max', (v) => saveSetting({ quality: v }));
+  $('#autoClean').checked = !!S.settings.autoClean;
+  $('#autoClean').addEventListener('change', (e) => saveSetting({ autoClean: e.target.checked }));
+  $('#addForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const url = $('#url').value.trim();
+    if (!url) { $('#url').focus(); return; }
+    const r = await api.call('job:add-url', { url, quality: quality.get(), autoClean: $('#autoClean').checked,
+      liveFromStart: $('#liveFromStart').checked, waitLive: $('#waitLive').checked });
+    if (r.ok) { $('#url').value = ''; $('#checkResult').hidden = true; }
+    else toast(r.message, 'bad');
+  });
+  $('#phoneAddBtn').addEventListener('click', async () => {
+    const url = $('#url').value.trim();
+    if (!url) { $('#url').focus(); return; }
+    const r = await api.call('job:add-url', { url, phone: true });
+    if (r.ok) { $('#url').value = ''; toast('Скачую звук і шукаю мати. QR-код з\'явиться сам, коли все буде готово.'); }
+    else { toast(r.message, 'bad'); if (/ключ/.test(r.message)) openDrawer(true); }
+  });
+  $('#url').addEventListener('paste', () => setTimeout(() => { $('#checkResult').hidden = true; }, 0));
+  $('#checkBtn').addEventListener('click', async () => {
+    const url = $('#url').value.trim();
+    const box = $('#checkResult');
+    if (!url) { $('#url').focus(); return; }
+    box.hidden = false; box.className = 'check-result'; box.textContent = 'Перевіряю доступ до відео…';
+    const r = await api.call('yt:check-url', url, quality.get());
+    if (r.ok) {
+      const pot = !S.settings.pot ? '' : r.pot ? ' Генератор PO-токенів підключено.' : '';
+      box.innerHTML = `${r.thumb && r.thumb !== 'NA' ? `<img src="${esc(r.thumb)}" alt="">` : ''}<div><b>${esc(r.title)}</b>Доступ є. Скачається ${esc(r.resolution)}${r.fps && r.fps !== 'NA' ? ', ' + esc(r.fps) + ' кадрів/с' : ''}, кодек ${esc(r.vcodec)}${r.duration ? ', ' + fmtTime(r.duration) : ''}.${pot}</div>`;
+    } else { box.className = 'check-result bad'; box.textContent = r.message; }
+  });
+  $('#addFileBtn').addEventListener('click', () => addFiles());
+}
+
+// кнопка «Очистити файл…» завжди чистить; перетягнуті файли - лише з увімкненим автоочищенням
+async function addFiles(paths, clean = true) {
+  const r = await api.call('job:add-files', paths || null);
+  if (!r.ok || !r.ids) return;
+  if (!r.ids.length) return toast('Ці файли не схожі на відео чи аудіо.', 'bad');
+  if (!clean) return toast(r.ids.length > 1 ? 'Файли додано до списку' : 'Файл додано до списку');
+  if (!S.settings.groqKey) return toast('Файл додано. Щоб очистити, додайте ключ Groq.');
+  for (const id of r.ids) {
+    const j = S.jobs.get(id);
+    if (j && (j.clean || ACTIVE.includes(j.status))) continue;   // уже очищений чи в роботі
+    api.call('job:clean', id);
+  }
+}
+
+function renderBanners() {
+  const b = $('#banners');
+  const out = [];
+  const st = S.setup || {};
+  if (st.running) {
+    const pct = st.total ? Math.round((st.got / st.total) * 100) : 0;
+    const what = st.unpacking ? `розпаковую ${esc(st.label)}` : `завантажую ${esc(st.label)}${st.size ? ` (≈${st.size} МБ)` : ''}`;
+    out.push(`<div class="banner"><b>Перший запуск</b><span class="grow">Програма готує інструменти: ${what}. Це один раз, кілька хвилин.</span><div class="bar"><i style="width:${st.unpacking ? 100 : pct}%"></i></div></div>`);
+  } else if (st.error) {
+    out.push(`<div class="banner err"><span class="grow">Не вдалося завантажити інструменти: ${esc(st.error)}</span><button class="ghost" data-act="setup">Спробувати ще раз</button></div>`);
+  } else if (S.tools && S.tools.core && !S.tools.firefox && S.settings.account === 'firefox' && S.platform === 'win32') {
+    out.push(`<div class="banner"><span class="grow">Вбудований Firefox для входу не завантажився. Відео без входу скачуватимуться і так.</span><button class="ghost" data-act="setup">Докачати</button></div>`);
+  }
+  if (st.running || (S.tools && !S.tools.core)) out.push(`<div class="banner"><span class="grow">Уже є тестова версія з папкою bin? Програма перенесе інструменти й вхід звідти замість завантаження.</span><button class="ghost" data-act="import">Вказати папку старої версії</button></div>`);
+  if (S.update && S.update.state === 'ready') out.push(`<div class="banner upd"><span class="grow"><b>Доступна нова версія ${esc(S.update.version)}.</b> Встановиться за кілька секунд, програма відкриється знову.</span><button class="primary" data-act="update">Перезапустити й оновити</button></div>`);
+  if (!S.settings.groqKey) out.push(`<div class="banner key"><span class="txt"><b>Ключ Groq</b> потрібен, щоб очищати відео від матів. Створіть його на <button class="link" data-href="https://console.groq.com/keys">console.groq.com/keys</button> і вставте сюди. Скачувати й дивитися можна і без нього.</span>
+    <form class="key-row" id="keyForm"><input id="keyInput" type="password" placeholder="gsk_…" spellcheck="false" autocomplete="off"><button class="primary" type="submit">Зберегти ключ</button></form><small id="keyMsg"></small></div>`);
+  const keep = document.activeElement && document.activeElement.id === 'keyInput' ? $('#keyInput').value : null;
+  b.innerHTML = out.join('');
+  if (keep !== null && $('#keyInput')) { $('#keyInput').value = keep; $('#keyInput').focus(); }
+}
+document.addEventListener('submit', async (e) => {
+  if (e.target.id !== 'keyForm') return;
+  e.preventDefault();
+  const key = $('#keyInput').value.trim();
+  const msg = $('#keyMsg');
+  if (!key) { $('#keyInput').focus(); return; }
+  msg.className = ''; msg.textContent = 'Перевіряю ключ…';
+  const r = await api.call('groq:verify', key);
+  if (!r.ok) { msg.className = 'bad'; msg.textContent = r.message; return; }
+  await saveSetting({ groqKey: key });
+  toast('Ключ збережено. Тепер відео можна очищати.');
+});
+document.addEventListener('click', (e) => {
+  const a = e.target.closest('[data-act]');
+  if (!a) return;
+  if (a.dataset.act === 'setup') api.call('setup:run');
+  if (a.dataset.act === 'settings') openDrawer(true);
+  if (a.dataset.act === 'import') importOld();
+  if (a.dataset.act === 'update') installUpdate();
+});
+document.addEventListener('click', (e) => { const h = e.target.closest('[data-href]'); if (h) api.call('open-external', h.dataset.href); });
+async function importOld() {
+  const r = await api.call('tools:import');
+  if (r && r.message) toast(r.message, r.ok ? '' : 'bad');
+  if (r && r.status) { S.tools = r.status; renderBanners(); }
+}
+
+// ---------------------------------------------------------------- список
+const STATUS_TEXT = { queued: 'У черзі', downloading: '', downloaded: 'Скачано', waiting: 'Чекає на очищення', analyzing: '', rendering: '', done: '', error: '', stopped: 'Зупинено' };
+const ACTIVE = ['downloading', 'analyzing', 'rendering', 'queued', 'waiting'];
+
+function jobRow(j) {
+  const el = document.createElement('article');
+  el.className = 'job';
+  el.dataset.id = j.id;
+  el.innerHTML = `
+    <div class="thumb"></div>
+    <div class="job-main">
+      <h3 class="job-title"></h3>
+      <div class="job-stage"></div>
+      <div class="job-meta"></div>
+      <div class="bar" hidden><i></i></div>
+      <div class="strip" hidden></div>
+    </div>
+    <div class="job-actions"></div>`;
+  el.addEventListener('click', onRowClick);
+  return el;
+}
+
+function updateRow(el, j) {
+  el.dataset.status = j.status;
+  el.className = 'job ' + j.status;
+  const th = $('.thumb', el);
+  if (j.thumb && j.thumb !== 'NA') { th.style.backgroundImage = `url("${j.thumb.replace(/"/g, '%22')}")`; th.classList.remove('file'); }
+  else { th.classList.add('file'); th.dataset.ext = j.source ? (j.source.split('.').pop() || '').toUpperCase() : 'YouTube'; }
+  th.innerHTML = j.duration ? `<span class="dur">${fmtTime(j.duration)}</span>` : '';
+  $('.job-title', el).textContent = j.title || j.url || 'Без назви';
+  $('.job-title', el).title = j.title || '';
+  let stage = j.status === 'error' ? (j.error || 'Помилка') : (j.stage || STATUS_TEXT[j.status] || '');
+  if (j.status === 'done') {
+    const n = j.mutedWords ?? j.cutCount;
+    stage = n ? `Очищено, приглушено слів: ${n}` : n === 0 ? 'Очищено, матів не знайдено' : 'Є очищена версія';
+  }
+  if (j.status === 'downloaded') stage = j.phone && j.analyzed ? `Готово для телефона${j.mutedWords ? `, приглушиться слів: ${j.mutedWords}` : ', матів не знайдено'}`
+    : j.analyzed ? 'Розпізнано, файл ще не зібрано' : 'Не очищено';
+  $('.job-stage', el).textContent = stage;
+  const meta = [];
+  if (j.size) meta.push(`<span>Оригінал ${fmtSize(j.size)}</span>`);
+  if (j.cleanSize) meta.push(`<span class="cleaned">Очищене ${fmtSize(j.cleanSize)}</span>`);
+  if (j.source && !j.inLib) meta.push(`<span>Не з папки з відео</span>`);
+  $('.job-meta', el).innerHTML = ACTIVE.includes(j.status) ? '' : meta.join('');
+  const bar = $('.bar', el);
+  const showBar = ['downloading', 'analyzing', 'rendering'].includes(j.status);
+  bar.hidden = !showBar;
+  if (showBar) $('i', bar).style.width = (j.pct || 0) + '%';
+  const strip = $('.strip', el);
+  strip.hidden = !(j.marks && j.marks.length) || showBar;
+  if (!strip.hidden) strip.innerHTML = j.marks.map(([a, b]) => `<i style="left:${(a * 100).toFixed(3)}%;width:${Math.max(0, (b - a) * 100).toFixed(3)}%"></i>`).join('');
+
+  const acts = [];
+  if (ACTIVE.includes(j.status)) acts.push(`<button class="ghost" data-a="stop">${['queued', 'waiting'].includes(j.status) ? 'Скасувати' : 'Зупинити'}</button>`);
+  else {
+    if (j.phone && j.analyzed && j.source) acts.push(`<button class="primary" data-a="phone">На телефон</button>`);
+    if (j.source && !j.phone && ['downloaded', 'stopped', 'error'].includes(j.status)) acts.push(`<button class="ghost" data-a="clean">Очистити</button>`);
+    if (j.source && !j.phone) acts.push(`<button class="primary" data-a="open">Дивитися</button>`);
+    if (!j.source && ['error', 'stopped'].includes(j.status)) acts.push(`<button class="primary" data-a="retry">Повторити</button>`);
+  }
+  acts.push(`<div class="more"><button class="icon-btn" data-a="menu" aria-label="Ще">⋯</button></div>`);
+  const sig = acts.join('');
+  const box = $('.job-actions', el);
+  if (box.dataset.sig !== sig) { box.innerHTML = sig; box.dataset.sig = sig; }
+}
+
+function sortedIds() {
+  const q = ($('#search').value || '').trim().toLowerCase();
+  const arr = [...S.jobs.values()].filter((j) => !q || String(j.title || j.url || '').toLowerCase().includes(q));
+  arr.sort((a, b) => (ACTIVE.includes(b.status) - ACTIVE.includes(a.status)) || ((b.createdAt || 0) - (a.createdAt || 0)));
+  return arr.map((j) => j.id);
+}
+function renderJobs() {
+  const list = $('#jobs');
+  const ids = sortedIds();
+  const total = S.jobs.size;
+  $('#libCount').textContent = total ? String(total) : '';
+  $('#empty').hidden = ids.length > 0 || !$('#subs').hidden;
+  $('#emptyText').textContent = total ? 'Нічого не знайдено.' : 'Тут з\'являться відео з вашої папки. Вставте посилання вище або перетягніть файл у вікно.';
+  const existing = new Map($$('.job', list).map((el) => [el.dataset.id, el]));
+  let prev = null;
+  for (const id of ids) {
+    const j = S.jobs.get(id);
+    let el = existing.get(id);
+    if (!el) el = jobRow(j);
+    existing.delete(id);
+    updateRow(el, j);
+    const want = prev ? prev.nextSibling : list.firstChild;
+    if (el !== want) list.insertBefore(el, want);
+    prev = el;
+  }
+  for (const el of existing.values()) el.remove();
+}
+
+function closeMenus() { $$('.menu').forEach((m) => m.remove()); }
+document.addEventListener('click', (e) => { if (!e.target.closest('.more')) closeMenus(); });
+
+async function onRowClick(e) {
+  const el = e.currentTarget;
+  const j = S.jobs.get(el.dataset.id);
+  const a = e.target.closest('[data-a]');
+  if (!a) {
+    if (j.source && !e.target.closest('.menu')) openDetail(j.id);
+    return;
+  }
+  const act = a.dataset.a;
+  if (act === 'stop') api.call('job:stop', j.id);
+  if (act === 'open') openDetail(j.id);
+  if (act === 'phone') openQr(j.id);
+  if (act === 'clean' || act === 'retry') {
+    const r = await api.call(act === 'clean' ? 'job:clean' : 'job:retry', j.id);
+    if (!r.ok && r.message) { toast(r.message, 'bad'); if (/ключ/.test(r.message)) openDrawer(true); }
+  }
+  if (act === 'menu') {
+    closeMenus();
+    const m = document.createElement('div');
+    m.className = 'menu';
+    const items = [];
+    if (j.source && (j.vid || j.analyzed)) items.push(['phone', 'На телефон']);
+    if (j.phone && j.source) items.push(['open', 'Переглянути знайдені слова']);
+    if (j.source) items.push(['player', 'Відкрити в плеєрі']);
+    if (j.clean || j.source) items.push(['reveal', 'Показати у папці']);
+    if (j.source && !ACTIVE.includes(j.status) && j.status === 'done') items.push(['reclean', 'Очистити заново']);
+    if (j.url || j.vid) items.push(['copy', 'Скопіювати посилання']);
+    if (!ACTIVE.includes(j.status)) {
+      if (j.source && j.inLib) items.push(['delete', 'Видалити файли…', 'danger']);
+      else items.push(['remove', 'Прибрати зі списку', 'danger']);
+    }
+    m.innerHTML = items.map(([k, t, c]) => `<button data-m="${k}" class="${c || ''}">${t}</button>`).join('');
+    a.parentElement.append(m);
+    m.addEventListener('click', async (ev) => {
+      const k = ev.target.dataset.m;
+      ev.stopPropagation(); closeMenus();
+      if (k === 'player') api.call('open-player', j.id);
+      if (k === 'phone') openQr(j.id);
+      if (k === 'open') openDetail(j.id);
+      if (k === 'reveal') api.call('reveal', j.id);
+      if (k === 'delete') {
+        const what = j.clean ? 'оригінал і очищену версію' : 'файл';
+        if (!confirm(`Перемістити в кошик ${what}?\n\n${j.title}`)) return;
+        const r = await api.call('job:delete-files', j.id);
+        if (!r.ok && r.message) toast(r.message, 'bad'); else toast('Переміщено в кошик');
+      }
+      if (k === 'reclean') {
+        if (!confirm('Знайти мати заново з поточними налаштуваннями? Ручні зміни у списку слів буде скинуто. Розпізнаний текст береться з кешу, Groq повторно не платиться.')) return;
+        const r = await api.call('job:clean', j.id); if (!r.ok && r.message) toast(r.message, 'bad'); }
+      if (k === 'copy') { navigator.clipboard.writeText(j.url || 'https://www.youtube.com/watch?v=' + j.vid); toast('Посилання скопійовано'); }
+      if (k === 'remove') { const r = await api.call('job:remove', j.id); if (!r.ok && r.message) toast(r.message, 'bad'); else toast('Прибрано зі списку. Файли залишились у папці.'); }
+    });
+  }
+}
+
+// ---------------------------------------------------------------- перегляд і правка
+const KIND = { strong: 'мат', mild: 'грубе слово', custom: 'ваше слово', masked: 'замасковане сервісом', manual: 'додано вручну' };
+let viewMode;
+const D = { job: null, hits: [], words: [], dirty: false, raf: 0, wordEls: [], hitByWord: new Map() };
+
+async function openDetail(id) {
+  const r = await api.call('job:detail', id);
+  if (!r.ok) return toast('Не вдалося відкрити', 'bad');
+  D.job = r.job; D.hits = r.hits.map((h) => ({ ...h })); D.words = r.words || []; D.dirty = false;
+  S.detail = id;
+  $('#dTitle').textContent = D.job.title || '';
+  $('#detail').hidden = false;
+  const startMode = D.job.cleanUrl ? 'clean' : D.hits.length ? 'preview' : 'orig';
+  viewMode.set(startMode);
+  setView(startMode, true);
+  renderHits(); renderTranscript(); renderTimeline(); updateSave();
+  cancelAnimationFrame(D.raf); D.raf = requestAnimationFrame(tick);
+}
+// обробка завершилась, поки відкрито перегляд: підтягуємо нові слова, плеєр не чіпаємо
+async function refreshDetailData() {
+  const r = await api.call('job:detail', D.job.id);
+  if (!r.ok || S.detail !== D.job.id) return;
+  D.hits = r.hits.map((h) => ({ ...h })); D.words = r.words || [];
+  renderHits(); renderTranscript(); renderTimeline();
+}
+function closeDetail() {
+  if (D.dirty && !confirm('Зміни ще не збережено у файл. Вийти без збереження?')) return;
+  $('#video').pause(); $('#video').removeAttribute('src'); $('#video').load();
+  cancelAnimationFrame(D.raf);
+  $('#detail').hidden = true; S.detail = null;
+}
+
+function setView(mode, initial) {
+  const v = $('#video');
+  const t = initial ? 0 : v.currentTime;
+  const playing = !v.paused;
+  const src = mode === 'clean' ? D.job.cleanUrl : D.job.sourceUrl;
+  $('#playerError').hidden = true;
+  if (!src) {
+    v.removeAttribute('src'); v.load();
+    $('#playerError').hidden = false;
+    $('#playerError').firstChild.textContent = mode === 'clean' ? 'Очищений файл ще не створено. ' : 'Оригінальний файл не знайдено. ';
+    return;
+  }
+  if (v.dataset.src !== src) {
+    v.dataset.src = src; v.src = src;
+    v.addEventListener('loadedmetadata', () => { v.currentTime = t; if (playing) v.play(); }, { once: true });
+  }
+  $('#dStatus').textContent = mode === 'preview'
+    ? 'Перегляд зі змінами: грає оригінал, програма глушить позначені слова на льоту. Щоб отримати файл, натисніть «Зберегти очищене відео».'
+    : mode === 'clean' ? 'Готовий файл, саме він піде на телефон.' : 'Оригінал без змін.';
+}
+
+function intervals() {
+  const pre = (S.settings.padBefore || 0) / 1000, post = (S.settings.padAfter || 0) / 1000;
+  return D.hits.filter((h) => h.on).map((h) => [Math.max(0, h.s - pre), Math.min(h.e, h.s + 1.5) + post]).sort((a, b) => a[0] - b[0]);
+}
+
+function tick() {
+  const v = $('#video');
+  const t = v.currentTime;
+  const dur = v.duration || D.job.duration || 1;
+  $('#tlHead').style.left = (t / dur * 100) + '%';
+  if (viewMode.get() === 'preview' && !v.paused) {
+    const inMute = intervals().some(([a, b]) => t >= a && t <= b);
+    if (v.dataset.autoMuted !== String(inMute)) { v.muted = inMute; v.dataset.autoMuted = String(inMute); }
+  } else if (v.dataset.autoMuted === 'true') { v.muted = false; v.dataset.autoMuted = 'false'; }
+  // підсвітка поточного слова
+  const li = $$('#hits li');
+  let cur = -1;
+  D.hits.forEach((h, i) => { if (t >= h.s - 0.3 && t <= h.e + 0.3) cur = i; });
+  li.forEach((x, i) => x.classList.toggle('playing', i === cur));
+  D.raf = requestAnimationFrame(tick);
+}
+
+function renderTimeline() {
+  const dur = D.job.duration || (D.words.length ? D.words[D.words.length - 1].e : 1) || 1;
+  $('#tlMarks').innerHTML = D.hits.map((h) => `<i class="${h.on ? '' : 'off'}" style="left:${(h.s / dur * 100).toFixed(3)}%;width:${(Math.max(0.05, h.e - h.s) / dur * 100).toFixed(3)}%"></i>`).join('');
+}
+
+function renderHits() {
+  const ol = $('#hits');
+  $('#hitCount').textContent = D.hits.length ? `${D.hits.filter((h) => h.on).length} з ${D.hits.length}` : '';
+  if (!D.hits.length) {
+    const j = S.jobs.get(D.job.id) || D.job;
+    ol.innerHTML = D.words.length
+      ? '<li class="hits-empty">Матів не знайдено. Якщо щось пропущено, знайдіть слово у вкладці «Увесь текст» і двічі клацніть його.</li>'
+      : `<li class="hits-empty">Це відео ще не очищено.${ACTIVE.includes(j.status) ? ` ${esc(j.stage || '')}` : `<br><button class="primary" data-a="detail-clean">Очистити від матів</button>`}</li>`;
+    return;
+  }
+  ol.innerHTML = D.hits.map((h, i) => `
+    <li data-i="${i}" class="${h.on ? '' : 'off'}">
+      <span class="t">${fmtTime(h.s)}</span>
+      <span><span class="w">${esc(h.w)}</span><span class="k">${KIND[h.kind] || h.kind}</span></span>
+      <label class="switch" title="${h.on ? 'Приглушується' : 'Не приглушується'}"><input type="checkbox" ${h.on ? 'checked' : ''}><span></span></label>
+    </li>`).join('');
+}
+$('#hits').addEventListener('click', async (e) => {
+  if (e.target.closest('[data-a="detail-clean"]')) {
+    const r = await api.call('job:clean', D.job.id);
+    if (!r.ok && r.message) { toast(r.message, 'bad'); if (/ключ/.test(r.message)) openDrawer(true); }
+    return;
+  }
+  const li = e.target.closest('li[data-i]');
+  if (!li) return;
+  const h = D.hits[Number(li.dataset.i)];
+  if (e.target.closest('.switch')) {
+    if (e.target.tagName !== 'INPUT') return;          // клік по мітці дублюється на input
+    h.on = e.target.checked; changed(); return;
+  }
+  seek(h.s - 1.5, true);
+});
+
+function renderTranscript() {
+  const box = $('#transcript');
+  box.textContent = '';
+  D.wordEls = [];
+  D.hitByWord = new Map(D.hits.map((h) => [h.i, h]));
+  if (!D.words.length) { box.innerHTML = '<p class="hint">Текст з\'явиться після розпізнавання.</p>'; return; }
+  const frag = document.createDocumentFragment();
+  let p = null, last = -10;
+  D.words.forEach((w, i) => {
+    if (!p || w.s - last > 1.6) {
+      p = document.createElement('p');
+      const tt = document.createElement('span'); tt.className = 'tt'; tt.textContent = fmtTime(w.s);
+      p.append(tt); frag.append(p);
+    }
+    const sp = document.createElement('span');
+    sp.className = 'wd'; sp.dataset.i = i; sp.textContent = w.w;
+    const h = D.hitByWord.get(i);
+    if (h) sp.classList.add(h.on ? 'mute' : 'muteoff');
+    p.append(sp, ' ');
+    D.wordEls[i] = sp;
+    last = w.e;
+  });
+  box.append(frag);
+}
+$('#transcript').addEventListener('click', (e) => {
+  const sp = e.target.closest('span.wd');
+  if (sp) seek(D.words[Number(sp.dataset.i)].s - 1, false);
+});
+$('#transcript').addEventListener('dblclick', (e) => {
+  const sp = e.target.closest('span.wd');
+  if (!sp) return;
+  window.getSelection().removeAllRanges();
+  const i = Number(sp.dataset.i);
+  let h = D.hitByWord.get(i);
+  if (h) h.on = !h.on;
+  else {
+    const w = D.words[i];
+    h = { i, w: w.w, s: w.s, e: w.e, kind: 'manual', on: true };
+    D.hits.push(h); D.hits.sort((a, b) => a.s - b.s); D.hitByWord.set(i, h);
+  }
+  sp.classList.toggle('mute', h.on); sp.classList.toggle('muteoff', !h.on);
+  changed(false);
+});
+
+function changed(rerenderText = true) {
+  D.dirty = true;
+  renderHits(); renderTimeline(); updateSave();
+  if (rerenderText) for (const h of D.hits) { const sp = D.wordEls[h.i]; if (sp) { sp.classList.toggle('mute', h.on); sp.classList.toggle('muteoff', !h.on); } }
+  if (viewMode.get() !== 'preview') { viewMode.set('preview'); setView('preview'); }
+}
+function updateSave() {
+  const j = S.jobs.get(D.job.id) || D.job;
+  const busy = ACTIVE.includes(j.status);
+  const btn = $('#dSave');
+  btn.disabled = busy || (!D.dirty && !!j.clean);
+  btn.textContent = busy ? (j.stage || 'Обробляю…') : D.dirty || !j.clean ? 'Зберегти очищене відео' : 'Збережено';
+}
+function seek(t, play) {
+  const v = $('#video');
+  v.currentTime = Math.max(0, t);
+  if (play) v.play().catch(() => {});
+}
+
+$('#timeline').addEventListener('click', (e) => {
+  const r = e.currentTarget.getBoundingClientRect();
+  const v = $('#video');
+  const dur = v.duration || D.job.duration || 0;
+  if (dur) seek(((e.clientX - r.left) / r.width) * dur, false);
+});
+$('#video').addEventListener('error', () => {
+  if (!$('#video').getAttribute('src')) return;
+  $('#playerError').hidden = false;
+  $('#playerError').firstChild.textContent = 'Цей файл не відтворюється у вбудованому плеєрі. ';
+});
+$('#openExternal').addEventListener('click', () => api.call('open-player', D.job.id, viewMode.get() === 'clean' ? 'clean' : 'orig'));
+$('#backBtn').addEventListener('click', closeDetail);
+$('#dReveal').addEventListener('click', () => api.call('reveal', D.job.id));
+$('#dPhone').addEventListener('click', () => { $('#video').pause(); openQr(D.job.id); });
+$('#dPlayer').addEventListener('click', () => { $('#video').pause(); api.call('open-player', D.job.id); });
+$('#dSave').addEventListener('click', async () => {
+  // плеєр тримає відкритим готовий файл; на Windows його тоді не вийде замінити
+  if (viewMode.get() === 'clean') { viewMode.set('preview'); setView('preview'); }
+  const r = await api.call('job:save-hits', D.job.id, D.hits);
+  if (!r.ok) return toast(r.message || 'Не вдалося зберегти', 'bad');
+  D.dirty = false; updateSave();
+  toast('Збираю очищений файл. Можна повернутися до списку.');
+});
+$$('.tabs button').forEach((b) => b.addEventListener('click', () => {
+  $$('.tabs button').forEach((x) => x.classList.toggle('on', x === b));
+  $('#paneHits').hidden = b.dataset.tab !== 'hits';
+  $('#paneText').hidden = b.dataset.tab !== 'text';
+}));
+document.addEventListener('keydown', (e) => {
+  if ($('#detail').hidden || /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) return;
+  const v = $('#video');
+  if (e.key === ' ' && document.activeElement !== v) { e.preventDefault(); v.paused ? v.play() : v.pause(); }
+  if (e.key === 'Escape' && $('#qrWrap').hidden) closeDetail();
+});
+
+// ---------------------------------------------------------------- нове з підписок
+const SUBS = { channel: null, items: [], loading: false, channels: new Map() };
+function ago(ts) {
+  if (!ts) return '';
+  const d = (Date.now() / 1000 - ts) / 86400;
+  if (d < 1) { const h = Math.max(1, Math.round(d * 24)); return `${h} год тому`; }
+  if (d < 30) return `${Math.round(d)} дн тому`;
+  return new Date(ts * 1000).toLocaleDateString('uk-UA');
+}
+function showView(v) {
+  $$('.lib-tabs button').forEach((b) => b.classList.toggle('on', b.dataset.view === v));
+  const subs = v === 'subs';
+  $('#subs').hidden = !subs; $('#subsRefresh').hidden = !subs;
+  $('#jobs').hidden = subs; $('#search').hidden = subs; $('#libFolder').hidden = subs;
+  if (subs) { $('#empty').hidden = true; if (!SUBS.items.length && !SUBS.loading) loadFeed(); renderChips(); }
+  else renderJobs();
+}
+async function loadFeed(force) {
+  SUBS.loading = true;
+  $('#subsList').innerHTML = `<p class="subs-msg">${SUBS.channel ? 'Завантажую відео каналу…' : 'Завантажую стрічку підписок…'}</p>`;
+  const r = await api.call('yt:feed', { channelUrl: SUBS.channel, force: !!force });
+  SUBS.loading = false;
+  if (!r.ok) { $('#subsList').innerHTML = `<p class="subs-msg">${esc(r.message)}</p>`; return; }
+  SUBS.items = r.items;
+  if (!SUBS.channel) for (const x of r.items) if (x.channel && x.channelUrl) {
+    const c = SUBS.channels.get(x.channelUrl) || { name: x.channel, url: x.channelUrl, n: 0 };
+    c.n++; SUBS.channels.set(x.channelUrl, c);
+  }
+  renderChips(); renderFeed();
+}
+function renderChips() {
+  const saved = S.settings.channels || [];
+  const all = new Map(saved.map((c) => [c.url, { ...c, saved: true }]));
+  [...SUBS.channels.values()].sort((a, b) => b.n - a.n).slice(0, 14).forEach((c) => { if (!all.has(c.url)) all.set(c.url, c); });
+  const chips = [`<button class="chip ${SUBS.channel ? '' : 'on'}" data-ch="">Усі підписки</button>`];
+  for (const c of all.values()) chips.push(`<button class="chip ${SUBS.channel === c.url ? 'on' : ''}" data-ch="${esc(c.url)}" title="${esc(c.url)}">${esc(c.name)}</button>`);
+  chips.push(`<button class="chip add" data-ch="+">Додати канал</button>`);
+  $('#chips').innerHTML = chips.join('');
+}
+$('#chips').addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-ch]');
+  if (!b) return;
+  let ch = b.dataset.ch;
+  if (ch === '+') { showAddChannel(); return; }
+  SUBS.channel = ch || null;
+  renderChips(); loadFeed();
+});
+// prompt() в Electron не працює, тому поле введення прямо серед кнопок каналів
+function showAddChannel() {
+  if ($('#chAdd')) { $('#chAdd input').focus(); return; }
+  const f = document.createElement('form');
+  f.id = 'chAdd'; f.className = 'ch-add';
+  f.innerHTML = '<input type="text" placeholder="Посилання на канал або @назва" spellcheck="false"><button class="ghost" type="submit">Додати</button>';
+  $('#chips').after(f);
+  const inp = $('input', f); inp.focus();
+  inp.addEventListener('keydown', (e) => { if (e.key === 'Escape') f.remove(); });
+  f.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    let url = inp.value.trim();
+    if (!url) return;
+    if (/^@[\w.-]+$/.test(url)) url = 'https://www.youtube.com/' + url;
+    if (!/^https:\/\/(www\.|m\.)?youtube\.com\/(@[\w.-]+|channel\/[\w-]+|c\/[^/?#]+|user\/[^/?#]+)/.test(url)) return toast('Це не схоже на посилання на канал YouTube. Приклад: https://www.youtube.com/@назва', 'bad');
+    url = url.replace(/^https:\/\/(m\.)?youtube/, 'https://www.youtube').replace(/[?#].*$/, '').replace(/\/+(videos|streams|featured|shorts|live)?\/?$/, '');
+    const name = (/\/(@[\w.-]+)/.exec(url) || [])[1] || decodeURIComponent(url.split('/').pop());
+    const channels = (S.settings.channels || []).filter((c) => c.url !== url).concat([{ name, url }]);
+    await saveSetting({ channels });
+    f.remove();
+    SUBS.channel = url; renderChips(); loadFeed();
+  });
+}
+function renderFeed() {
+  if (!SUBS.items.length) { $('#subsList').innerHTML = '<p class="subs-msg">Нових відео не знайдено. Відео лише для спонсорів з\'являються тут, якщо ви увійшли акаунтом зі спонсорством; приватних YouTube не показує.</p>'; return; }
+  const libVids = new Set([...S.jobs.values()].filter((j) => j.vid).map((j) => j.vid));
+  $('#subsList').innerHTML = SUBS.items.map((x) => {
+    const badges = [];
+    if (x.availability === 'subscriber_only') badges.push('<span class="badge">Для спонсорів</span>');
+    if (x.live === 'is_live') badges.push('<span class="badge">Наживо</span>');
+    else if (x.live === 'is_upcoming') badges.push('<span class="badge">Запланована трансляція</span>');
+    else if (x.live === 'was_live') badges.push('<span>Запис трансляції</span>');
+    const inLib = libVids.has(x.vid);
+    return `<article class="sv" data-vid="${esc(x.vid)}">
+      <div class="thumb" style="background-image:url('https://i.ytimg.com/vi/${esc(x.vid)}/mqdefault.jpg')">${x.duration ? `<span class="dur">${fmtTime(x.duration)}</span>` : ''}</div>
+      <h4 title="${esc(x.title)}">${esc(x.title)}</h4>
+      <div class="ch">${x.channel && !SUBS.channel ? `<span>${esc(x.channel)}</span>` : ''}${x.ts ? `<span>${ago(x.ts)}</span>` : ''}${badges.join('')}</div>
+      <div class="acts">${inLib ? '<button class="ghost" data-s="lib">У бібліотеці</button>' : '<button class="ghost" data-s="dl">Скачати</button>'}<button class="primary" data-s="phone">На телефон</button></div>
+    </article>`;
+  }).join('');
+}
+$('#subsList').addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-s]');
+  const card = e.target.closest('.sv');
+  if (!card) return;
+  const vid = card.dataset.vid, url = 'https://www.youtube.com/watch?v=' + vid;
+  const act = b ? b.dataset.s : null;
+  if (act === 'lib') { const j = [...S.jobs.values()].find((x) => x.vid === vid); showView('lib'); if (j) openDetail(j.id); return; }
+  if (act === 'dl' || act === 'phone') {
+    const existing = [...S.jobs.values()].find((x) => x.vid === vid && x.analyzed);
+    if (act === 'phone' && existing) return openQr(existing.id);
+    const r = await api.call('job:add-url', act === 'phone' ? { url, phone: true } : { url, quality: quality.get(), autoClean: $('#autoClean').checked });
+    if (!r.ok) { toast(r.message, 'bad'); if (/ключ/.test(r.message || '')) openDrawer(true); return; }
+    toast(act === 'phone' ? 'Готую для телефона: QR-код з\'явиться сам.' : 'Додано до скачування');
+    b.disabled = true;
+  }
+});
+
+// ---------------------------------------------------------------- QR для телефона
+let qrMode, qrJob = null, qrUrl = '';
+async function openQr(id, mode) {
+  qrJob = id;
+  const j = S.jobs.get(id) || {};
+  $('#qrWrap').hidden = false;
+  $('#qrName').textContent = j.title || '';
+  $('#qrImg').removeAttribute('src'); $('#qrMsg').textContent = 'Готую QR-код…';
+  const r = await api.call('phone:qr', id, mode);
+  if (qrJob !== id) return;
+  qrMode.set(r.mode);
+  qrUrl = r.url || '';
+  if (r.qr) { $('#qrImg').src = r.qr; $('#qrMsg').textContent = ''; } else { $('#qrImg').removeAttribute('src'); $('#qrMsg').textContent = r.message || 'Не вдалося створити QR-код.'; }
+  const lines = [];
+  if (r.mode === 'yt') {
+    lines.push('Наведіть камеру телефона на код: відео відкриється в плеєрі YouTube, а програма глушитиме мати. З ноутбука нічого не передається, ноутбук можна навіть вимкнути.');
+    if (r.embeddable === false || /subscriber_only|needs_auth|private/.test(r.availability || '')) lines.push('Схоже, YouTube не дасть показати це відео поза своїм сайтом. Якщо не запрацює, виберіть «Через ноутбук».');
+  } else {
+    lines.push('Телефон має бути в тій самій мережі Wi-Fi, що й ноутбук, а програма відкрита. Відео йде з ноутбука, інтернет-трафік не витрачається.');
+    if (r.audioOnly) lines.push('Для цього відео скачано лише звук. Щоб дивитися через ноутбук, скачайте його з якістю «Для телефона».');
+    if (r.ips && r.ips.length > 1) lines.push('Якщо не відкривається, можливо, ноутбук у кількох мережах: адреси ' + r.ips.join(', ') + '.');
+  }
+  if (!r.analyzed) lines.push('Відео ще не очищено, тож мати не глушитимуться.');
+  else lines.push(r.hits ? `Приглушиться місць: ${r.hits}.` : 'Матів не знайдено.');
+  $('#qrHint').textContent = lines.join(' ');
+  $('#qrCopy').hidden = !qrUrl;
+}
+function closeQr() { $('#qrWrap').hidden = true; qrJob = null; }
+
+// ---------------------------------------------------------------- налаштування
+function openDrawer(focusKey, tab) {
+  $('#drawer').hidden = false; $('#scrim').hidden = false;
+  fillDrawer();
+  showSettingsTab(tab || (focusKey ? 'clean' : 'clean'));
+  if (focusKey) setTimeout(() => $('#sKey').focus(), 50);
+}
+function closeDrawer() { $('#drawer').hidden = true; $('#scrim').hidden = true; }
+let segReplace, segFormat;
+function fillDrawer() {
+  const s = S.settings;
+  $('#sKey').value = s.groqKey || '';
+  $('#sModel').value = s.model; $('#sLang').value = s.language;
+  $('#sMild').checked = !!s.mild; $('#sCustom').value = s.customWords || '';
+  segReplace.set(s.replaceWith); segFormat.set(s.cleanFormat);
+  $('#sPad').value = s.padBefore; $('#padVal').textContent = s.padBefore + ' мс';
+  $('#sCompat').checked = !!s.phoneCompat;
+  $('#sAccount').value = s.account; $('#cookiesRow').hidden = s.account !== 'cookies'; $('#sCookies').value = s.cookiesFile || '';
+  renderStorage(); api.call('storage').then((st) => { if (st) { S.storage = st; renderStorage(); } });
+  $('#sCareful').checked = !!s.careful; $('#sPot').checked = !!s.pot; $('#sProxy').value = s.proxy || '';
+  $('#sLan').checked = s.lan !== false;
+  $('#sYtPad').value = s.ytPad ?? 120; $('#ytPadVal').textContent = (s.ytPad ?? 120) + ' мс';
+  fillLanInfo(); renderUpdate();
+  const t = S.tools || {};
+  $('#toolsInfo').textContent = `Версія ${S.version}. Інструменти ${t.core ? 'готові' : 'ще не завантажені'}, генератор PO-токенів ${t.pot ? 'є' : 'відсутній'}, вбудований Firefox ${t.firefox ? 'є' : 'відсутній'}.`;
+}
+function showSettingsTab(tab) {
+  $$('.drawer-tabs button').forEach((b) => b.classList.toggle('on', b.dataset.stab === tab));
+  let first = true;
+  $$('.drawer section[data-stab]').forEach((sec) => {
+    sec.hidden = sec.dataset.stab !== tab;
+    sec.classList.toggle('first', !sec.hidden && first);
+    if (!sec.hidden) first = false;
+  });
+  $('.drawer-body').scrollTop = 0;
+}
+function initDrawer() {
+  $$('.drawer-tabs button').forEach((b) => b.addEventListener('click', () => showSettingsTab(b.dataset.stab)));
+  showSettingsTab('clean');
+  $('#logBtn').addEventListener('click', () => api.call('open-log'));
+  $('#checkUpd').addEventListener('click', async () => { S.update = await api.call('update:check'); renderUpdate(); });
+  $('#sLan').addEventListener('change', (e) => saveSetting({ lan: e.target.checked }).then(fillLanInfo));
+  $('#sYtPad').addEventListener('input', (e) => { $('#ytPadVal').textContent = e.target.value + ' мс'; });
+  $('#sYtPad').addEventListener('change', (e) => saveSetting({ ytPad: Number(e.target.value) }));
+  segReplace = seg($('#sReplace'), 'silence', (v) => saveSetting({ replaceWith: v }));
+  segFormat = seg($('#sFormat'), 'mp4', (v) => saveSetting({ cleanFormat: v }));
+  $('#settingsBtn').addEventListener('click', () => openDrawer());
+  $('#closeDrawer').addEventListener('click', closeDrawer);
+  $('#scrim').addEventListener('click', closeDrawer);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#drawer').hidden) closeDrawer(); });
+  const bind = (sel, key, ev = 'change', map = (el) => el.value) => $(sel).addEventListener(ev, (e) => saveSetting({ [key]: map(e.target) }));
+  bind('#sKey', 'groqKey', 'change', (el) => el.value.trim());
+  bind('#sModel', 'model'); bind('#sLang', 'language');
+  bind('#sMild', 'mild', 'change', (el) => el.checked);
+  bind('#sCustom', 'customWords');
+  bind('#sCompat', 'phoneCompat', 'change', (el) => el.checked);
+  bind('#sCareful', 'careful', 'change', (el) => el.checked);
+  bind('#sPot', 'pot', 'change', (el) => el.checked);
+  bind('#sProxy', 'proxy', 'change', (el) => el.value.trim());
+  $('#sPad').addEventListener('input', (e) => { $('#padVal').textContent = e.target.value + ' мс'; });
+  $('#sPad').addEventListener('change', (e) => saveSetting({ padBefore: Number(e.target.value), padAfter: Number(e.target.value) }));
+  $('#sAccount').addEventListener('change', (e) => { $('#cookiesRow').hidden = e.target.value !== 'cookies'; saveSetting({ account: e.target.value }); });
+  $('#pickCookies').addEventListener('click', async () => { const f = await api.call('pick-cookies'); if (f) { $('#sCookies').value = f; saveSetting({ cookiesFile: f }); } });
+  $('#pickOut').addEventListener('click', async () => { const f = await api.call('pick-folder'); if (f) { await saveSetting({ outDir: f }); renderStorage(); } });
+  $$('[data-open]').forEach((b) => b.addEventListener('click', () => api.call('open-folder', b.dataset.open)));
+  $('#verifyKey').addEventListener('click', async () => {
+    const key = $('#sKey').value.trim();
+    await saveSetting({ groqKey: key });
+    const st = $('#keyStatus'); st.className = ''; st.textContent = 'Перевіряю…';
+    const r = await api.call('groq:verify', key);
+    st.className = r.ok ? 'ok' : 'bad'; st.textContent = r.message;
+  });
+  $('#loginBtn').addEventListener('click', async () => { const r = await api.call('yt:login'); if (r && r.message) toast(r.message, r.ok ? '' : 'bad'); });
+  $('#checkLoginBtn').addEventListener('click', () => api.call('yt:check-login'));
+  $('#updateYt').addEventListener('click', async (e) => {
+    e.target.disabled = true; e.target.textContent = 'Оновлюю…';
+    const r = await api.call('yt:update');
+    e.target.disabled = false; e.target.textContent = 'Оновити yt-dlp';
+    toast(r.message, r.ok ? '' : 'bad');
+  });
+  $('#openLog').addEventListener('click', () => api.call('open-log'));
+}
+
+function renderStorage() {
+  const st = S.storage || {};
+  $('#stVideoDir').textContent = S.settings.outDir || '';
+  $('#stVideoSize').textContent = st.videoDir === S.settings.outDir ? fmtSize(st.videoSize) : '…';
+  $('#stDataDir').textContent = st.dataDir || S.home || '';
+  $('#stDataSize').textContent = fmtSize(st.dataSize);
+  $('#libFolder').textContent = st.videoDir === S.settings.outDir && st.videoSize != null ? `Папка з відео: ${fmtSize(st.videoSize)}` : 'Папка з відео';
+}
+$('#libFolder').addEventListener('click', () => api.call('open-folder', 'video'));
+
+async function fillLanInfo() {
+  const r = await api.call('phone:lan-info');
+  $('#lanInfo').textContent = !r || !r.enabled ? 'Вимкнено: телефон дивитиметься лише відео, доступні в плеєрі YouTube.'
+    : r.addresses.length ? `Адреса ноутбука в мережі: ${r.addresses.join(', ')}, порт ${r.port}.` : 'Ноутбук зараз не підключений до мережі Wi-Fi чи Ethernet.';
+}
+
+// ---------------------------------------------------------------- оновлення
+function renderUpdate() {
+  const u = S.update || {};
+  const info = $('#updInfo');
+  if (info) info.textContent = !S.packaged ? 'Автооновлення працює у встановленій версії.'
+    : u.state === 'checking' ? 'Перевіряю оновлення…'
+    : u.state === 'latest' ? 'У вас найновіша версія.'
+    : u.state === 'downloading' ? `Завантажую версію ${u.version}: ${u.pct || 0}%`
+    : u.state === 'ready' ? `Версія ${u.version} готова до встановлення.`
+    : u.state === 'error' ? 'Не вдалося перевірити оновлення: ' + (u.message || '') : '';
+  renderBanners();
+}
+async function installUpdate() {
+  let r = await api.call('update:install', false);
+  if (r.busy) {
+    if (!confirm('Зараз іде скачування чи очищення. Перервати його й перезапустити програму? Недороблене продовжиться після перезапуску.')) return;
+    r = await api.call('update:install', true);
+  }
+}
+
+// ---------------------------------------------------------------- акаунт
+function renderAccount() {
+  const a = S.account || {};
+  const btn = $('#accountBtn');
+  btn.dataset.state = a.state || 'unknown';
+  const label = { ok: 'YouTube: ви увійшли', none: 'YouTube: без акаунта', checking: 'Перевіряю вхід…', login: 'Увійдіть у вікні Firefox і закрийте його' }[a.state];
+  $('#accountText').textContent = label || (a.state === 'bad' ? 'YouTube: вхід не підтверджено' : 'YouTube: вхід не перевірено');
+  btn.title = a.text || '';
+}
+$('#accountBtn').addEventListener('click', async () => {
+  const a = S.account || {};
+  if (a.state === 'ok' || a.state === 'checking') { openDrawer(); return; }
+  if (S.settings.account === 'firefox' && S.tools.firefox) { const r = await api.call('yt:login'); if (r && r.message) toast(r.message, r.ok ? '' : 'bad'); }
+  else openDrawer();
+  if (a.state === 'bad' && a.text) toast(a.text, 'bad');
+});
+
+// ---------------------------------------------------------------- перетягування файлів
+let dragDepth = 0;
+window.addEventListener('dragenter', (e) => { if ([...e.dataTransfer.types].includes('Files')) { dragDepth++; $('#drop').hidden = false; } });
+window.addEventListener('dragleave', () => { if (--dragDepth <= 0) { dragDepth = 0; $('#drop').hidden = true; } });
+window.addEventListener('dragover', (e) => e.preventDefault());
+window.addEventListener('drop', (e) => {
+  e.preventDefault(); dragDepth = 0; $('#drop').hidden = true;
+  const paths = [...e.dataTransfer.files].map((f) => api.filePath(f)).filter(Boolean);
+  if (paths.length) addFiles(paths, !!S.settings.autoClean);
+});
+
+// ---------------------------------------------------------------- старт
+async function boot() {
+  const st = await api.call('state');
+  S.settings = st.settings; S.tools = st.tools; S.setup = st.setup || {}; S.account = st.account || {};
+  S.home = st.home; S.platform = st.platform; S.version = st.version;
+  for (const j of st.jobs) S.jobs.set(j.id, j);
+  S.storage = st.storage; S.update = st.update; S.packaged = st.packaged;
+  viewMode = seg($('#viewToggle'), 'preview', (v) => setView(v));
+  $$('.lib-tabs button').forEach((b) => b.addEventListener('click', () => showView(b.dataset.view)));
+  $('#subsRefresh').addEventListener('click', () => loadFeed(true));
+  qrMode = seg($('#qrMode'), 'yt', (v) => { if (qrJob) openQr(qrJob, v); });
+  $('#qrClose').addEventListener('click', closeQr);
+  $('#qrWrap').addEventListener('click', (e) => { if (e.target.id === 'qrWrap') closeQr(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#qrWrap').hidden) closeQr(); });
+  $('#qrCopy').addEventListener('click', () => { if (qrUrl) { navigator.clipboard.writeText(qrUrl); toast('Посилання скопійовано'); } });
+  api.on('phone-ready', (id) => openQr(id));
+  initComposer(); initDrawer();
+  renderBanners(); renderJobs(); renderAccount();
+  api.on('job', (j) => {
+    S.jobs.set(j.id, j);
+    renderJobs();
+    if (S.detail === j.id) {
+      const prev = D.job.status;
+      D.job = { ...D.job, ...j };
+      updateSave();
+      if (!ACTIVE.includes(j.status) && ACTIVE.includes(prev) && !D.dirty) refreshDetailData();
+      else if (ACTIVE.includes(j.status) && !D.words.length) renderHits();
+      if (j.status === 'done' && j.cleanUrl && !D.dirty) $('#dStatus').textContent = 'Очищений файл збережено.';
+    }
+  });
+  api.on('removed', (id) => { S.jobs.delete(id); renderJobs(); if (S.detail === id) { D.dirty = false; closeDetail(); } });
+  api.on('jobs', (list) => {
+    S.jobs = new Map(list.map((j) => [j.id, j]));
+    renderJobs();
+    if (S.detail && !S.jobs.has(S.detail)) { D.dirty = false; closeDetail(); toast('Файл зник з папки з відео', 'bad'); }
+  });
+  api.on('storage', (st) => { S.storage = st; renderStorage(); });
+  api.on('update', (u) => { S.update = u; renderUpdate(); });
+  $('#search').addEventListener('input', renderJobs);
+  renderStorage();
+  api.on('setup', (ev) => {
+    S.setup = ev;
+    if (ev.status) S.tools = ev.status;
+    if (ev.warn) toast(`${ev.label}: ${ev.warn}`, 'bad');
+    if (ev.done) toast('Інструменти готові');
+    renderBanners();
+  });
+  api.on('account', (a) => { S.account = a; renderAccount(); });
+  api.on('toast', (t) => toast(t.text, t.kind));
+  $('#url').focus();
+}
+boot();

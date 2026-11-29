@@ -1,0 +1,105 @@
+'use strict';
+const net = require('net');
+const path = require('path');
+
+// Базові аргументи yt-dlp: ті самі, що перевірені в тестовій версії.
+function baseArgs(t, s, { proxy, profile }) {
+  const a = ['--newline', '--color', 'never', '--no-playlist', '--windows-filenames', '--no-mtime',
+    '--socket-timeout', '20', '--retries', '4', '--fragment-retries', '4'];
+  if (!t.sys) a.push('--ffmpeg-location', t.bin, '--js-runtimes', 'deno:' + t.deno);
+  if (s.account === 'firefox') a.push('--cookies-from-browser', 'firefox:' + profile);
+  else if (s.account === 'cookies' && s.cookiesFile) a.push('--cookies', s.cookiesFile);
+  if (s.careful) a.push('--sleep-requests', '1', '--sleep-interval', '2');
+  if (proxy) a.push('--proxy', proxy);
+  if (s.pot && !t.sys && t.potReady) {
+    a.push('--plugin-dirs', t.potPlugins, '--extractor-args', 'youtubepot-bgutilcli:cli_path=' + t.pot);
+  }
+  return a;
+}
+
+function formatArgs(q) {
+  if (q === 'phone') return ['-f', 'bv*+ba/b', '-S', 'res:1080,vcodec:h264,acodec:m4a', '--merge-output-format', 'mp4'];
+  if (q === 'audio') return ['-f', 'ba[ext=m4a]/ba'];
+  return ['-f', 'bv*+ba/b', '--merge-output-format', 'mkv'];
+}
+
+function downloadArgs(t, s, ctx, url, opt) {
+  const a = baseArgs(t, s, ctx).concat(formatArgs(opt.quality || s.quality));
+  if (opt.liveFromStart) a.push('--live-from-start');
+  if (opt.waitLive) a.push('--wait-for-video', '30');
+  a.push('-P', s.outDir, '-o', '%(title).150B [%(id)s].%(ext)s',
+    '--no-simulate', '--no-quiet',
+    '-O', 'before_dl:CVINFO\t%(id)s\t%(title)s\t%(thumbnail)s\t%(duration)s\t%(resolution)s\t%(vcodec)s\t%(playable_in_embed)s\t%(availability)s',
+    '-O', 'after_move:CVFILE\t%(filepath)s',
+    url);
+  return a;
+}
+
+function checkArgs(t, s, ctx, url, quality) {
+  return baseArgs(t, s, ctx).concat(formatArgs(quality || s.quality), ['-v', '--simulate',
+    '--print', 'CVCHECK\t%(title)s\t%(availability)s\t%(resolution)s\t%(fps)s\t%(vcodec)s\t%(thumbnail)s\t%(duration)s', url]);
+}
+
+// для «На телефон»: чи покаже відео плеєр YouTube поза youtube.com
+function probeArgs(t, s, ctx, url) {
+  return baseArgs(t, s, ctx).concat(['--simulate', '-f', 'ba/b',
+    '--print', 'CVPROBE\t%(id)s\t%(title)s\t%(thumbnail)s\t%(duration)s\t%(playable_in_embed)s\t%(availability)s', url]);
+}
+
+// стрічка підписок або вкладка каналу, без завантаження відео
+function feedArgs(t, s, ctx, url, max) {
+  return baseArgs(t, s, ctx).concat(['--flat-playlist', '-I', '1:' + (max || 40), '--ignore-errors',
+    '--print', 'CVFEED\t%(id)s\t%(title)s\t%(channel,uploader)s\t%(channel_url,uploader_url)s\t%(duration)s\t%(availability)s\t%(live_status)s\t%(timestamp,release_timestamp)s\t%(view_count)s',
+    url]);
+}
+
+function loginArgs(t, s, ctx) {
+  return baseArgs(t, s, ctx).concat(['--flat-playlist', '-I', '1', '--print', 'id', ':ytsubs']);
+}
+
+// [download]  12.3% of ~  1.20GiB at  3.41MiB/s ETA 05:12
+function parseProgress(line) {
+  const m = /^\[download\]\s+(\d+(?:\.\d+)?)%(?:\s+of\s+~?\s*([\d.]+\s*\w+))?(?:\s+at\s+([\d.]+\s*\w+\/s))?(?:\s+ETA\s+([\d:]+))?/.exec(line);
+  if (!m) return null;
+  return { pct: Number(m[1]), size: m[2] || '', speed: m[3] || '', eta: m[4] || '' };
+}
+
+function explain(lines, code) {
+  const t = lines.join('\n');
+  const R = (re) => re.test(t);
+  if (R(/not a bot|confirm you.re not a bot/i)) return 'YouTube просить підтвердити, що ви не бот. Це і є блок. Увійдіть в акаунт, спробуйте пізніше або з іншої мережі.';
+  if (R(/HTTP Error 429|Too Many Requests/)) return 'Забагато запитів: YouTube тимчасово обмежив вашу IP-адресу. Зачекайте годину-дві.';
+  if (R(/members-only|Join this channel|channel.s members/i)) return 'Відео лише для спонсорів каналу. Увійдіть акаунтом зі спонсорством.';
+  if (R(/Private video/i)) return 'Відео приватне: доступ лише за запрошенням власника.';
+  if (R(/Sign in to confirm your age|age-restricted/i)) return 'Відео з віковим обмеженням: потрібен вхід в акаунт.';
+  if (R(/Failed to decrypt|DPAPI|App-Bound|Could not copy .*cookie|could not find .*cookies database|cookies database/i)) return 'Не вдалося прочитати вхід. Натисніть «Увійти», увійдіть у вікні Firefox і закрийте його.';
+  if (R(/This live event will begin|Premieres in|is upcoming/i)) return 'Трансляція ще не почалась. Увімкніть «Чекати початку».';
+  if (R(/HTTP Error 407|Proxy Authentication/i)) return 'Проксі мережі вимагає пароль (407). Спробуйте з іншої мережі.';
+  if (R(/googlevideo\.com.*timed out|timed out.*googlevideo/i)) return 'Мережа не пускає до відеосерверів YouTube (googlevideo.com). Це не блок YouTube. Спробуйте ще раз - докачування продовжиться.';
+  if (R(/timed out|Connection reset|getaddrinfo failed|Network is unreachable/i)) return 'Проблема зі з\'єднанням (час очікування вичерпано). Спробуйте ще раз.';
+  if (R(/HTTP Error 403|403: Forbidden/)) return 'YouTube відмовив у доступі до потоку (403). Спробуйте «Оновити yt-dlp» у налаштуваннях.';
+  if (R(/Requested format is not available/)) return 'Потрібної якості немає. Виберіть іншу якість.';
+  if (R(/Video unavailable|This video is unavailable/)) return 'Відео недоступне (видалене, заблоковане у країні чи помилка в посиланні).';
+  if (R(/requires authentication|login required|Sign in/i)) return 'Потрібен вхід в акаунт YouTube.';
+  if (R(/is not a valid URL|Unsupported URL/i)) return 'Це посилання не підтримується. Вставте посилання на відео YouTube.';
+  return 'Помилка (код ' + code + '). Подробиці в журналі (log.txt).';
+}
+
+function tcpTest(host, port, ms) {
+  return new Promise((resolve) => {
+    const s = net.connect({ host, port });
+    const done = (r) => { s.destroy(); resolve(r); };
+    s.setTimeout(ms, () => done('немає відповіді'));
+    s.on('connect', () => done('OK'));
+    s.on('error', (e) => done('помилка: ' + e.message));
+  });
+}
+
+async function netDiag(lines) {
+  const m = /host='([a-z0-9.-]+googlevideo\.com)'/i.exec(lines.join('\n'));
+  const out = { youtube: await tcpTest('www.youtube.com', 443, 5000) };
+  if (m) { out.cdnHost = m[1]; out.cdn = await tcpTest(m[1], 443, 5000); }
+  return out;
+}
+
+module.exports = { downloadArgs, checkArgs, loginArgs, probeArgs, feedArgs, baseArgs, parseProgress, explain, netDiag };

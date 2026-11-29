@@ -1,0 +1,9 @@
+node_modules
+dist/
+out/
+*.log
+.env
+.env.*
+settings.json
+log.txt
+.cleanvideo/

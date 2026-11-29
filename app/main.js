@@ -1,0 +1,762 @@
+'use strict';
+const { app, BrowserWindow, ipcMain, dialog, shell, net, session, nativeTheme } = require('electron');
+const fs = require('fs');
+const path = require('path');
+const { pathToFileURL } = require('url');
+const { run, killTree, isWin } = require('./lib/proc');
+const tools = require('./lib/tools');
+const yt = require('./lib/ytdlp');
+const groq = require('./lib/groq');
+const clean = require('./lib/clean');
+const updater = require('./lib/updater');
+const phone = require('./lib/phone');
+
+// ---------------------------------------------------------------- папки: спільна папка даних для всіх копій програми
+const os = require('os');
+const library = require('./lib/library');
+const HOME = process.env.CV_HOME || path.join(os.homedir(), '.cleanvideo');
+const P = {
+  settings: path.join(HOME, 'settings.json'),
+  jobs: path.join(HOME, 'work', 'jobs.json'),
+  work: path.join(HOME, 'work'),
+  thumbs: path.join(HOME, 'work', 'thumbs'),
+  log: path.join(HOME, 'log.txt'),
+  profile: path.join(HOME, 'firefox-profile'),
+};
+fs.mkdirSync(P.work, { recursive: true });
+app.setPath('userData', path.join(HOME, 'app-data'));
+
+// Портативна 0.1 тримала все поруч із exe: переносимо один раз у спільну папку.
+// Беремо лише те, що точно наше (за ознаками), щоб не зачепити чужі папки bin/work поруч із exe.
+const migrated = [];
+if (app.isPackaged && !process.env.CV_HOME) {
+  const exeDir = process.env.PORTABLE_EXECUTABLE_DIR || path.dirname(process.execPath);
+  const ours = {
+    bin: fs.existsSync(path.join(exeDir, 'bin', 'yt-dlp.exe')) && fs.existsSync(path.join(exeDir, 'bin', 'ffmpeg.exe')),
+    profile: fs.existsSync(path.join(exeDir, 'firefox-profile', 'user.js')),
+    settings: (() => { try { const j = JSON.parse(fs.readFileSync(path.join(exeDir, 'settings.json'), 'utf8')); return 'groqKey' in j && 'replaceWith' in j; } catch { return false; } })(),
+    jobs: fs.existsSync(path.join(exeDir, 'work', 'jobs.json')),
+  };
+  const moveIfMissing = (from, to) => {
+    if (!fs.existsSync(from) || fs.existsSync(to)) return;
+    try { fs.renameSync(from, to); migrated.push(path.relative(exeDir, from)); }
+    catch { try { fs.cpSync(from, to, { recursive: true }); migrated.push(path.relative(exeDir, from) + ' (копія)'); } catch { } }
+  };
+  if (ours.bin) moveIfMissing(path.join(exeDir, 'bin'), path.join(HOME, 'bin'));
+  if (ours.profile) moveIfMissing(path.join(exeDir, 'firefox-profile'), P.profile);
+  if (ours.settings) moveIfMissing(path.join(exeDir, 'settings.json'), P.settings);
+  if (ours.jobs) {
+    moveIfMissing(path.join(exeDir, 'work', 'jobs.json'), P.jobs);
+    for (const d of fs.readdirSync(path.join(exeDir, 'work'))) {
+      if (/^[a-z0-9]{10,14}$/.test(d) && fs.existsSync(path.join(exeDir, 'work', d, 'transcript.json'))) moveIfMissing(path.join(exeDir, 'work', d), path.join(P.work, d));
+    }
+  }
+}
+
+const DEFAULTS = {
+  groqKey: '', model: 'whisper-large-v3-turbo', language: 'auto', prompt: '',
+  account: 'firefox', cookiesFile: '', quality: 'max', outDir: path.join(app.getPath('videos'), 'YouTube'),
+  careful: true, pot: true, proxy: '', autoClean: true,
+  mild: false, customWords: '', padBefore: 60, padAfter: 60, replaceWith: 'silence', cleanFormat: 'mp4', phoneCompat: false,
+  lan: true, ytPad: 120, channels: [], phoneToken: '',
+};
+let settings = { ...DEFAULTS };
+try {
+  const saved = JSON.parse(fs.readFileSync(P.settings, 'utf8'));
+  // перенесення з тестової версії на PowerShell (settings.json там має інші поля)
+  if (typeof saved.account === 'number') delete saved.account;
+  if (typeof saved.quality === 'number') delete saved.quality;
+  if (saved.out && !saved.outDir) saved.outDir = saved.out;
+  for (const k of Object.keys(DEFAULTS)) if (k in saved) settings[k] = saved[k];
+} catch { }
+// запис через тимчасовий файл: збій посеред запису не зітре ключ чи список
+function writeAtomic(f, data) { const tmp = f + '.tmp'; fs.writeFileSync(tmp, data); fs.renameSync(tmp, f); }
+const saveSettings = () => writeAtomic(P.settings, JSON.stringify(settings, null, 2));
+
+function log(...a) {
+  const line = new Date().toISOString().replace('T', ' ').slice(0, 19) + '  ' + a.join(' ');
+  try { fs.appendFileSync(P.log, line.replace(new RegExp(escapeRe(settings.groqKey || '\u0000'), 'g'), '***') + '\n'); } catch { }
+}
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+// ---------------------------------------------------------------- завдання
+let jobs = [];
+try { jobs = JSON.parse(fs.readFileSync(P.jobs, 'utf8')); } catch { }
+for (const j of jobs) if (['downloading', 'analyzing', 'rendering', 'queued', 'waiting'].includes(j.status)) { j.status = j.source ? 'stopped' : 'error'; j.stage = 'Перервано закриттям програми'; }
+const running = new Map();   // id -> { children:Set, abort:AbortController, stopped }
+let win;
+let upd = { get: () => ({ state: 'idle' }), install: () => false, check: () => {} };
+
+const saveJobs = () => { try { writeAtomic(P.jobs, JSON.stringify(jobs, null, 1)); } catch { } };
+let saveTimer = null;
+function update(job, patch) {
+  Object.assign(job, patch);
+  send('job', pub(job));
+  clearTimeout(saveTimer); saveTimer = setTimeout(saveJobs, 400);
+}
+function pub(j) {
+  return { ...j, sourceUrl: j.source && fs.existsSync(j.source) ? pathToFileURL(j.source).href : null,
+    cleanUrl: j.clean && fs.existsSync(j.clean) ? pathToFileURL(j.clean).href : null };
+}
+const send = (ch, data) => { if (win && !win.isDestroyed()) win.webContents.send(ch, data); };
+const toast = (text, kind = 'info') => send('toast', { text, kind });
+const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+
+function tp() {
+  const t = tools.toolPaths(HOME);
+  t.potReady = tools.status(HOME).pot;
+  return t;
+}
+
+async function proxyFor() {
+  const m = String(settings.proxy || '').trim();
+  if (m === 'none') return null;
+  if (m) return m;
+  try {
+    const r = await session.defaultSession.resolveProxy('https://rr1---sn-test.googlevideo.com/');
+    const p = /PROXY\s+([^;\s]+)/i.exec(r);
+    return p ? 'http://' + p[1] : null;
+  } catch { return null; }
+}
+const fetcher = (url, init) => net.fetch(url, init);   // мережа Chromium: системний проксі, як у браузері
+
+function track(id) {
+  const r = { children: new Set(), abort: new AbortController(), stopped: false };
+  running.set(id, r);
+  return r;
+}
+// знімаємо лише свій трекер: автоочищення стартує ще до того, як скачування повністю завершилось
+const untrack = (id, r) => { if (running.get(id) === r) running.delete(id); };
+
+// Черги: одне скачування й одне очищення одночасно
+const queues = { dl: [], clean: [] };
+const busy = { dl: false, clean: false };
+function enqueue(q, id, opts = {}) {
+  if (!queues[q].some((x) => x.id === id)) queues[q].push({ id, opts });
+  pump(q);
+}
+const unqueue = (id) => { queues.dl = queues.dl.filter((x) => x.id !== id); queues.clean = queues.clean.filter((x) => x.id !== id); };
+async function pump(q) {
+  if (busy[q]) return;
+  const item = queues[q].shift();
+  if (!item) return;
+  const job = jobs.find((j) => j.id === item.id);
+  if (!job) return pump(q);
+  busy[q] = true;
+  try { await (q === 'dl' ? doDownload(job) : doClean(job, item.opts)); }
+  catch (e) { log('job', job.id, 'crash', e.stack || e); update(job, { status: 'error', error: String(e.message || e) }); }
+  finally { busy[q] = false; pump(q); }
+}
+
+// чи покаже відео плеєр YouTube на чужій сторінці: дозволене вбудовування і доступне без входу
+const isEmbeddable = (embed, avail) => embed === 'True' && !['subscriber_only', 'premium_only', 'needs_auth', 'private'].includes(avail);
+
+// ---------------------------------------------------------------- скачування
+async function doDownload(job) {
+  const r = track(job.id);
+  try { return await downloadBody(job, r); } finally { untrack(job.id, r); }
+}
+async function downloadBody(job, r) {
+  const t = tp();
+  if (!tools.status(HOME).core) throw new Error('Інструменти ще не завантажені.');
+  fs.mkdirSync(settings.outDir, { recursive: true });
+  const proxy = await proxyFor();
+  if (r.stopped) return update(job, { status: 'stopped', stage: 'Зупинено.' });
+  if (job.phone && !job.phoneChecked) {
+    // для плеєра YouTube досить звуку; якщо YouTube не дає вбудовувати (спонсори, приватне) - потрібне відео для Wi-Fi
+    update(job, { status: 'downloading', stage: 'Перевіряю, чи покаже його плеєр YouTube…', pct: 0 });
+    const pr = run(t.ytdlp, yt.probeArgs(t, settings, { proxy, profile: P.profile }, job.url), { cwd: HOME });
+    r.children.add(pr.child);
+    const res0 = await pr.done;
+    if (r.stopped) return update(job, { status: 'stopped', stage: 'Зупинено.' });
+    const line = res0.lines.find((x) => x.startsWith('CVPROBE\t'));
+    if (res0.code || !line) return update(job, { status: 'error', error: yt.explain(res0.lines, res0.code), stage: '' });
+    const [, vid, title, thumb, dur, embed, avail] = line.split('\t');
+    const embeddable = isEmbeddable(embed, avail);
+    update(job, { vid, title, thumb: thumb !== 'NA' ? thumb : null, duration: Number(dur) || 0, embeddable, availability: avail,
+      quality: embeddable ? 'audio' : 'phone', phoneChecked: true });
+    log('job', job.id, 'phone probe', embed, avail, '->', job.quality);
+  }
+  const args = yt.downloadArgs(t, settings, { proxy, profile: P.profile }, job.url, job);
+  log('job', job.id, 'download >', 'yt-dlp', args.join(' ').replace(t.bin, '<bin>'));
+  update(job, { status: 'downloading', stage: 'Підключаюсь до YouTube…', pct: 0, error: null });
+  let phase = 0;
+  const p = run(t.ytdlp, args, {
+    cwd: HOME,
+    onLine: (l) => {
+      if (/^\[debug\]/.test(l)) return;
+      const pr = yt.parseProgress(l);
+      if (pr) {
+        const what = job.quality === 'audio' ? 'Звук' : (phase <= 1 ? 'Відео' : 'Звук');
+        const parts = [`${what}: ${pr.pct.toFixed(1)}%${pr.size ? ' з ' + pr.size : ''}`];
+        if (pr.speed) parts.push(pr.speed);
+        if (pr.eta) parts.push('ще ' + pr.eta);
+        return update(job, { pct: pr.pct, stage: parts.join(', ') });
+      }
+      log('job', job.id, l);
+      if (l.startsWith('CVINFO\t')) {
+        const [, vid, title, thumb, dur, res, vcodec, embed, avail] = l.split('\t');
+        update(job, { vid, title, thumb: thumb !== 'NA' ? thumb : job.thumb, duration: Number(dur) || job.duration, resolution: res, vcodec,
+          embeddable: embed === 'True' || embed === 'False' ? isEmbeddable(embed, avail) : job.embeddable, availability: avail && avail !== 'NA' ? avail : job.availability });
+      } else if (l.startsWith('CVFILE\t')) {
+        const src = l.slice(7).trim();
+        // бібліотека могла встигнути додати цей файл окремо - лишаємо одне завдання
+        const dup = jobs.filter((x) => x !== job && x.source && library.norm(x.source) === library.norm(src) && !ACTIVE_ST.includes(x.status));
+        if (dup.length) { jobs = jobs.filter((x) => !dup.includes(x)); dup.forEach((x) => send('removed', x.id)); }
+        update(job, { source: src, inLib: inDir(src, settings.outDir) });
+      }
+      else if (/^\[download\] Destination:/.test(l)) phase++;
+      else if (/^\[Merger\]|^\[ExtractAudio\]/.test(l)) update(job, { stage: 'Склеюю відео і звук…', pct: 100 });
+      else if (/Sleeping|Waiting for/.test(l)) update(job, { stage: l.replace(/^\[\w+\]\s*/, '') });
+      else if (/Resuming download at byte/.test(l)) update(job, { stage: 'Продовжую недокачане…' });
+    },
+  });
+  r.children.add(p.child);
+  const res = await p.done;
+  if (r.stopped) return update(job, { status: 'stopped', stage: 'Зупинено. Недокачане продовжиться при наступному запуску.' });
+  if (res.code !== 0 || !job.source) {
+    let msg = yt.explain(res.lines, res.code);
+    if (/googlevideo\.com.*timed out/i.test(res.lines.join('\n'))) {
+      const d = await yt.netDiag(res.lines);
+      log('job', job.id, 'netdiag', JSON.stringify(d));
+      if (d.cdn === 'OK') msg = 'Відеосервер YouTube тимчасово не відповідав, зараз доступний. Натисніть «Повторити» - докачування продовжиться.';
+      else if (d.cdn) msg = 'Мережа не пускає до відеосерверів YouTube (googlevideo.com), хоча YouTube відкривається. Так буває в корпоративних мережах і з VPN.';
+    }
+    return update(job, { status: 'error', error: msg, stage: '' });
+  }
+  update(job, { status: 'downloaded', stage: 'Скачано', pct: 100 });
+  syncLibrary();
+  if (job.autoClean) {
+    if (settings.groqKey) { update(job, { status: 'waiting', stage: 'Чекає на очищення' }); setImmediate(() => enqueue('clean', job.id, { analyzeOnly: !!job.phone })); }
+    else update(job, { stage: 'Скачано. Щоб очистити, додайте ключ Groq у налаштуваннях.' });
+  }
+}
+
+// ---------------------------------------------------------------- очищення
+const workDir = (job) => path.join(P.work, job.id);
+function marksFor(job, hits) {
+  const dur = job.duration || 1;
+  return clean.intervals(hits, settings).slice(0, 800).map(([a, b]) => [+(a / dur).toFixed(5), +(b / dur).toFixed(5)]);
+}
+
+async function doClean(job, opts = {}) {
+  const r = track(job.id);
+  try { return await cleanBody(job, opts, r); } finally { untrack(job.id, r); }
+}
+async function cleanBody(job, { renderOnly = false, analyzeOnly = false } = {}, r) {
+  const t = tp();
+  if (!job.source || !fs.existsSync(job.source)) throw new Error('Файл не знайдено: ' + (job.source || '—'));
+  const register = (c) => r.children.add(c);
+  let hits;
+  if (!renderOnly) {
+    update(job, { status: 'analyzing', stage: 'Готую звук…', pct: 0, error: null });
+    try {
+      const a = await clean.analyze({
+        t, fetcher, key: settings.groqKey, settings, file: job.source, workDir: workDir(job), signal: r.abort.signal, register,
+        onProgress: (d, n) => update(job, { pct: (d / n) * 100, stage: `Розпізнаю мовлення: ${d} з ${n} частин` }),
+        onWait: (s, code) => update(job, { stage: code === 429 ? `Ліміт безкоштовного Groq: чекаю ${s} с…` : `Groq зайнятий, повтор через ${s} с…` }),
+      });
+      hits = a.hits;
+      update(job, { duration: job.duration || a.info.duration, hitCount: hits.length, analyzed: true });
+      log('job', job.id, 'analyzed', a.transcript.words.length, 'words', hits.length, 'hits');
+    } catch (e) {
+      if (r.stopped) return update(job, { status: 'stopped', stage: 'Зупинено. Розпізнані частини збережено - повтор продовжить з місця зупинки.' });
+      throw e;
+    }
+  } else {
+    hits = readHits(job);
+  }
+  if (analyzeOnly) {
+    // для телефона окремий файл не потрібен: приглушує плеєр
+    update(job, { status: 'downloaded', stage: '', pct: 100, mutedWords: hits.length, marks: marksFor(job, hits) });
+    send('phone-ready', job.id);
+    return;
+  }
+  update(job, { status: 'rendering', stage: hits.some((h) => h.on) ? 'Приглушую мати…' : 'Матів не знайдено, копіюю…', pct: 0 });
+  try {
+    const out = await clean.render({ t, settings, file: job.source, hits, signal: r.abort.signal, register,
+      onProgress: (p) => update(job, { pct: p * 100, stage: `Збираю очищений файл: ${(p * 100).toFixed(0)}%` }) });
+    const dur = job.duration || (await clean.probe(t, job.source)).duration || 1;
+    const marks = out.intervals.slice(0, 800).map(([a, b]) => [+(a / dur).toFixed(5), +(b / dur).toFixed(5)]);
+    update(job, { status: 'done', clean: out.out, pct: 100, cutCount: out.intervals.length, mutedWords: hits.filter((h) => h.on).length, marks,
+      stage: hits.filter((h) => h.on).length ? `Приглушено: ${hits.filter((h) => h.on).length}` : 'Матів не знайдено' });
+    log('job', job.id, 'rendered', out.out, out.intervals.length, 'intervals');
+    try { update(job, { cleanSize: fs.statSync(out.out).size }); } catch { }
+    refreshStorage();
+  } catch (e) {
+    if (r.stopped) return update(job, { status: 'stopped', stage: 'Зупинено.' });
+    throw e;
+  }
+}
+
+function readHits(job) {
+  try { return JSON.parse(fs.readFileSync(path.join(workDir(job), 'hits.json'), 'utf8')); } catch { return []; }
+}
+
+
+// ---------------------------------------------------------------- бібліотека: папка з відео
+const ACTIVE_ST = ['downloading', 'analyzing', 'rendering', 'queued', 'waiting'];
+const inDir = (f, dir) => { const a = library.norm(f), b = library.norm(dir); return a.startsWith(b.endsWith(path.sep) ? b : b + path.sep); };
+let syncing = null;
+function syncLibrary() {
+  if (syncing) return syncing;
+  syncing = (async () => {
+    const scanned = await library.scan(settings.outDir);
+    const reachable = scanned !== null;
+    const items = scanned || [];
+    const byPath = new Map();
+    for (const j of jobs) if (j.source) byPath.set(library.norm(j.source), j);
+    let changed = false;
+    for (const it of items) {
+      const j = byPath.get(library.norm(it.path));
+      if (j) {
+        const patch = {};
+        if (j.size !== it.size) patch.size = it.size;
+        if ((j.clean || null) !== it.clean && !ACTIVE_ST.includes(j.status)) {
+          patch.clean = it.clean;
+          if (it.clean && ['downloaded', 'stopped', 'error'].includes(j.status)) Object.assign(patch, { status: 'done', stage: '', error: null });
+          if (!it.clean && j.status === 'done') Object.assign(patch, { status: 'downloaded', stage: '' });
+        }
+        if (j.cleanSize !== it.cleanSize) patch.cleanSize = it.cleanSize;
+        if (!j.inLib) patch.inLib = true;
+        if (Object.keys(patch).length) { Object.assign(j, patch); changed = true; }
+        continue;
+      }
+      jobs.push({ id: newId(), kind: 'file', source: it.path, title: it.title, vid: it.vid, inLib: true,
+        thumb: it.vid ? `https://i.ytimg.com/vi/${it.vid}/mqdefault.jpg` : null,
+        status: it.clean ? 'done' : 'downloaded', stage: '', pct: 0, createdAt: it.mtime, size: it.size, clean: it.clean, cleanSize: it.cleanSize });
+      changed = true;
+    }
+    // файли, яких уже немає: прибираємо зі списку (активні й невдалі скачування лишаємо)
+    const before = jobs.length;
+    // прибираємо лише те, що точно зникло: якщо недоступна вся папка (флешка, мережевий диск), нічого не чіпаємо
+    const gone = (j) => {
+      if (ACTIVE_ST.includes(j.status) || !j.source || fs.existsSync(j.source)) return false;
+      if (j.inLib) return reachable;
+      return fs.existsSync(path.dirname(j.source));
+    };
+    const removedIds = jobs.filter(gone).map((j) => j.id);
+    jobs = jobs.filter((j) => !removedIds.includes(j.id));
+    for (const id of removedIds) fs.rm(path.join(P.work, id), { recursive: true, force: true }, () => {});
+    if (reachable) for (const j of jobs) if (j.inLib && j.source && !inDir(j.source, settings.outDir)) { j.inLib = false; changed = true; }
+    if (changed || jobs.length !== before) { saveJobs(); send('jobs', jobs.map(pub)); }
+    thumbQueue();
+    refreshStorage();
+  })().finally(() => { syncing = null; });
+  return syncing;
+}
+
+let thumbBusy = false;
+async function thumbQueue() {
+  if (thumbBusy || !tools.status(HOME).core) return;
+  thumbBusy = true;
+  try {
+    for (const j of jobs) {
+      if (j.thumb || j.noThumb || !j.source || ACTIVE_ST.includes(j.status)) continue;
+      if (!fs.existsSync(j.source)) continue;
+      let dur = j.duration;
+      if (!dur) { try { dur = (await clean.probe(tp(), j.source)).duration; } catch { } }
+      const f = await library.thumbnail(tp(), j.source, P.thumbs, dur);
+      if (!jobs.includes(j)) continue;   // завдання прибрали, поки робили мініатюру
+      update(j, f ? { thumb: pathToFileURL(f).href, duration: j.duration || dur } : { noThumb: true, duration: j.duration || dur });
+    }
+  } finally { thumbBusy = false; }
+}
+
+let storage = { dataDir: HOME, dataSize: null, videoDir: null, videoSize: null };
+let storageTimer = null;
+function refreshStorage() {
+  clearTimeout(storageTimer);
+  storageTimer = setTimeout(async () => {
+    const [d, v] = await Promise.all([library.dirSize(HOME), library.dirSize(settings.outDir)]);
+    storage = { dataDir: HOME, dataSize: d, videoDir: settings.outDir, videoSize: v };
+    send('storage', storage);
+  }, 500);
+}
+
+// ---------------------------------------------------------------- вхід у YouTube
+let account = { state: 'unknown', text: '' };
+const setAccount = (state, text) => { account = { state, text }; send('account', account); };
+
+function ensureProfile() {
+  fs.mkdirSync(P.profile, { recursive: true });
+  const uj = path.join(P.profile, 'user.js');
+  if (!fs.existsSync(uj)) fs.writeFileSync(uj, [
+    'user_pref("browser.shell.checkDefaultBrowser", false);',
+    'user_pref("browser.aboutwelcome.enabled", false);',
+    'user_pref("browser.startup.homepage_override.mstone", "ignore");',
+    'user_pref("datareporting.policy.dataSubmissionPolicyBypassNotification", true);',
+    'user_pref("toolkit.telemetry.reportingpolicy.firstRun", false);',
+  ].join('\n'));
+}
+
+async function checkLogin() {
+  const t = tp();
+  if (settings.account === 'none') return setAccount('none', 'Без акаунта');
+  if (!tools.status(HOME).core) return setAccount('unknown', 'Інструменти ще завантажуються');
+  setAccount('checking', 'Перевіряю вхід…');
+  const args = yt.loginArgs(t, settings, { proxy: await proxyFor(), profile: P.profile });
+  const res = await run(t.ytdlp, args, { cwd: HOME }).done;
+  log('login check code', res.code, res.lines.slice(-4).join(' | '));
+  if (res.code === 0 && res.lines.some((l) => /^[\w-]{11}$/.test(l.trim()))) setAccount('ok', 'Вхід підтверджено');
+  else setAccount('bad', yt.explain(res.lines, res.code));
+}
+
+let ffChild = null;
+function openLogin() {
+  const t = tp();
+  const url = 'https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fwww.youtube.com%2F';
+  if (settings.account !== 'firefox') { shell.openExternal(url); return { ok: true }; }
+  if (!tools.status(HOME).firefox) return { ok: false, message: 'Вбудований Firefox ще не завантажено.' };
+  if (ffChild && ffChild.exitCode === null) return { ok: true, message: 'Вікно Firefox уже відкрите.' };
+  ensureProfile();
+  const { spawn } = require('child_process');
+  // -wait-for-browser: на Windows firefox.exe інакше одразу завершується, передавши роботу іншому процесу
+  ffChild = spawn(t.firefox, ['-no-remote', '-wait-for-browser', '-profile', P.profile, url], { windowsHide: false });
+  const started = Date.now();
+  setAccount('login', 'Увійдіть у вікні Firefox і закрийте його');
+  ffChild.on('exit', () => {
+    ffChild = null;
+    // вхід записується на диск при закритті вікна; якщо процес вийшов одразу, чекаємо ручної перевірки
+    if (Date.now() - started > 8000) setTimeout(checkLogin, 1500);
+    else setAccount('login', 'Увійдіть у вікні Firefox, закрийте його і натисніть «Перевірити вхід»');
+  });
+  ffChild.on('error', (e) => setAccount('bad', 'Не вдалося відкрити Firefox: ' + e.message));
+  return { ok: true };
+}
+
+// ---------------------------------------------------------------- перший запуск
+let setupState = { running: false, done: false };
+async function runSetup() {
+  if (setupState.running) return;
+  setupState = { running: true, done: false };
+  send('setup', { running: true });
+  try {
+    const r = await tools.setup(HOME, fetcher, (ev) => send('setup', { running: true, ...ev }));
+    log('setup ok', r.warnings.join(' | '));
+    setupState = { running: false, done: true, warnings: r.warnings };
+    send('setup', { running: false, done: true, warnings: r.warnings, status: tools.status(HOME) });
+    checkLogin();
+    syncLibrary();
+  } catch (e) {
+    log('setup error', e.stack || e);
+    setupState = { running: false, done: false, error: e.message };
+    send('setup', { running: false, error: e.message, status: tools.status(HOME) });
+  }
+}
+
+// ---------------------------------------------------------------- IPC
+const H = (ch, fn) => ipcMain.handle(ch, async (_e, ...a) => {
+  try { return await fn(...a); } catch (e) { log('ipc', ch, 'error', e.stack || e); return { ok: false, message: String(e.message || e) }; }
+});
+
+H('state', () => ({ settings, jobs: jobs.map(pub), tools: tools.status(HOME), setup: setupState, account, home: HOME, storage, update: upd.get(), packaged: app.isPackaged, platform: process.platform, version: app.getVersion() }));
+H('settings:set', (patch) => {
+  const before = { ...settings };
+  for (const k of Object.keys(patch || {})) if (k in DEFAULTS) settings[k] = patch[k];
+  saveSettings();
+  if (['account', 'cookiesFile'].some((k) => before[k] !== settings[k])) checkLogin();
+  if (before.lan !== settings.lan) { if (settings.lan) startLan(); else stopLan(); }
+  if (before.outDir !== settings.outDir) { fs.mkdirSync(settings.outDir, { recursive: true }); syncLibrary(); }
+  return settings;
+});
+H('setup:run', () => { runSetup(); return { ok: true }; });
+H('job:add-url', ({ url, quality, autoClean, liveFromStart, waitLive, phone: forPhone }) => {
+  url = String(url || '').trim();
+  if (!/^https?:\/\//i.test(url)) return { ok: false, message: 'Вставте посилання на відео (починається з https://).' };
+  const existing = jobs.find((j) => j.url === url && ['queued', 'downloading'].includes(j.status));
+  if (existing) return { ok: false, message: 'Це відео вже в черзі.' };
+  if (forPhone && !settings.groqKey) return { ok: false, message: 'Щоб глушити мати на телефоні, спершу додайте ключ Groq.' };
+  const job = { id: newId(), kind: 'yt', url, title: url, quality: quality || settings.quality, autoClean: forPhone ? true : !!autoClean, phone: !!forPhone,
+    liveFromStart: !!liveFromStart, waitLive: !!waitLive, status: 'queued', stage: 'У черзі', pct: 0, createdAt: Date.now() };
+  jobs.unshift(job); update(job, {}); enqueue('dl', job.id);
+  return { ok: true, id: job.id };
+});
+H('job:add-files', async (files) => {
+  if (!files || !files.length) {
+    const r = await dialog.showOpenDialog(win, { title: 'Виберіть відео', properties: ['openFile', 'multiSelections'],
+      filters: [{ name: 'Відео й аудіо', extensions: ['mkv', 'mp4', 'webm', 'mov', 'm4a', 'mp3', 'opus', 'wav', 'avi'] }] });
+    if (r.canceled) return { ok: false };
+    files = r.filePaths;
+  }
+  const ids = [];
+  for (const f of files) {
+    if (typeof f !== 'string' || / \[clean\]\.\w+$/.test(f) || !library.MEDIA.has(path.extname(f).toLowerCase())) continue;
+    let isFile = false; try { isFile = fs.statSync(f).isFile(); } catch { }
+    if (!isFile) continue;
+    const known = jobs.find((x) => x.source && library.norm(x.source) === library.norm(f));
+    if (known) { ids.push(known.id); continue; }
+    const job = { id: newId(), kind: 'file', title: path.basename(f, path.extname(f)), source: f, inLib: inDir(f, settings.outDir), status: 'downloaded', stage: '',
+      pct: 0, createdAt: Date.now(), autoClean: false };
+    jobs.unshift(job); update(job, {}); ids.push(job.id);
+    clean.probe(tp(), f).then((i) => update(job, { duration: i.duration })).catch(() => {});
+  }
+  return { ok: true, ids };
+});
+H('job:clean', (id) => {
+  const job = jobs.find((j) => j.id === id);
+  if (!job) return { ok: false };
+  if (!settings.groqKey) return { ok: false, message: 'Спершу додайте ключ Groq у налаштуваннях.' };
+  update(job, { status: 'waiting', stage: 'Чекає на очищення', error: null });
+  enqueue('clean', id);
+  return { ok: true };
+});
+H('job:retry', (id) => {
+  const job = jobs.find((j) => j.id === id);
+  if (!job) return { ok: false };
+  if (job.kind === 'yt' && !(job.source && fs.existsSync(job.source))) { update(job, { status: 'queued', stage: 'У черзі', error: null }); enqueue('dl', id); }
+  else { update(job, { status: 'waiting', stage: 'Чекає на очищення', error: null }); enqueue('clean', id); }
+  return { ok: true };
+});
+H('job:stop', (id) => {
+  const r = running.get(id);
+  unqueue(id);
+  const job = jobs.find((j) => j.id === id);
+  if (r) { r.stopped = true; r.abort.abort(); for (const c of r.children) killTree(c); }
+  else if (job && ['queued', 'waiting'].includes(job.status)) update(job, { status: job.source ? 'downloaded' : 'stopped', stage: 'Скасовано' });
+  return { ok: true };
+});
+H('job:remove', (id) => {
+  if (running.has(id)) return { ok: false, message: 'Спершу зупиніть завдання.' };
+  unqueue(id);
+  jobs = jobs.filter((j) => j.id !== id); saveJobs();
+  fs.rm(path.join(P.work, id), { recursive: true, force: true }, () => {});
+  send('removed', id);
+  return { ok: true };
+});
+H('job:detail', (id) => {
+  const job = jobs.find((j) => j.id === id);
+  if (!job) return { ok: false };
+  let words = [];
+  try { words = JSON.parse(fs.readFileSync(path.join(workDir(job), 'transcript.json'), 'utf8')).words; } catch { }
+  return { ok: true, job: pub(job), hits: readHits(job), words };
+});
+H('job:save-hits', (id, hits) => {
+  const job = jobs.find((j) => j.id === id);
+  if (!job) return { ok: false };
+  if (running.has(id)) return { ok: false, message: 'Зачекайте завершення поточної обробки.' };
+  fs.mkdirSync(workDir(job), { recursive: true });
+  fs.writeFileSync(path.join(workDir(job), 'hits.json'), JSON.stringify(hits));
+  update(job, { hitCount: hits.length, status: 'waiting', stage: 'Чекає на збирання файлу' });
+  enqueue('clean', id, { renderOnly: true });
+  return { ok: true };
+});
+// рендерер передає лише id завдання; шляхи беремо зі свого списку
+H('reveal', (id) => {
+  const j = jobs.find((x) => x.id === id);
+  const f = j && [j.clean, j.source].find((x) => x && fs.existsSync(x));
+  if (f) shell.showItemInFolder(f);
+  return { ok: !!f };
+});
+H('open-external', (u) => { if (/^https:\/\//.test(u)) shell.openExternal(u); return { ok: true }; });
+H('yt:login', () => openLogin());
+H('yt:check-login', () => checkLogin());
+H('yt:check-url', async (url, quality) => {
+  const t = tp();
+  if (!/^https?:\/\//i.test(String(url || ''))) return { ok: false, message: 'Вставте посилання.' };
+  const args = yt.checkArgs(t, settings, { proxy: await proxyFor(), profile: P.profile }, url.trim(), quality);
+  const res = await run(t.ytdlp, args, { cwd: HOME }).done;
+  log('check', url, 'code', res.code);
+  for (const l of res.lines) if (!/^\[debug\]/.test(l) || /PO Token|bgutil/.test(l)) log('  ', l);
+  const c = res.lines.find((l) => l.startsWith('CVCHECK\t'));
+  if (res.code === 0 && c) {
+    const [, title, avail, resl, fps, vcodec, thumb, dur] = c.split('\t');
+    const potLine = res.lines.find((l) => /PO Token Providers/.test(l)) || '';
+    return { ok: true, title, availability: avail, resolution: resl, fps, vcodec, thumb, duration: Number(dur) || 0, pot: /bgutil/.test(potLine) };
+  }
+  return { ok: false, message: yt.explain(res.lines, res.code) };
+});
+H('yt:update', async () => {
+  const t = tp();
+  const res = await run(t.ytdlp, ['-U'], { cwd: HOME }).done;
+  log('update', res.lines.join(' | '));
+  return { ok: res.code === 0, message: res.code === 0 ? (res.lines.find((l) => /up to date|Updated/i.test(l)) || 'yt-dlp оновлено.') : yt.explain(res.lines, res.code) };
+});
+H('groq:verify', (key) => groq.verifyKey(fetcher, key || settings.groqKey));
+H('pick-folder', async () => {
+  const r = await dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'], defaultPath: settings.outDir });
+  return r.canceled ? null : r.filePaths[0];
+});
+H('pick-cookies', async () => {
+  const r = await dialog.showOpenDialog(win, { properties: ['openFile'], filters: [{ name: 'cookies.txt', extensions: ['txt'] }] });
+  return r.canceled ? null : r.filePaths[0];
+});
+H('open-log', () => { if (!fs.existsSync(P.log)) fs.writeFileSync(P.log, ''); return shell.openPath(P.log); });
+H('update:state', () => upd.get());
+H('update:check', () => { upd.check(); return upd.get(); });
+H('update:install', (force) => {
+  const r = force ? (running.size ? (stopAll(), upd.install()) : upd.install()) : upd.install();
+  return { ok: r === true, busy: r === 'busy' };
+});
+// ---- телефон
+let lan = { server: null, port: 0 };
+function phoneJob(id) {
+  const j = jobs.find((x) => x.id === id);
+  if (!j || !j.source || !fs.existsSync(j.source)) return null;
+  const hasClean = !!(j.clean && fs.existsSync(j.clean));
+  return { title: j.title, duration: j.duration || 0, file: hasClean ? j.clean : j.source, clean: hasClean, intervals: clean.intervals(readHits(j), settings) };
+}
+async function startLan() {
+  if (!settings.lan || lan.server) return;
+  if (!settings.phoneToken) { settings.phoneToken = require('crypto').randomBytes(16).toString('hex'); saveSettings(); }
+  lan = await phone.startServer({ token: settings.phoneToken, getJob: phoneJob, log, port: 8765 });
+  log('phone server', lan.port ? 'listening on ' + lan.port : 'failed ' + lan.error);
+}
+function stopLan() { if (lan.server) { lan.server.close(); lan = { server: null, port: 0 }; } }
+H('phone:lan-info', () => ({ enabled: !!settings.lan && !!lan.server, port: lan.port, addresses: phone.lanAddresses(), error: lan.error }));
+H('phone:qr', async (id, mode) => {
+  const j = jobs.find((x) => x.id === id);
+  if (!j) return { ok: false, message: 'Відео не знайдено.' };
+  const hits = readHits(j);
+  const analyzed = !!j.analyzed;
+  const ips = phone.lanAddresses();
+  const canYt = !!j.vid;
+  const hasVideoFile = !!(j.source && fs.existsSync(j.source) && !/\.(m4a|mp3|opus|wav|flac|ogg)$/i.test(j.source));
+  const canLan = !!settings.lan && !!lan.server && !!j.source && fs.existsSync(j.source) && ips.length > 0;
+  if (!mode) mode = canYt && j.embeddable !== false ? 'yt' : canLan ? 'lan' : canYt ? 'yt' : 'lan';
+  let url = null, message = '';
+  if (mode === 'yt') {
+    if (!canYt) message = 'Це не відео з YouTube, тож його можна дивитися лише з ноутбука через Wi-Fi.';
+    else {
+      const extra = (Number(settings.ytPad) || 0);
+      const iv = clean.intervals(hits, { ...settings, padBefore: (Number(settings.padBefore) || 0) + extra, padAfter: (Number(settings.padAfter) || 0) + extra / 2 });
+      url = phone.youtubeUrl({ vid: j.vid, title: j.title, duration: j.duration, intervals: iv });
+    }
+  } else {
+    if (!settings.lan) message = 'Перегляд через Wi-Fi вимкнено в налаштуваннях (вкладка «Телефон»).';
+    else if (!lan.server) message = 'Не вдалося запустити сервер для телефона: ' + (lan.error || 'невідома помилка') + '.';
+    else if (!ips.length) message = 'Ноутбук не підключений до мережі Wi-Fi чи Ethernet.';
+    else if (!j.source || !fs.existsSync(j.source)) message = 'Файл відео не знайдено на ноутбуці.';
+    else url = `http://${ips[0]}:${lan.port}/w/${encodeURIComponent(j.id)}?k=${settings.phoneToken}`;
+  }
+  let qr = null;
+  if (url) {
+    try { qr = await require('qrcode').toDataURL(url, { errorCorrectionLevel: 'L', margin: 2, width: 440, color: { dark: '#16172aff', light: '#ffffffff' } }); }
+    catch (e) { message = 'Забагато місць для приглушення, щоб вмістити їх у QR-код. Скористайтеся режимом «Через ноутбук».'; url = null; }
+  }
+  return { ok: !!url, mode, url, qr, message, canYt, canLan: !!settings.lan, analyzed, hits: hits.filter((h) => h.on).length,
+    audioOnly: !hasVideoFile, embeddable: j.embeddable, availability: j.availability, ips };
+});
+// ---- стрічка підписок і відео каналу
+const feedCache = new Map();   // ключ -> { at, items }
+function parseFeed(lines) {
+  const out = [];
+  for (const l of lines) {
+    if (!l.startsWith('CVFEED\t')) continue;
+    const [, id, title, channel, channelUrl, dur, avail, live, ts, views] = l.split('\t');
+    if (!/^[\w-]{11}$/.test(id)) continue;
+    const na = (x) => (x === 'NA' || x === undefined ? null : x);
+    out.push({ vid: id, title: na(title) || id, channel: na(channel), channelUrl: na(channelUrl), duration: Number(na(dur)) || 0,
+      availability: na(avail), live: na(live), ts: Number(na(ts)) || 0, views: Number(na(views)) || 0 });
+  }
+  return out;
+}
+H('yt:feed', async ({ channelUrl, force } = {}) => {
+  if (!tools.status(HOME).core) return { ok: false, message: 'Інструменти ще завантажуються.' };
+  if (!channelUrl && settings.account === 'none') return { ok: false, message: 'Для стрічки підписок потрібен вхід в акаунт YouTube. Увійдіть у налаштуваннях (вкладка YouTube).' };
+  const key = channelUrl || ':ytsubs';
+  const c = feedCache.get(key);
+  if (c && !force && Date.now() - c.at < 10 * 60 * 1000) return { ok: true, items: c.items, cached: true, at: c.at };
+  const t = tp();
+  const ctx = { proxy: await proxyFor(), profile: P.profile };
+  const base = channelUrl ? String(channelUrl).replace(/\/+(videos|streams|featured|shorts|live)?\/?$/, '') : null;
+  const urls = base ? [base + '/videos', base + '/streams'] : [':ytsubs'];
+  let items = [], lastErr = null;
+  for (const u of urls) {
+    const res = await run(t.ytdlp, yt.feedArgs(t, settings, ctx, u, base ? 25 : 60), { cwd: HOME }).done;
+    log('feed', u, 'code', res.code, res.lines.filter((l) => !l.startsWith('CVFEED')).slice(-3).join(' | '));
+    const got = parseFeed(res.lines);
+    if (!got.length && res.code) lastErr = yt.explain(res.lines, res.code);
+    items = items.concat(got);
+  }
+  if (!items.length && lastErr) return { ok: false, message: lastErr };
+  const seen = new Set();
+  items = items.filter((x) => (seen.has(x.vid) ? false : seen.add(x.vid)));
+  if (base) items.sort((a, b) => (b.ts || 0) - (a.ts || 0));
+  const lib = new Set(jobs.filter((j) => j.vid).map((j) => j.vid));
+  for (const x of items) x.inLib = lib.has(x.vid);
+  feedCache.set(key, { at: Date.now(), items });
+  return { ok: true, items, at: Date.now() };
+});
+H('library:sync', () => syncLibrary().then(() => ({ ok: true })));
+H('storage', () => { refreshStorage(); return storage; });
+H('open-folder', (which) => shell.openPath(which === 'data' ? HOME : settings.outDir));
+H('open-player', (id, which) => {
+  const j = jobs.find((x) => x.id === id);
+  if (!j) return '';
+  const f = which === 'orig' ? j.source : (j.clean && fs.existsSync(j.clean) ? j.clean : j.source);
+  return f && library.MEDIA.has(path.extname(f).toLowerCase()) ? shell.openPath(f) : '';
+});
+H('job:delete-files', async (id) => {
+  const j = jobs.find((x) => x.id === id);
+  if (!j) return { ok: false };
+  if (running.has(id) || ACTIVE_ST.includes(j.status)) return { ok: false, message: 'Спершу зупиніть обробку.' };
+  if (!j.inLib) return { ok: false, message: 'Видаляти можна лише файли з папки з відео.' };
+  try { for (const f of [j.clean, j.source]) if (f && fs.existsSync(f)) await shell.trashItem(f); }
+  catch (e) { return { ok: false, message: 'Не вдалося перемістити в кошик: ' + e.message + '. Можливо, файл відкритий у плеєрі.' }; }
+  unqueue(id);
+  jobs = jobs.filter((x) => x.id !== id); saveJobs();
+  fs.rm(path.join(P.work, id), { recursive: true, force: true }, () => {});
+  send('removed', id);
+  refreshStorage();
+  return { ok: true };
+});
+H('tools:import', async () => {
+  const r = await dialog.showOpenDialog(win, { title: 'Папка старої версії Clean Video (там, де лежить bin)', properties: ['openDirectory'] });
+  if (r.canceled) return { ok: false };
+  const found = library.findOld(r.filePaths[0]);
+  if (!found.bin && !found.profile) return { ok: false, message: 'У цій папці немає ні bin, ні firefox-profile. Виберіть папку, де лежить Start.bat або Clean Video.exe старої версії.' };
+  const done = await library.importOld(found, HOME);
+  log('import from', r.filePaths[0], done.join(', '));
+  send('setup', { ...setupState, status: tools.status(HOME) });
+  if (tools.status(HOME).core) { checkLogin(); syncLibrary(); }
+  return { ok: true, message: done.length ? 'Перенесено: ' + done.join(', ') : 'Усе потрібне вже було на місці.', status: tools.status(HOME) };
+});
+
+// ---------------------------------------------------------------- вікно
+function createWindow() {
+  nativeTheme.themeSource = 'dark';
+  win = new BrowserWindow({
+    width: 1280, height: 820, minWidth: 980, minHeight: 640,
+    backgroundColor: '#0d0f13', show: false, title: 'Clean Video',
+    icon: path.join(__dirname, 'ui', 'icon.png'),
+    titleBarStyle: isWin ? 'hidden' : 'default',
+    titleBarOverlay: isWin ? { color: '#0d0f13', symbolColor: '#c9ced8', height: 44 } : undefined,
+    autoHideMenuBar: true,
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true },
+  });
+  win.setMenuBarVisibility(false);
+  win.loadFile(path.join(__dirname, 'ui', 'index.html'));
+  win.once('ready-to-show', () => win.show());
+  let lastFocus = 0;
+  win.on('focus', () => { if (Date.now() - lastFocus > 3000) { lastFocus = Date.now(); syncLibrary(); } });
+  win.webContents.setWindowOpenHandler(({ url }) => { if (/^https:\/\//.test(url)) shell.openExternal(url); return { action: 'deny' }; });
+  win.webContents.on('will-navigate', (e) => e.preventDefault());
+  win.webContents.on('render-process-gone', (_e, d) => log('renderer gone', JSON.stringify(d)));
+}
+
+// одна копія програми на спільну папку даних: друга лише показує вікно першої
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) app.quit();
+app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } });
+
+if (gotLock) app.whenReady().then(() => {
+  log('start', app.getVersion(), process.platform, 'data', HOME);
+  if (migrated.length) log('migrated from exe folder:', migrated.join(', '));
+  createWindow();
+  upd = updater.start({ app, log, send, isBusy: () => running.size > 0 });
+  startLan();
+  win.webContents.once('did-finish-load', () => {
+    if (!tools.status(HOME).core) runSetup();
+    else checkLogin();
+    syncLibrary();
+    setInterval(syncLibrary, 60000);
+  });
+});
+function stopAll() { for (const r of running.values()) { r.stopped = true; r.abort.abort(); for (const c of r.children) killTree(c); } }
+app.on('window-all-closed', () => {
+  stopAll();
+  saveJobs();
+  app.quit();
+});
+process.on('uncaughtException', (e) => { log('uncaught', e.stack || e); });

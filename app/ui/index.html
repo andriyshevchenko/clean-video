@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' https: data: file:; media-src 'self' file:; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self'">
+<title>Clean Video</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="titlebar">
+  <div class="brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><b></b><i></i><i></i></span>Clean Video</div>
+  <div class="tb-right">
+    <button class="account" id="accountBtn" title="Акаунт YouTube"><span class="dot"></span><span id="accountText">Перевіряю вхід…</span></button>
+    <button class="icon-btn" id="logBtn" title="Відкрити журнал (log.txt)" aria-label="Відкрити журнал">
+      <svg viewBox="0 0 24 24" width="19" height="19"><path fill="currentColor" d="M6 2h9l5 5v13a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Zm8 1.5V8h4.5L14 3.5ZM7 11h10v1.6H7V11Zm0 3.5h10v1.6H7v-1.6Zm0 3.5h7v1.6H7V18Z"/></svg>
+    </button>
+    <button class="icon-btn" id="settingsBtn" title="Налаштування" aria-label="Налаштування">
+      <svg viewBox="0 0 24 24" width="20" height="20"><path fill="currentColor" d="M12 15.5A3.5 3.5 0 1 1 12 8.5a3.5 3.5 0 0 1 0 7Zm7.4-2.5a7.6 7.6 0 0 0 0-2l2.1-1.6-2-3.5-2.5 1a7.4 7.4 0 0 0-1.7-1l-.4-2.7h-4l-.4 2.7c-.6.3-1.2.6-1.7 1l-2.5-1-2 3.5L4.6 11a7.6 7.6 0 0 0 0 2l-2.1 1.6 2 3.5 2.5-1c.5.4 1.1.7 1.7 1l.4 2.7h4l.4-2.7c.6-.3 1.2-.6 1.7-1l2.5 1 2-3.5-2.1-1.6Z"/></svg>
+    </button>
+  </div>
+</header>
+
+<main id="home">
+  <section class="composer">
+    <h1>Вставте посилання, решту програма зробить сама</h1>
+    <form id="addForm" class="url-row" autocomplete="off">
+      <input id="url" type="text" spellcheck="false" placeholder="https://www.youtube.com/watch?v=…">
+      <div class="seg" id="quality" role="radiogroup" aria-label="Якість">
+        <button type="button" data-v="max" role="radio">Найкраща</button>
+        <button type="button" data-v="phone" role="radio">Для телефона</button>
+        <button type="button" data-v="audio" role="radio">Лише звук</button>
+      </div>
+      <button class="ghost phone-btn" id="phoneAddBtn" type="button" title="Скачати лише звук, знайти мати й показати QR-код для телефона">На телефон</button>
+      <button class="primary" id="addBtn" type="submit">Скачати</button>
+    </form>
+    <div class="composer-opts">
+      <label class="switch"><input type="checkbox" id="autoClean"><span></span>Очистити від матів після скачування</label>
+      <details class="live">
+        <summary>Трансляція</summary>
+        <div class="pop">
+          <label class="check"><input type="checkbox" id="liveFromStart"> Скачувати з початку, якщо трансляція вже йде</label>
+          <label class="check"><input type="checkbox" id="waitLive"> Чекати, якщо ще не почалась</label>
+        </div>
+      </details>
+      <span class="grow"></span>
+      <button class="link" id="checkBtn" type="button">Перевірити доступ</button>
+      <button class="link" id="addFileBtn" type="button">Очистити файл з комп'ютера</button>
+    </div>
+    <div class="check-result" id="checkResult" hidden></div>
+  </section>
+
+  <div id="banners"></div>
+
+  <div class="lib-head">
+    <div class="lib-tabs" role="tablist">
+      <button role="tab" data-view="lib" class="on">Мої відео <span id="libCount"></span></button>
+      <button role="tab" data-view="subs">Нове з підписок</button>
+    </div>
+    <input id="search" type="search" placeholder="Пошук за назвою" spellcheck="false">
+    <span class="grow"></span>
+    <button class="link" id="libFolder" title="Відкрити папку з відео"></button>
+    <button class="link" id="subsRefresh" hidden>Оновити</button>
+  </div>
+  <section class="subs" id="subs" hidden>
+    <div class="chips" id="chips"></div>
+    <div class="subs-list" id="subsList"></div>
+  </section>
+  <section class="jobs" id="jobs" aria-live="polite"></section>
+  <div class="empty" id="empty" hidden>
+    <div class="empty-art" aria-hidden="true"></div>
+    <p id="emptyText">Тут з'являться відео з вашої папки. Вставте посилання вище або перетягніть файл у вікно.</p>
+  </div>
+</main>
+
+<!-- перегляд і правка знайдених слів -->
+<section id="detail" class="detail" hidden>
+  <div class="detail-head">
+    <button class="back" id="backBtn">Назад</button>
+    <h2 id="dTitle"></h2>
+    <span class="grow"></span>
+    <button class="ghost" id="dPhone">На телефон</button>
+    <button class="ghost" id="dPlayer">Відкрити в плеєрі</button>
+    <button class="ghost" id="dReveal">Показати у папці</button>
+    <button class="primary" id="dSave" disabled>Зберегти очищене відео</button>
+  </div>
+  <div class="detail-body">
+    <div class="stage">
+      <div class="player-wrap">
+        <video id="video" controls preload="metadata"></video>
+        <div class="player-error" id="playerError" hidden>Цей файл не відтворюється у вбудованому плеєрі. <button class="link" id="openExternal">Відкрити в системному плеєрі</button></div>
+      </div>
+      <div class="view-toggle seg small" id="viewToggle">
+        <button type="button" data-v="preview">Перегляд зі змінами</button>
+        <button type="button" data-v="clean">Готовий файл</button>
+        <button type="button" data-v="orig">Оригінал</button>
+      </div>
+      <div class="timeline" id="timeline" title="Клацніть, щоб перейти">
+        <div class="tl-marks" id="tlMarks"></div>
+        <div class="tl-head" id="tlHead"></div>
+      </div>
+      <p class="hint" id="dStatus"></p>
+    </div>
+    <aside class="side">
+      <div class="tabs" role="tablist">
+        <button role="tab" data-tab="hits" class="on">Знайдені <span id="hitCount"></span></button>
+        <button role="tab" data-tab="text">Увесь текст</button>
+      </div>
+      <div class="tab-pane" id="paneHits"><ol class="hits" id="hits"></ol></div>
+      <div class="tab-pane" id="paneText" hidden>
+        <p class="hint">Клацніть слово, щоб перейти до нього. Подвійне клацання вмикає або вимикає приглушення.</p>
+        <div class="transcript" id="transcript"></div>
+      </div>
+    </aside>
+  </div>
+</section>
+
+<!-- налаштування -->
+<div class="scrim" id="scrim" hidden></div>
+<aside class="drawer" id="drawer" hidden aria-label="Налаштування">
+  <div class="drawer-head"><h2>Налаштування</h2><button class="icon-btn" id="closeDrawer" aria-label="Закрити">✕</button></div>
+  <div class="tabs drawer-tabs" role="tablist">
+    <button role="tab" data-stab="clean" class="on">Очищення</button>
+    <button role="tab" data-stab="yt">YouTube</button>
+    <button role="tab" data-stab="phone">Телефон</button>
+    <button role="tab" data-stab="store">Сховище</button>
+    <button role="tab" data-stab="app">Програма</button>
+  </div>
+  <div class="drawer-body">
+    <section data-stab="clean">
+      <h3>Розпізнавання мовлення (Groq)</h3>
+      <label class="field"><span>Ключ API</span>
+        <div class="row"><input id="sKey" type="password" spellcheck="false" placeholder="gsk_…"><button class="ghost" id="verifyKey">Перевірити</button></div>
+        <small id="keyStatus">Ключ створюється на <button class="link" data-href="https://console.groq.com/keys">console.groq.com/keys</button>. Він зберігається лише на цьому комп'ютері.</small>
+      </label>
+      <label class="field"><span>Модель</span>
+        <select id="sModel"><option value="whisper-large-v3-turbo">Turbo: швидко, $0.04 за годину</option><option value="whisper-large-v3">Large v3: точніше, $0.111 за годину</option></select></label>
+      <label class="field"><span>Мова відео</span>
+        <select id="sLang"><option value="auto">Визначати автоматично</option><option value="uk">Українська</option><option value="ru">Російська</option><option value="en">Англійська</option></select>
+        <small>Якщо мова відома, розпізнавання точніше.</small></label>
+    </section>
+    <section data-stab="clean">
+      <h3>Що глушити</h3>
+      <label class="switch"><input type="checkbox" id="sMild"><span></span>Також грубі слова, не лише мат (жопа, говно, damn)</label>
+      <label class="field"><span>Свої слова</span><textarea id="sCustom" rows="2" placeholder="через кому або з нового рядка"></textarea></label>
+      <div class="field"><span>Замість слова</span>
+        <div class="seg small" id="sReplace"><button type="button" data-v="silence">Тиша</button><button type="button" data-v="beep">Сигнал</button></div></div>
+      <label class="field"><span>Запас до і після слова: <b id="padVal"></b></span>
+        <input type="range" id="sPad" min="0" max="250" step="10"><small>Більше запасу: менше шансів почути край мату, але частіше зачіпає сусідні слова.</small></label>
+    </section>
+    <section data-stab="clean">
+      <h3>Очищений файл</h3>
+      <div class="field"><span>Формат</span>
+        <div class="seg small" id="sFormat"><button type="button" data-v="mp4">MP4</button><button type="button" data-v="mkv">MKV</button></div></div>
+      <label class="switch"><input type="checkbox" id="sCompat"><span></span>Сумісність зі старими телефонами (перекодування в H.264 1080p, повільно)</label>
+    </section>
+    <section data-stab="yt">
+      <h3>YouTube</h3>
+      <div class="field"><span>Вхід в акаунт</span>
+        <select id="sAccount"><option value="firefox">Вбудований Firefox</option><option value="none">Без акаунта</option><option value="cookies">Файл cookies.txt</option></select>
+        <div class="row" id="cookiesRow" hidden><input id="sCookies" type="text" readonly placeholder="cookies.txt не вибрано"><button class="ghost" id="pickCookies">Вибрати</button></div>
+        <div class="row"><button class="ghost" id="loginBtn">Увійти в YouTube</button><button class="ghost" id="checkLoginBtn">Перевірити вхід</button></div>
+        <small>Для відео лише для спонсорів увійдіть акаунтом зі спонсорством. У вікні Firefox увійдіть і закрийте його: вхід зберігається при закритті.</small></div>
+      <label class="switch"><input type="checkbox" id="sCareful"><span></span>Обережний режим: паузи між запитами, менше шансів на блок</label>
+      <label class="switch"><input type="checkbox" id="sPot"><span></span>Генератор PO-токенів</label>
+      <label class="field"><span>Проксі</span><input id="sProxy" type="text" spellcheck="false" placeholder="порожньо: як у Windows; none: напряму">
+      </label>
+    </section>
+    <section data-stab="phone">
+      <h3>Перегляд на телефоні</h3>
+      <p class="hint">Відео з YouTube грають у плеєрі YouTube прямо з інтернету, з ноутбука нічого не передається. Відео лише для спонсорів, приватні й власні файли телефон бере з ноутбука через Wi-Fi: телефон і ноутбук мають бути в одній мережі.</p>
+      <label class="switch"><input type="checkbox" id="sLan"><span></span>Дозволити перегляд з ноутбука через Wi-Fi</label>
+      <small class="hint" id="lanInfo"></small>
+      <label class="field"><span>Додатковий запас для плеєра YouTube: <b id="ytPadVal"></b></span>
+        <input type="range" id="sYtPad" min="0" max="300" step="10"><small>Плеєр YouTube повідомляє час із затримкою, тому приглушення починається трохи раніше.</small></label>
+    </section>
+    <section data-stab="store">
+      <h3>Сховище</h3>
+      <div class="store">
+        <div><span>Папка з відео</span><b id="stVideoSize">…</b></div>
+        <p id="stVideoDir" class="path"></p>
+        <div class="row"><button class="ghost" id="pickOut">Змінити папку</button><button class="ghost" data-open="video">Відкрити</button></div>
+      </div>
+      <div class="store">
+        <div><span>Дані програми: інструменти, вхід, кеш</span><b id="stDataSize">…</b></div>
+        <p id="stDataDir" class="path"></p>
+        <div class="row"><button class="ghost" data-open="data">Відкрити</button></div>
+      </div>
+    </section>
+    <section data-stab="app">
+      <h3>Програма</h3>
+      <p class="hint" id="toolsInfo"></p>
+      <p class="hint" id="updInfo"></p>
+      <div class="row"><button class="ghost" id="checkUpd">Перевірити оновлення</button><button class="ghost" id="updateYt">Оновити yt-dlp</button><button class="ghost" id="openLog">Відкрити журнал</button></div>
+      <div class="row"><button class="ghost" data-act="import">Перенести інструменти зі старої версії</button></div>
+    </section>
+  </div>
+</aside>
+
+<!-- QR для телефона -->
+<div class="modal-wrap" id="qrWrap" hidden>
+  <div class="modal" role="dialog" aria-labelledby="qrTitle">
+    <div class="modal-head"><h2 id="qrTitle">Дивитися на телефоні</h2><button class="icon-btn" id="qrClose" aria-label="Закрити">✕</button></div>
+    <p class="qr-name" id="qrName"></p>
+    <div class="seg small" id="qrMode"><button type="button" data-v="yt">Плеєр YouTube</button><button type="button" data-v="lan">Через ноутбук (Wi-Fi)</button></div>
+    <div class="qr-box"><img id="qrImg" alt="QR-код"><p class="qr-msg" id="qrMsg"></p></div>
+    <p class="hint" id="qrHint"></p>
+    <div class="row"><button class="link" id="qrCopy">Скопіювати посилання</button></div>
+  </div>
+</div>
+
+<div class="drop" id="drop" hidden><p>Відпустіть, щоб додати файли для очищення</p></div>
+<div class="toasts" id="toasts"></div>
+<script src="app.js"></script>
+</body>
+</html>

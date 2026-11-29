@@ -1,0 +1,39 @@
+# Тег v* -> збирає інсталятор для Windows і публікує GitHub Release.
+# Встановлені програми бачать новий реліз і оновлюються самі (electron-updater).
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Версія в package.json збігається з тегом
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          v=$(node -p "require('./package.json').version")
+          [ "v$v" = "${GITHUB_REF_NAME}" ] || { echo "package.json $v != tag ${GITHUB_REF_NAME}"; exit 1; }
+
+      - run: npm ci
+
+      - name: Тест словника
+        run: node app/lib/profanity.js
+
+      - name: Збірка й публікація
+        run: npx electron-builder --win --publish always
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
