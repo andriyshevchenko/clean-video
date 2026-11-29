@@ -528,8 +528,9 @@ $('#dSave').addEventListener('click', async () => {
   D.dirty = false; updateSave();
   toast(r.phone ? 'Збережено. На телефоні буде так само: відскануйте QR ще раз.' : 'Збираю очищений файл. Можна повернутися до списку.');
 });
-$$('.tabs button').forEach((b) => b.addEventListener('click', () => {
-  $$('.tabs button').forEach((x) => x.classList.toggle('on', x === b));
+// лише вкладки перегляду («Знайдені» / «Увесь текст»); у налаштуваннях - свої вкладки
+$$('.side .tabs button').forEach((b) => b.addEventListener('click', () => {
+  $$('.side .tabs button').forEach((x) => x.classList.toggle('on', x === b));
   $('#paneHits').hidden = b.dataset.tab !== 'hits';
   $('#paneText').hidden = b.dataset.tab !== 'text';
 }));
