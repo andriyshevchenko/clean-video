@@ -4,35 +4,45 @@
 // і далі перекладає російську/українську мову англійською або пише «Thank you.». Тому визначаємо мову
 // відео один раз - за більшістю розпізнаних слів - і шматки з іншою мовою розпізнаємо ще раз уже з нею.
 
-const NAMES = {
-  english: 'en', russian: 'ru', ukrainian: 'uk', polish: 'pl', german: 'de', french: 'fr', spanish: 'es', italian: 'it',
-  portuguese: 'pt', belarusian: 'be', kazakh: 'kk', turkish: 'tr', japanese: 'ja', chinese: 'zh', korean: 'ko', czech: 'cs',
-  slovak: 'sk', bulgarian: 'bg', serbian: 'sr', croatian: 'hr', romanian: 'ro', hungarian: 'hu', dutch: 'nl', swedish: 'sv',
-  norwegian: 'no', danish: 'da', finnish: 'fi', greek: 'el', hebrew: 'he', arabic: 'ar', hindi: 'hi', georgian: 'ka',
-  armenian: 'hy', azerbaijani: 'az', uzbek: 'uz', lithuanian: 'lt', latvian: 'lv', estonian: 'et', moldavian: 'ro',
-};
+// Усі мови Whisper: код -> назва (так їх повертає verbose_json)
+const LANGS = { en: 'english', zh: 'chinese', de: 'german', es: 'spanish', ru: 'russian', ko: 'korean', fr: 'french', ja: 'japanese',
+  pt: 'portuguese', tr: 'turkish', pl: 'polish', ca: 'catalan', nl: 'dutch', ar: 'arabic', sv: 'swedish', it: 'italian', id: 'indonesian',
+  hi: 'hindi', fi: 'finnish', vi: 'vietnamese', he: 'hebrew', uk: 'ukrainian', el: 'greek', ms: 'malay', cs: 'czech', ro: 'romanian',
+  da: 'danish', hu: 'hungarian', ta: 'tamil', no: 'norwegian', th: 'thai', ur: 'urdu', hr: 'croatian', bg: 'bulgarian', lt: 'lithuanian',
+  la: 'latin', mi: 'maori', ml: 'malayalam', cy: 'welsh', sk: 'slovak', te: 'telugu', fa: 'persian', lv: 'latvian', bn: 'bengali',
+  sr: 'serbian', az: 'azerbaijani', sl: 'slovenian', kn: 'kannada', et: 'estonian', mk: 'macedonian', br: 'breton', eu: 'basque',
+  is: 'icelandic', hy: 'armenian', ne: 'nepali', mn: 'mongolian', bs: 'bosnian', kk: 'kazakh', sq: 'albanian', sw: 'swahili',
+  gl: 'galician', mr: 'marathi', pa: 'punjabi', si: 'sinhala', km: 'khmer', sn: 'shona', yo: 'yoruba', so: 'somali', af: 'afrikaans',
+  oc: 'occitan', ka: 'georgian', be: 'belarusian', tg: 'tajik', sd: 'sindhi', gu: 'gujarati', am: 'amharic', yi: 'yiddish', lo: 'lao',
+  uz: 'uzbek', fo: 'faroese', ht: 'haitian creole', ps: 'pashto', tk: 'turkmen', nn: 'nynorsk', mt: 'maltese', sa: 'sanskrit',
+  lb: 'luxembourgish', my: 'myanmar', bo: 'tibetan', tl: 'tagalog', mg: 'malagasy', as: 'assamese', tt: 'tatar', haw: 'hawaiian',
+  ln: 'lingala', ha: 'hausa', ba: 'bashkir', jw: 'javanese', su: 'sundanese', yue: 'cantonese' };
+const NAMES = Object.fromEntries(Object.entries(LANGS).map(([c, n]) => [n, c]));
+Object.assign(NAMES, { burmese: 'my', valencian: 'ca', flemish: 'nl', haitian: 'ht', letzeburgesch: 'lb', pushto: 'ps', panjabi: 'pa', moldavian: 'ro', moldovan: 'ro', sinhalese: 'si', castilian: 'es', mandarin: 'zh' });
+// код мови для Groq або null, якщо назва незнайома (тоді мову не нав'язуємо)
 function code(name) {
   const s = String(name || '').trim().toLowerCase();
   if (!s) return null;
-  if (/^[a-z]{2,3}$/.test(s)) return s;
+  if (LANGS[s]) return s;
   return NAMES[s] || null;
 }
 
 // Мова відео: та, якою розпізнано найбільше слів. Шматки з кількома словами (музика, тиша) не рахуємо,
 // якщо є змістовніші.
 function dominant(results) {
+  // рахуємо і незнайомі мови (під їхньою назвою): інакше 60 слів в'єтнамською програли б 2 словам англійською
   const by = new Map();
   const add = (min) => {
     for (const r of results) {
-      const c = r && code(r.language); const n = (r && r.words || []).length;
-      if (c && n >= min) by.set(c, (by.get(c) || 0) + n);
+      const raw = r && String(r.language || '').trim().toLowerCase(); const n = (r && r.words || []).length;
+      if (raw && n >= min) { const k = code(raw) || raw; by.set(k, (by.get(k) || 0) + n); }
     }
   };
   add(15);
   if (!by.size) add(1);
   let best = null, bn = 0;
   for (const [c, n] of by) if (n > bn) { best = c; bn = n; }
-  return best;
+  return best && LANGS[best] ? best : null;   // мову без коду Groq не нав'язуємо
 }
 
 // Типові фрази, які Whisper «чує» в музиці та тиші
@@ -51,7 +61,8 @@ function badSegments(segments) {
     const t = norm(sg.text);
     if (!t) return false;
     if (PSET.has(t)) return true;
-    if (Number(sg.no_speech_prob) > 0.85 && Number(sg.avg_logprob ?? -2) < -0.7) return true;
+    // у кешах до 0.4.1 немає avg_logprob - за самою no_speech_prob не викидаємо (пісні часто мають її високою)
+    if (sg.avg_logprob != null && Number(sg.no_speech_prob) > 0.85 && Number(sg.avg_logprob) < -0.7) return true;
     return false;
   }).map((sg) => [Number(sg.start), Number(sg.end)]);
 }
@@ -75,5 +86,9 @@ if (require.main === module) {
   const w = [{ word: 'Thank', start: 0.2, end: 0.5 }, { word: 'you.', start: 0.5, end: 1 }, { word: 'сука', start: 31, end: 31.4 }];
   const sg = [{ start: 0, end: 4, text: ' Thank you.', no_speech_prob: 0.3 }, { start: 30, end: 33, text: ' ну сука', no_speech_prob: 0.01 }];
   assert.deepStrictEqual(dropHallucinations(w, sg).map((x) => x.word), ['сука']);
+  assert.strictEqual(dominant([{ language: 'vietnamese', words: new Array(60) }, { language: 'english', words: new Array(2) }]), 'vi');
+  assert.strictEqual(dominant([{ language: 'klingon', words: new Array(60) }, { language: 'english', words: new Array(20) }]), null);
+  assert.strictEqual(code('xyz'), null); assert.strictEqual(code('Lao'), 'lo'); assert.strictEqual(code('Russian'), 'ru');
+  assert.strictEqual(dropHallucinations([{ word: 'сука', start: 1, end: 1.3 }], [{ start: 0, end: 3, text: ' сука', no_speech_prob: 0.95 }]).length, 1);
   console.log('lang OK');
 }

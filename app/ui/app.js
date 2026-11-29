@@ -27,10 +27,12 @@ document.addEventListener('click', (e) => {
 }, true);
 {
   let last = performance.now();
+  // у згорнутому вікні Chromium навмисно сповільнює таймери - це не зависання
+  document.addEventListener('visibilitychange', () => { last = performance.now(); });
   setInterval(() => {
     const now = performance.now(), lag = now - last - 250;
     last = now;
-    if (lag > 500) window.cv.call('ui:lag', Math.round(lag), uiRecent.join(' | ')).catch(() => {});
+    if (lag > 500 && !document.hidden) window.cv.call('ui:lag', Math.round(lag), uiRecent.join(' | ')).catch(() => {});
   }, 250);
 }
 
@@ -274,7 +276,7 @@ async function onRowClick(e) {
     if (j.phone && j.source) items.push(['open', 'Переглянути знайдені слова']);
     if (j.source) items.push(['player', 'Відкрити в плеєрі']);
     if (j.clean || j.source) items.push(['reveal', 'Показати у папці']);
-    if (j.source && j.analyzed && !j.cleanUrl && !ACTIVE.includes(j.status)) items.push(['render', 'Створити очищений файл']);
+    if (j.source && j.analyzed && (!j.cleanUrl || j.needsRerender) && !ACTIVE.includes(j.status)) items.push(['render', 'Створити очищений файл']);
     if (j.source && !ACTIVE.includes(j.status) && j.status === 'done') items.push(['reclean', 'Очистити заново']);
     if (j.url || j.vid) items.push(['copy', 'Скопіювати посилання']);
     if (!ACTIVE.includes(j.status)) {
@@ -314,9 +316,9 @@ const D = { job: null, hits: [], words: [], dirty: false, raf: 0, wordEls: [], h
 async function openDetail(id) {
   const r = await api.call('job:detail', id);
   if (!r.ok) return toast('Не вдалося відкрити', 'bad');
-  D.job = r.job; D.hits = r.hits.map((h) => ({ ...h })); D.words = r.words || []; D.dirty = !!r.retimed; D.lastHitCount = r.job.hitCount;
+  D.job = r.job; D.hits = r.hits.map((h) => ({ ...h })); D.words = r.words || []; D.dirty = false; D.lastHitCount = r.job.hitCount;
   S.detail = id;
-  if (r.retimed) toast('Виправлено зсув часу: у звуці цього файлу є пропуски, тому старий очищений файл глушив не там. Натисніть «Зберегти очищене відео», щоб зібрати його заново.');
+  if (r.retimed) toast('Виправлено зсув часу: у звуці цього файлу є пропуски, тому старий очищений файл глушив не там. Натисніть «Створити очищений файл», щоб зібрати його заново.');
   $('#dTitle').textContent = D.job.title || '';
   $('#detail').hidden = false;
   const startMode = D.job.cleanUrl && !r.retimed ? 'clean' : D.hits.length ? 'preview' : 'orig';
@@ -356,7 +358,7 @@ function setView(mode, initial) {
     v.addEventListener('loadedmetadata', () => { v.currentTime = t; if (playing) v.play(); }, { once: true });
   }
   $('#dStatus').textContent = mode === 'preview'
-    ? 'Перегляд зі змінами: грає оригінал, програма глушить позначені слова на льоту. Щоб отримати файл, натисніть «Зберегти очищене відео».'
+    ? 'Перегляд зі змінами: грає оригінал, програма глушить позначені слова на льоту. Щоб отримати файл, натисніть «Створити очищений файл».'
     : mode === 'clean' ? 'Готовий файл, саме він піде на телефон.' : 'Оригінал без змін.';
 }
 
@@ -480,12 +482,13 @@ function updateSave() {
     // «на телефон»: зміни глушить плеєр, файл - лише на вимогу
     btn.disabled = busy || !D.dirty;
     btn.textContent = busy ? (j.stage || 'Обробляю…') : D.dirty ? 'Зберегти зміни' : 'Збережено';
-    $('#dRender').hidden = busy || !!j.cleanUrl || !(j.analyzed || D.hits.length);
+    $('#dRender').hidden = busy || (!!j.cleanUrl && !j.needsRerender) || !j.analyzed;
     return;
   }
   $('#dRender').hidden = true;
-  btn.disabled = busy || (!D.dirty && !!j.cleanUrl) || (!j.analyzed && !D.hits.length && !D.dirty);
-  btn.textContent = busy ? (j.stage || 'Обробляю…') : !j.cleanUrl ? 'Створити очищений файл' : D.dirty ? 'Зберегти зміни у файл' : 'Збережено';
+  const fresh = !!j.cleanUrl && !j.needsRerender;
+  btn.disabled = busy || (!D.dirty && fresh) || (!j.analyzed && !D.dirty);
+  btn.textContent = busy ? (j.stage || 'Обробляю…') : !fresh ? 'Створити очищений файл' : D.dirty ? 'Зберегти зміни у файл' : 'Збережено';
 }
 $('#dStop').addEventListener('click', () => api.call('job:stop', D.job.id));
 $('#dRender').addEventListener('click', async () => {

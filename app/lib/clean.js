@@ -34,10 +34,13 @@ const ALIGN = 'aresample=async=1:min_hard_comp=0.01:first_pts=0';
 
 // Де у звуку пропуски (час відносно початку файлу, як у плеєрі): [[де, скільки секунд]].
 // Від'ємна тривалість - накладка. start - коли починається звук.
-async function audioGaps(t, file, register) {
+// Кидає помилку, якщо ffprobe не дочитав файл (зупинено, збій): неповний список пропусків не можна зберігати.
+async function audioGaps(t, file, register, signal) {
   const fp = run(t.ffprobe, ['-v', 'error', '-show_entries', 'format=start_time', '-of', 'csv=p=0', file]);
   register && register(fp.child);
-  const f0 = Number((await fp.done).lines[0]) || 0;
+  const fr = await fp.done;
+  if (fr.code || (signal && signal.aborted)) throw new Error('ffprobe: ' + (fr.lines.slice(-1)[0] || 'code ' + fr.code));
+  const f0 = Number(fr.lines[0]) || 0;
   const gaps = [];
   let start = null, end = null;
   const p = run(t.ffprobe, ['-v', 'error', '-select_streams', 'a:0', '-show_entries', 'packet=pts_time,duration_time', '-of', 'csv=p=0', file], {
@@ -47,17 +50,25 @@ async function audioGaps(t, file, register) {
       if (!isFinite(pts)) return;
       if (start === null) start = pts;
       // 0.01 с: дрібне тремтіння міток (у mkv вони з точністю до 1 мс) - не пропуск
-      else if (Math.abs(pts - end) > 0.01) gaps.push([round(end - f0), round(pts - end)]);
-      end = pts + (isFinite(dur) && dur > 0 ? dur : 0);
+      else if (end !== null && Math.abs(pts - end) > 0.01) gaps.push([round(end - f0), round(pts - end)]);
+      end = isFinite(dur) && dur > 0 ? pts + dur : null;   // без тривалості пакета кінця не знаємо - не вигадуємо пропуск
     },
   });
   register && register(p.child);
-  await p.done;
+  const pr = await p.done;
+  if (pr.code || (signal && signal.aborted)) throw new Error('ffprobe: ' + (pr.lines.slice(-1)[0] || 'code ' + pr.code));
   return { start: start === null ? 0 : round(start - f0), gaps };
 }
 
 // Переводить час зі «склеєної» шкали (як рахували до 0.4.1) у шкалу плеєра.
 // origin - де в плеєрі починався той відрізок звуку, base - який старий час йому відповідав.
+// Де в шкалі плеєра почався старий відрізок, що вирізався з позиції from: якщо from потрапив у пропуск,
+// звук фактично почався з кінця пропуску.
+function originFor(from, tl) {
+  let o = Math.max(from, tl.start);
+  for (const [at, len] of tl.gaps) if (len > 0 && at < o && o < at + len) o = at + len;
+  return o;
+}
 function toPlayerTime(tm, { gaps }, origin, base) {
   let c = origin + (tm - base);
   for (const [at, len] of gaps) {
@@ -70,31 +81,47 @@ function toPlayerTime(tm, { gaps }, origin, base) {
 
 // Розпізнане до 0.4.1 рахувалось у «склеєній» шкалі. Переводимо слова й позначки у шкалу плеєра
 // без нового звернення до Groq. Повертає опис змін або null, якщо робити нічого.
-async function migrateTimeline({ t, file, workDir, register }) {
+// Один виклик на теку одночасно: два паралельні переведення зсунули б позначки двічі.
+const migrating = new Map();
+function migrateTimeline(opts) {
+  const key = path.resolve(opts.workDir);
+  if (!migrating.has(key)) migrating.set(key, migrateOnce(opts).finally(() => migrating.delete(key)));
+  return migrating.get(key);
+}
+async function migrateOnce({ t, file, workDir, register, signal }) {
   const tf = path.join(workDir, 'transcript.json'), hf = path.join(workDir, 'hits.json');
-  let tr;
-  try { tr = JSON.parse(fs.readFileSync(tf, 'utf8')); } catch { return null; }
-  if (tr.tl === 2) return null;
-  const tl = await audioGaps(t, file, register);
-  const live = fs.existsSync(path.join(workDir, 'live_0.json'));
-  const changed = tl.gaps.length > 0 || Math.abs(tl.start) > 0.005;
-  if (changed) {
-    const map = (x, mid) => {
-      if (live) return toPlayerTime(x, tl, tl.start, 0);
-      const k = Math.max(0, Math.floor(mid / CHUNK));
-      const from = Math.max(0, k * CHUNK - PRE);
-      return toPlayerTime(x, tl, Math.max(from, tl.start), from);
-    };
-    const fix = (o) => { const mid = (o.s + o.e) / 2; const s = map(o.s, mid), e = map(o.e, mid); o.s = s; o.e = Math.max(e, round(s + 0.05)); };
-    (tr.words || []).forEach(fix);
-    let hits = [];
-    try { hits = JSON.parse(fs.readFileSync(hf, 'utf8')); } catch { }
-    for (const h of hits) if (h.kind !== 'manual') fix(h);   // додані вручну ставились уже за часом плеєра
-    fs.writeFileSync(hf, JSON.stringify(hits));
-  }
+  const readTr = () => { try { return JSON.parse(fs.readFileSync(tf, 'utf8')); } catch { return null; } };
+  if (!readTr() || readTr().tl === 2) return null;
+  const tl = await audioGaps(t, file, register, signal);
+  if (signal && signal.aborted) throw new Error('Зупинено');
+  const tr = readTr();                       // перечитуємо: могли змінити, поки читали файл
+  if (!tr || tr.tl === 2) return null;
+  // яким способом розпізнавали: під час скачування (одна «склеєна» шкала) чи шматками з -ss.
+  // Якщо є обидва кеші - вирішує свіжіший (після невдалого живого аналізу був звичайний).
+  const mt = (f) => { try { return fs.statSync(path.join(workDir, f)).mtimeMs; } catch { return 0; } };
+  const live = mt('live_0.json') > mt('asr_0.json');
+  const map = (x, mid) => {
+    if (live) return toPlayerTime(x, tl, tl.start, 0);
+    const k = Math.max(0, Math.floor(mid / CHUNK));
+    const from = Math.max(0, k * CHUNK - PRE);
+    return toPlayerTime(x, tl, originFor(from, tl), from);
+  };
+  let shift = 0;
+  const fix = (o) => {
+    const mid = (o.s + o.e) / 2; const s = map(o.s, mid), e = Math.max(map(o.e, mid), round(s + 0.05));
+    shift = Math.max(shift, Math.abs(s - o.s), Math.abs(e - o.e));
+    o.s = s; o.e = e;
+  };
+  (tr.words || []).forEach(fix);
+  let hits = [];
+  try { hits = JSON.parse(fs.readFileSync(hf, 'utf8')); } catch { }
+  hits.forEach(fix);   // і додані вручну: старий перегляд брав їм час зі слів, тобто зі «склеєної» шкали
+  const changed = shift > 0.03;   // AAC-затримка в кілька десятків мс - не зсув
+  if (changed) fs.writeFileSync(hf, JSON.stringify(hits));
+  else { const t0 = readTr(); if (t0) tr.words = t0.words; }   // нічого суттєво не змінилось - лишаємо як було
   tr.tl = 2;
   fs.writeFileSync(tf, JSON.stringify(tr));
-  return { changed, gaps: tl.gaps.length, start: tl.start, total: round(tl.gaps.reduce((a, g) => a + g[1], 0)) };
+  return { changed, gaps: tl.gaps.length, start: tl.start, shift: round(shift), total: round(tl.gaps.reduce((a, g) => a + g[1], 0)) };
 }
 
 // Тривалість, якщо контейнер її не знає (потокові webm, «живі» записи): рахуємо, декодувавши звук.
@@ -177,7 +204,8 @@ async function analyze({ t, fetcher, key, settings, file, workDir, signal, onPro
   let detected = null;
   if (lang === 'auto') {
     detected = L.dominant(results);
-    const redo = detected ? results.map((r, k) => (L.code(r.language) && L.code(r.language) !== detected ? k : -1)).filter((k) => k >= 0) : [];
+    // шматки без слів (тиша, музика) не перероблюємо: платити Groq нема за що
+    const redo = detected ? results.map((r, k) => (r.language && L.code(r.language) !== detected && L.dropHallucinations(r.words, r.segments).length ? k : -1)).filter((k) => k >= 0) : [];
     for (const k of redo) {
       if (sig.aborted) throw new groq.GroqError('Зупинено', 'abort');
       onProgress && onProgress(done, n + redo.length);
@@ -188,9 +216,10 @@ async function analyze({ t, fetcher, key, settings, file, workDir, signal, onPro
   }
 
   // старі шматки (до 0.4.1) розпізнавались у «склеєній» шкалі: переводимо в шкалу плеєра
-  let tl = null;
-  if (results.some((r) => r.tl !== 2)) tl = await audioGaps(t, file, register);
-  const conv = (r, x) => (r.tl === 2 || !tl ? r.from + x : toPlayerTime(r.from + x, tl, Math.max(r.from, tl.start), r.from));
+  // пропуски рахуємо завжди: це й діагностика в журналі
+  const tl = await audioGaps(t, file, register, sig);
+  if (sig.aborted) throw new groq.GroqError('Зупинено', 'abort');
+  const conv = (r, x) => (r.tl === 2 ? r.from + x : toPlayerTime(r.from + x, tl, originFor(r.from, tl), r.from));
 
   // кожне слово належить тому шматку, у чию «власну» частину потрапляє його середина
   const words = [];
@@ -205,7 +234,7 @@ async function analyze({ t, fetcher, key, settings, file, workDir, signal, onPro
     }
   });
   words.sort((a, b) => a.s - b.s);
-  const transcript = { duration: info.duration, model, lang, detected, words, tl: 2 };
+  const transcript = { duration: info.duration, model, lang, detected, words, tl: 2, audioStart: tl.start, gaps: tl.gaps.length, gapTotal: round(tl.gaps.reduce((x, g) => x + g[1], 0)) };
   fs.writeFileSync(path.join(workDir, 'transcript.json'), JSON.stringify(transcript));
   const hits = detect(words, settings);
   fs.writeFileSync(path.join(workDir, 'hits.json'), JSON.stringify(hits));

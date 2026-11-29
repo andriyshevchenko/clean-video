@@ -258,6 +258,8 @@ const sizeOf = (f) => { try { return fs.statSync(f).size; } catch { return 0; } 
 // yt-dlp не зміг склеїти: якщо місця досить - склеюємо самі (без перекодування), і показуємо справжню причину
 async function rescueMerge(job, files, target, r) {
   const t = tp();
+  // недописаний файл, що лишив yt-dlp після збою склеювання, займає місце - прибираємо
+  if (target) { const tmpYt = target.replace(/(\.\w+)$/, '.temp$1'); try { fs.rmSync(tmpYt, { force: true }); } catch { } }
   const parts = files.filter((f) => fs.existsSync(f));
   const total = parts.reduce((a, f) => a + sizeOf(f), 0);
   const free = freeBytes(path.dirname(target));
@@ -282,7 +284,10 @@ async function rescueMerge(job, files, target, r) {
     if (r.stopped) return null;
     return { error: 'Не вдалося склеїти відео і звук: ' + (res.lines.slice(-1)[0] || 'код ' + res.code) + '. Подробиці в журналі (log.txt).' };
   }
-  fs.renameSync(tmp, target);
+  for (let i = 0; ; i++) {   // Windows: антивірус може ще тримати щойно записаний файл
+    try { fs.renameSync(tmp, target); break; }
+    catch (e) { if (i >= 8) throw e; await new Promise((ok) => setTimeout(ok, 500 * (i + 1))); }
+  }
   for (const f of parts) try { fs.rmSync(f, { force: true }); } catch { }
   log('job', job.id, 'merged by own ffmpeg ->', target);
   return { file: target };
@@ -320,7 +325,7 @@ async function downloadBody(job, r) {
   const args = yt.downloadArgs(t, settings, { proxy, profile: P.profile }, job.url, job);
   log('job', job.id, 'download >', 'yt-dlp', args.join(' ').replace(t.bin, '<bin>'));
   update(job, { status: 'downloading', stage: 'Підключаюсь до YouTube…', pct: 0, error: null });
-  let phase = 0, noSpace = null, mergeTarget = null;
+  let phase = 0, noSpace = null, mergeTarget = null, sizeInfo = null, spaceChecked = false;
   const files = [];
   const p = run(t.ytdlp, args, {
     cwd: HOME,
@@ -337,16 +342,8 @@ async function downloadBody(job, r) {
       log('job', job.id, l);
       if (l.startsWith('CVINFO\t')) {
         const [, vid, title, thumb, dur, res, vcodec, embed, avail, fsize] = l.split('\t');
-        const size = Number(fsize), free = freeBytes(settings.outDir);
-        if (size > 0 && free !== null) {
-          // поки йде склеювання, на диску одночасно лежать шматки і готовий файл - це ~2 розміри відео
-          const need = size * (job.quality === 'audio' ? 1.05 : 2.05) - partsOf(vid).reduce((a, f) => a + sizeOf(f), 0);
-          log('job', job.id, 'size ~', size, 'need', Math.round(need), 'free', free);
-          if (need > free) {
-            noSpace = `Мало місця на диску: для цього відео треба приблизно ${fmtGB(need)}, а вільно ${fmtGB(free)}. Звільніть місце або виберіть іншу папку в налаштуваннях.`;
-            killTree(p.child);
-          }
-        }
+        // місце перевіряємо, лише коли yt-dlp справді почне качати (файл може вже бути скачаним)
+        if (Number(fsize) > 0) sizeInfo = { size: Number(fsize), vid };
         update(job, { vid, title, thumb: thumb !== 'NA' ? thumb : job.thumb, duration: Number(dur) || job.duration, resolution: res, vcodec,
           embeddable: embed === 'True' || embed === 'False' ? isEmbeddable(embed, avail) : job.embeddable, availability: avail && avail !== 'NA' ? avail : job.availability });
       } else if (l.startsWith('CVFILE\t')) {
@@ -356,7 +353,20 @@ async function downloadBody(job, r) {
         if (dup.length) { jobs = jobs.filter((x) => !dup.includes(x)); dup.forEach((x) => send('removed', x.id)); }
         update(job, { source: src, inLib: inDir(src, settings.outDir) });
       }
-      else if (/^\[download\] Destination:/.test(l)) { phase++; files.push(l.replace(/^\[download\] Destination:\s*/, '').trim()); }
+      else if (/^\[download\] Destination:/.test(l)) {
+        phase++; files.push(l.replace(/^\[download\] Destination:\s*/, '').trim());
+        if (sizeInfo && !spaceChecked) {
+          spaceChecked = true;
+          const free = freeBytes(settings.outDir);
+          // поки йде склеювання чи виправлення файлу, на диску одночасно лежать шматки і готовий файл - ~2 розміри
+          const need = sizeInfo.size * 2.05 - partsOf(sizeInfo.vid).reduce((a, f) => a + sizeOf(f), 0);
+          log('job', job.id, 'size ~', sizeInfo.size, 'need', Math.round(need), 'free', free);
+          if (free !== null && need > free) {
+            noSpace = `Мало місця на диску: для цього відео треба приблизно ${fmtGB(need)}, а вільно ${fmtGB(free)}. Звільніть місце або виберіть іншу папку в налаштуваннях.`;
+            killTree(p.child);
+          }
+        }
+      }
       else if (/^\[download\] (.+) has already been downloaded/.test(l)) files.push(/^\[download\] (.+) has already been downloaded/.exec(l)[1].trim());
       else if (/^\[Merger\] Merging formats into "(.+)"/.test(l)) { mergeTarget = /^\[Merger\] Merging formats into "(.+)"/.exec(l)[1]; update(job, { stage: 'Склеюю відео і звук…', pct: 100 }); }
       else if (/^\[Merger\]|^\[ExtractAudio\]/.test(l)) update(job, { stage: 'Склеюю відео і звук…', pct: 100 });
@@ -417,8 +427,7 @@ async function cleanBody(job, { renderOnly = false, analyzeOnly = false } = {}, 
         onWait: (s, code) => update(job, { stage: code === 429 ? `Ліміт безкоштовного Groq: чекаю ${s} с…` : `Groq зайнятий, повтор через ${s} с…` }),
       });
       hits = a.hits;
-      clean.audioGaps(t, job.source).then((g) => log('job', job.id, 'audio start', g.start, 'gaps', g.gaps.length,
-        g.gaps.length ? 'total ' + g.gaps.reduce((x, y) => x + y[1], 0).toFixed(2) + ' s' : '')).catch(() => {});
+      log('job', job.id, 'audio start', a.transcript.audioStart, 'gaps', a.transcript.gaps, 'total', a.transcript.gapTotal, 's; language', a.transcript.detected || a.transcript.lang);
       update(job, { duration: job.duration || a.info.duration, hitCount: hits.length, analyzed: true });
       log('job', job.id, 'analyzed', a.transcript.words.length, 'words', hits.length, 'hits');
     } catch (e) {
@@ -426,7 +435,8 @@ async function cleanBody(job, { renderOnly = false, analyzeOnly = false } = {}, 
       throw e;
     }
   } else {
-    await retime(job, register);
+    await retime(job, register, r.abort.signal);
+    if (r.stopped) return update(job, { status: job.clean ? 'done' : 'downloaded', stage: 'Зупинено.' });
     hits = readHits(job);
   }
   if (analyzeOnly) {
@@ -436,13 +446,13 @@ async function cleanBody(job, { renderOnly = false, analyzeOnly = false } = {}, 
     return;
   }
   const nOn = hits.filter((h) => h.on).length;
-  update(job, { status: 'rendering', analyzed: true, hitCount: hits.length, mutedWords: nOn, stage: nOn ? `Знайдено матів: ${nOn}. Збираю файл…` : 'Матів не знайдено, копіюю…', pct: 0 });
+  update(job, { status: 'rendering', hitCount: hits.length, mutedWords: nOn, stage: nOn ? `Знайдено матів: ${nOn}. Збираю файл…` : 'Матів не знайдено, копіюю…', pct: 0 });
   try {
     const out = await clean.render({ t, settings, file: job.source, hits, signal: r.abort.signal, register,
       onProgress: (p) => update(job, { pct: p * 100, stage: `${nOn ? `Знайдено матів: ${nOn}. ` : ''}Збираю очищений файл: ${(p * 100).toFixed(0)}%` }) });
     const dur = job.duration || (await clean.probe(t, job.source)).duration || 1;
     const marks = out.intervals.slice(0, 800).map(([a, b]) => [+(a / dur).toFixed(5), +(b / dur).toFixed(5)]);
-    update(job, { status: 'done', clean: out.out, pct: 100, cutCount: out.intervals.length, mutedWords: hits.filter((h) => h.on).length, marks,
+    update(job, { status: 'done', clean: out.out, needsRerender: false, pct: 100, cutCount: out.intervals.length, mutedWords: hits.filter((h) => h.on).length, marks,
       stage: hits.filter((h) => h.on).length ? `Приглушено: ${hits.filter((h) => h.on).length}` : 'Матів не знайдено' });
     log('job', job.id, 'rendered', out.out, out.intervals.length, 'intervals');
     try { update(job, { cleanSize: fs.statSync(out.out).size }); } catch { }
@@ -455,10 +465,12 @@ async function cleanBody(job, { renderOnly = false, analyzeOnly = false } = {}, 
 
 // Розпізнане до 0.4.1 могло «з'їхати» відносно плеєра, якщо у звуку файлу є пропуски (записи трансляцій).
 // Переводимо час без нового звернення до Groq.
-async function retime(job, register) {
+async function retime(job, register, signal) {
   try {
-    const m = await clean.migrateTimeline({ t: tp(), file: job.source, workDir: workDir(job), register });
+    const m = await clean.migrateTimeline({ t: tp(), file: job.source, workDir: workDir(job), register, signal });
     if (m) log('job', job.id, 'timeline', JSON.stringify(m));
+    // старий очищений файл глушить не там - пам'ятаємо це до наступного збирання
+    if (m && m.changed && job.clean) update(job, { needsRerender: true });
     return m;
   } catch (e) { log('job', job.id, 'timeline failed', e.message); return null; }
 }
@@ -751,10 +763,11 @@ H('job:remove', (id) => {
 H('job:detail', async (id) => {
   const job = jobs.find((j) => j.id === id);
   if (!job) return { ok: false };
-  const mt = !running.has(id) && job.source && fs.existsSync(job.source) ? await retime(job) : null;
+  // не чіпаємо файли завдання, яке зараз обробляється або стоїть у черзі
+  if (!running.has(id) && !ACTIVE_ST.includes(job.status) && job.source && fs.existsSync(job.source)) await retime(job);
   let words = [];
   try { words = JSON.parse(fs.readFileSync(path.join(workDir(job), 'transcript.json'), 'utf8')).words; } catch { }
-  return { ok: true, job: pub(job), hits: readHits(job), words, retimed: !!(mt && mt.changed && job.clean) };
+  return { ok: true, job: pub(job), hits: readHits(job), words, retimed: !!(job.needsRerender && job.clean && fs.existsSync(job.clean)) };
 });
 H('job:save-hits', (id, hits) => {
   const job = jobs.find((j) => j.id === id);
@@ -762,11 +775,12 @@ H('job:save-hits', (id, hits) => {
   if (running.has(id)) return { ok: false, message: 'Зачекайте завершення поточної обробки.' };
   fs.mkdirSync(workDir(job), { recursive: true });
   fs.writeFileSync(path.join(workDir(job), 'hits.json'), JSON.stringify(hits));
-  if (job.phone) {
+  if (job.phone && !(job.clean && fs.existsSync(job.clean))) {
     // для телефона файл не збираємо: плеєр бере таймкоди з hits.json
     update(job, { hitCount: hits.length, mutedWords: hits.filter((h) => h.on).length, marks: marksFor(job, hits) });
     return { ok: true, phone: true };
   }
+  // очищений файл уже є (і для телефона) - перезбираємо, щоб він не розходився зі списком
   update(job, { hitCount: hits.length, status: 'waiting', stage: 'Чекає на збирання файлу' });
   enqueue('clean', id, { renderOnly: true });
   return { ok: true };
@@ -827,12 +841,13 @@ function phoneJob(id) {
   if (!j) return null;
   const hasSource = !!(j.source && fs.existsSync(j.source));
   if (!hasSource && !j.phone) return null;
-  const hasClean = !!(j.clean && fs.existsSync(j.clean));
+  const hasClean = !!(j.clean && fs.existsSync(j.clean)) && !j.needsRerender;
   const audioOnly = hasSource ? /\.(m4a|mp3|opus|wav|flac|ogg)$/i.test(j.source) : j.embeddable !== false;
   const hlsDir = j.hlsDir && fs.existsSync(path.join(j.hlsDir, 'index.m3u8')) ? j.hlsDir : null;
   // поки йде аналіз, телефон бере ще й таймкоди з запасом для плеєра YouTube
   const extra = audioOnly && j.vid ? Number(settings.ytPad) || 0 : 0;
   const iv = clean.intervals(readHits(j), { ...settings, padBefore: (Number(settings.padBefore) || 0) + extra, padAfter: (Number(settings.padAfter) || 0) + extra / 2 });
+  const playsClean = hasClean && hasSource && !(audioOnly && j.vid) && !(!audioOnly && hlsDir && ACTIVE_ST.includes(j.status));
   return {
     title: j.title, duration: j.duration || 0, status: j.status, stage: j.status === 'error' ? j.error : j.stage, pct: j.pct || 0,
     // неперевірене глушимо лише поки програма справді перевіряє це відео; не перевірене взагалі - звук як є
@@ -841,8 +856,9 @@ function phoneJob(id) {
     yt: audioOnly && j.vid ? j.vid : null,
     // HLS віддаємо, доки він є: телефон, що почав дивитися під час скачування, дограє той самий потік
     hlsDir: !audioOnly ? hlsDir : null,
-    file: hasSource && !(audioOnly && j.vid) ? (hasClean ? j.clean : j.source) : null, clean: hasClean,
-    intervals: hasClean ? [] : iv,
+    file: hasSource && !(audioOnly && j.vid) ? (hasClean ? j.clean : j.source) : null,
+    // таймкоди не потрібні лише тоді, коли телефон справді грає очищений файл
+    clean: playsClean, intervals: playsClean ? [] : iv,
   };
 }
 // сервер стартує лише при першому QR «Через ноутбук»: інакше Windows питала б про брандмауер усіх, навіть хто телефоном не користується

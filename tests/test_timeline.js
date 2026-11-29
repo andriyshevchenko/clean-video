@@ -116,7 +116,8 @@ server.listen(0, async () => {
   // 4. старі transcript.json/hits.json (вимкнений хіт і доданий вручну зберігаються)
   const w3 = path.join(FIX, 'w3'); fs.mkdirSync(w3);
   oldHits[2].on = false;
-  const manual = { i: -1, s: 10, e: 10.4, w: 'вручну', kind: 'manual', on: true };
+  // доданий вручну в старій версії: час брався зі слова, тобто теж зі «склеєної» шкали
+  const manual = { ...oldWords.find((w) => w.s > 40), i: 99, kind: 'manual', on: true };
   fs.writeFileSync(path.join(w3, 'transcript.json'), JSON.stringify({ duration: r1.info.duration, words: oldWords }));
   fs.writeFileSync(path.join(w3, 'hits.json'), JSON.stringify([...oldHits, manual]));
   const m = await clean.migrateTimeline({ t, file: FILE, workDir: w3 });
@@ -125,7 +126,22 @@ server.listen(0, async () => {
   console.log('migrated', m, 'max error', maxErr(auto).toFixed(3));
   assert(m.changed && maxErr(auto) < 0.03);
   assert.strictEqual(auto[2].on, false);
-  assert.deepStrictEqual(mh.find((h) => h.kind === 'manual'), manual);
+  const mm = mh.find((h) => h.kind === 'manual');
+  assert(Math.min(...beeps.map((b) => Math.abs(mm.s - player(b)))) < 0.03 && mm.on, 'manual hit converted too');
+  // два одночасні виклики (подвійний клік) не зсувають двічі
+  const w5 = path.join(FIX, 'w5'); fs.mkdirSync(w5);
+  fs.writeFileSync(path.join(w5, 'transcript.json'), JSON.stringify({ duration: r1.info.duration, words: oldWords }));
+  fs.writeFileSync(path.join(w5, 'hits.json'), JSON.stringify(clean.detect(oldWords, settings)));
+  await Promise.all([clean.migrateTimeline({ t, file: FILE, workDir: w5 }), clean.migrateTimeline({ t, file: FILE, workDir: w5 })]);
+  assert(maxErr(JSON.parse(fs.readFileSync(path.join(w5, 'hits.json'), 'utf8'))) < 0.03, 'no double shift');
+  // зупинка під час читання файлу: нічого не записано, наступного разу переведеться
+  const w6 = path.join(FIX, 'w6'); fs.mkdirSync(w6);
+  fs.writeFileSync(path.join(w6, 'transcript.json'), JSON.stringify({ duration: r1.info.duration, words: oldWords }));
+  fs.writeFileSync(path.join(w6, 'hits.json'), JSON.stringify(clean.detect(oldWords, settings)));
+  const ac = new AbortController(); ac.abort();
+  let threw = false;
+  try { await clean.migrateTimeline({ t, file: FILE, workDir: w6, signal: ac.signal }); } catch { threw = true; }
+  assert(threw && !JSON.parse(fs.readFileSync(path.join(w6, 'transcript.json'), 'utf8')).tl, 'aborted: not marked converted');
   assert.strictEqual(await clean.migrateTimeline({ t, file: FILE, workDir: w3 }), null, 'only once');
 
   // 5. файл без пропусків: старі результати не змінюються
@@ -138,6 +154,17 @@ server.listen(0, async () => {
   assert(m4 && !m4.changed);
   assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(w4, 'hits.json'), 'utf8')), [{ s: 5, e: 5.3, on: true }]);
 
+  // AAC (затримка кодувальника ~23 мс, у mkv - пакет без тривалості): це не зсув, тривоги немає
+  for (const ext of ['m4a', 'mkv']) {
+    const w = path.join(FIX, 'aac_' + ext); fs.mkdirSync(w);
+    const f = path.join(FIX, 'aac.' + ext);
+    ff(['-f', 's16le', '-ar', String(SR), '-ac', '1', '-i', path.join(FIX, 'b.raw'), '-c:a', 'aac', f]);
+    fs.writeFileSync(path.join(w, 'transcript.json'), JSON.stringify({ words: [{ w: 'x', s: 30, e: 30.3 }] }));
+    fs.writeFileSync(path.join(w, 'hits.json'), JSON.stringify([{ s: 30, e: 30.3, on: true }]));
+    const m = await clean.migrateTimeline({ t, file: f, workDir: w });
+    console.log('aac', ext, JSON.stringify(m));
+    assert(m && !m.changed, 'no false alarm for AAC ' + ext);
+  }
   console.log('ALL OK');
   server.close();
   fs.rmSync(FIX, { recursive: true, force: true });
