@@ -40,6 +40,6 @@
       "shortcutName": "Clean Video",
       "artifactName": "CleanVideo-Setup-${version}.exe"
     },
-    "publish": [{ "provider": "github", "owner": "andriyshevchenko", "repo": "clean-video", "releaseType": "release" }]
+    "publish": [{ "provider": "github", "owner": "andriyshevchenko", "repo": "clean-video", "releaseType": "draft" }]
   }
 }

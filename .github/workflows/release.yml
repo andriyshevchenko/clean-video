@@ -34,10 +34,14 @@ jobs:
             echo "package.json $v != tag ${GITHUB_REF_NAME}"; exit 1
           fi
           if gh release view "v$v" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "Release v$v already exists, nothing to do"; echo "publish=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "publish=true" >> "$GITHUB_OUTPUT"
+            assets=$(gh release view "v$v" --repo "$GITHUB_REPOSITORY" --json assets -q '.assets[].name')
+            if echo "$assets" | grep -qx latest.yml && echo "$assets" | grep -qx "CleanVideo-Setup-$v.exe"; then
+              echo "Release v$v already complete, nothing to do"; echo "publish=false" >> "$GITHUB_OUTPUT"; exit 0
+            fi
+            echo "Release v$v is incomplete ($assets), recreating"
+            gh release delete "v$v" --repo "$GITHUB_REPOSITORY" --cleanup-tag -y
           fi
+          echo "publish=true" >> "$GITHUB_OUTPUT"
 
   windows:
     needs: check
@@ -56,7 +60,20 @@ jobs:
       - name: Тест словника
         run: node app/lib/profanity.js
 
-      - name: Збірка й публікація v${{ needs.check.outputs.version }}
+      # чернетка -> файли -> публікація: програми бачать реліз лише коли в ньому вже все є
+      - name: Чернетка релізу v${{ needs.check.outputs.version }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release create "v${{ needs.check.outputs.version }}" --draft --target "$GITHUB_SHA" --title "Clean Video ${{ needs.check.outputs.version }}" --notes "Інсталятор для Windows: CleanVideo-Setup-${{ needs.check.outputs.version }}.exe. Встановлені програми оновляться самі."
+
+      - name: Збірка й завантаження файлів
         run: npx electron-builder --win --publish always
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Публікація
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release edit "v${{ needs.check.outputs.version }}" --draft=false --latest
