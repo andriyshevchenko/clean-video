@@ -26,9 +26,79 @@ async function probe(t, file) {
   };
 }
 
+// Час звуку = час у плеєрі. У записах трансляцій бувають пропуски в мітках звуку; звичайне декодування
+// їх «склеює», і після кожного пропуску всі слова зсуваються відносно відео та плеєра. Заповнюємо пропуски
+// тишею (і прибираємо накладки), а відлік ведемо від початку файлу - так само, як у плеєрі.
+const ALIGN = 'aresample=async=1:min_hard_comp=0.01:first_pts=0';
+
+// Де у звуку пропуски (час відносно початку файлу, як у плеєрі): [[де, скільки секунд]].
+// Від'ємна тривалість - накладка. start - коли починається звук.
+async function audioGaps(t, file, register) {
+  const fp = run(t.ffprobe, ['-v', 'error', '-show_entries', 'format=start_time', '-of', 'csv=p=0', file]);
+  register && register(fp.child);
+  const f0 = Number((await fp.done).lines[0]) || 0;
+  const gaps = [];
+  let start = null, end = null;
+  const p = run(t.ffprobe, ['-v', 'error', '-select_streams', 'a:0', '-show_entries', 'packet=pts_time,duration_time', '-of', 'csv=p=0', file], {
+    onLine: (l) => {
+      const [a, b] = l.split(',');
+      const pts = Number(a), dur = Number(b);
+      if (!isFinite(pts)) return;
+      if (start === null) start = pts;
+      // 0.01 с: дрібне тремтіння міток (у mkv вони з точністю до 1 мс) - не пропуск
+      else if (Math.abs(pts - end) > 0.01) gaps.push([round(end - f0), round(pts - end)]);
+      end = pts + (isFinite(dur) && dur > 0 ? dur : 0);
+    },
+  });
+  register && register(p.child);
+  await p.done;
+  return { start: start === null ? 0 : round(start - f0), gaps };
+}
+
+// Переводить час зі «склеєної» шкали (як рахували до 0.4.1) у шкалу плеєра.
+// origin - де в плеєрі починався той відрізок звуку, base - який старий час йому відповідав.
+function toPlayerTime(tm, { gaps }, origin, base) {
+  let c = origin + (tm - base);
+  for (const [at, len] of gaps) {
+    if (at <= origin) continue;
+    if (at > c) break;
+    c += len;
+  }
+  return round(Math.max(0, c));
+}
+
+// Розпізнане до 0.4.1 рахувалось у «склеєній» шкалі. Переводимо слова й позначки у шкалу плеєра
+// без нового звернення до Groq. Повертає опис змін або null, якщо робити нічого.
+async function migrateTimeline({ t, file, workDir, register }) {
+  const tf = path.join(workDir, 'transcript.json'), hf = path.join(workDir, 'hits.json');
+  let tr;
+  try { tr = JSON.parse(fs.readFileSync(tf, 'utf8')); } catch { return null; }
+  if (tr.tl === 2) return null;
+  const tl = await audioGaps(t, file, register);
+  const live = fs.existsSync(path.join(workDir, 'live_0.json'));
+  const changed = tl.gaps.length > 0 || Math.abs(tl.start) > 0.005;
+  if (changed) {
+    const map = (x, mid) => {
+      if (live) return toPlayerTime(x, tl, tl.start, 0);
+      const k = Math.max(0, Math.floor(mid / CHUNK));
+      const from = Math.max(0, k * CHUNK - PRE);
+      return toPlayerTime(x, tl, Math.max(from, tl.start), from);
+    };
+    const fix = (o) => { const mid = (o.s + o.e) / 2; const s = map(o.s, mid), e = map(o.e, mid); o.s = s; o.e = Math.max(e, round(s + 0.05)); };
+    (tr.words || []).forEach(fix);
+    let hits = [];
+    try { hits = JSON.parse(fs.readFileSync(hf, 'utf8')); } catch { }
+    for (const h of hits) if (h.kind !== 'manual') fix(h);   // додані вручну ставились уже за часом плеєра
+    fs.writeFileSync(hf, JSON.stringify(hits));
+  }
+  tr.tl = 2;
+  fs.writeFileSync(tf, JSON.stringify(tr));
+  return { changed, gaps: tl.gaps.length, start: tl.start, total: round(tl.gaps.reduce((a, g) => a + g[1], 0)) };
+}
+
 // Тривалість, якщо контейнер її не знає (потокові webm, «живі» записи): рахуємо, декодувавши звук.
 async function measureDuration(t, file, register) {
-  const p = run(t.ffmpeg, ['-v', 'error', '-i', file, '-map', '0:a:0', '-f', 'null', '-progress', 'pipe:1', '-nostats', '-']);
+  const p = run(t.ffmpeg, ['-v', 'error', '-i', file, '-map', '0:a:0', '-af', ALIGN, '-f', 'null', '-progress', 'pipe:1', '-nostats', '-']);
   register && register(p.child);
   const r = await p.done;
   let us = 0;
@@ -60,10 +130,11 @@ async function analyze({ t, fetcher, key, settings, file, workDir, signal, onPro
   const doChunk = async (k) => {
     const cache = path.join(workDir, `asr_${k}.json`);
     const from = Math.max(0, k * CHUNK - PRE);
-    const meta = { model, lang, prompt: settings.prompt || '', chunk: CHUNK, from, src };
+    const meta = { model, lang, prompt: settings.prompt || '', chunk: CHUNK, from, src, tl: 2 };
     if (fs.existsSync(cache)) {
       try {
         const c = JSON.parse(fs.readFileSync(cache, 'utf8'));
+        // кеш до 0.4.1 (без tl) теж годиться: його час переведемо в шкалу плеєра нижче
         if (['model', 'lang', 'prompt', 'chunk', 'from', 'src'].every((x) => c[x] === meta[x])) return c;
       } catch { }
     }
@@ -71,7 +142,7 @@ async function analyze({ t, fetcher, key, settings, file, workDir, signal, onPro
     const flac = path.join(workDir, `chunk_${k}.flac`);
     const args = ['-y', '-v', 'error', '-ss', String(from)];
     if (k < n - 1) args.push('-t', String((k + 1) * CHUNK + OVERLAP - from));   // останній шматок - до самого кінця
-    args.push('-i', file, '-map', '0:a:0', '-vn', '-ac', '1', '-ar', '16000', '-sample_fmt', 's16', '-c:a', 'flac', flac);
+    args.push('-i', file, '-map', '0:a:0', '-vn', '-af', ALIGN, '-ac', '1', '-ar', '16000', '-sample_fmt', 's16', '-c:a', 'flac', flac);
     const p = run(t.ffmpeg, args);
     register && register(p.child);
     const r = await p.done;
@@ -100,12 +171,17 @@ async function analyze({ t, fetcher, key, settings, file, workDir, signal, onPro
   await Promise.all([worker(), worker()]);
   if (firstErr) throw (signal && signal.aborted ? new groq.GroqError('Зупинено', 'abort') : firstErr);
 
+  // старі шматки (до 0.4.1) розпізнавались у «склеєній» шкалі: переводимо в шкалу плеєра
+  let tl = null;
+  if (results.some((r) => r.tl !== 2)) tl = await audioGaps(t, file, register);
+  const conv = (r, x) => (r.tl === 2 || !tl ? r.from + x : toPlayerTime(r.from + x, tl, Math.max(r.from, tl.start), r.from));
+
   // кожне слово належить тому шматку, у чию «власну» частину потрапляє його середина
   const words = [];
   results.forEach((r, k) => {
     const lo = k * CHUNK, hi = k === n - 1 ? Infinity : (k + 1) * CHUNK;
     for (const wd of r.words || []) {
-      const s = r.from + Number(wd.start), e = r.from + Number(wd.end);
+      const s = conv(r, Number(wd.start)), e = conv(r, Number(wd.end));
       if (!isFinite(s) || !isFinite(e)) continue;
       const mid = (s + Math.max(e, s)) / 2;
       if (!(mid >= lo && mid < hi)) continue;
@@ -113,7 +189,7 @@ async function analyze({ t, fetcher, key, settings, file, workDir, signal, onPro
     }
   });
   words.sort((a, b) => a.s - b.s);
-  const transcript = { duration: info.duration, model, lang, words };
+  const transcript = { duration: info.duration, model, lang, words, tl: 2 };
   fs.writeFileSync(path.join(workDir, 'transcript.json'), JSON.stringify(transcript));
   const hits = detect(words, settings);
   fs.writeFileSync(path.join(workDir, 'hits.json'), JSON.stringify(hits));
@@ -154,9 +230,9 @@ async function analyzeLive({ t, fetcher, key, settings, pcm, bps, workDir, isDon
     const start0 = Math.floor(from * bps / 2) * 2;
     const raw = path.join(workDir, `live_${i}.raw`), flac = path.join(workDir, `live_${i}.flac`);
     const cache = path.join(workDir, `live_${i}.json`);
-    const meta = { model, lang, prompt: settings.prompt || '', from, to: end / bps };
+    const meta = { model, lang, prompt: settings.prompt || '', from, to: end / bps, tl: 2 };
     let res = null;
-    try { const c = JSON.parse(fs.readFileSync(cache, 'utf8')); if (['model', 'lang', 'prompt', 'from'].every((x) => c[x] === meta[x]) && c.to >= meta.to) res = c; } catch { }
+    try { const c = JSON.parse(fs.readFileSync(cache, 'utf8')); if (['model', 'lang', 'prompt', 'from', 'tl'].every((x) => c[x] === meta[x]) && c.to >= meta.to) res = c; } catch { }
     if (!res) {
       const fd = fs.openSync(pcm, 'r');
       const buf = Buffer.alloc(Math.floor((end - start0) / 2) * 2);
@@ -184,14 +260,14 @@ async function analyzeLive({ t, fetcher, key, settings, pcm, bps, workDir, isDon
     }
     const hits = detect(words, settings);
     const until = last ? Infinity : hi;
-    fs.writeFileSync(path.join(workDir, 'transcript.json'), JSON.stringify({ duration: last ? end / bps : null, model, lang, words, partial: !last }));
+    fs.writeFileSync(path.join(workDir, 'transcript.json'), JSON.stringify({ duration: last ? end / bps : null, model, lang, words, partial: !last, tl: 2 }));
     fs.writeFileSync(path.join(workDir, 'hits.json'), JSON.stringify(hits));
     onUpdate && onUpdate({ words, hits, until, final: last });
     if (last) break;
   }
   const hits = detect(words, settings);
   const dur = size() / bps;
-  fs.writeFileSync(path.join(workDir, 'transcript.json'), JSON.stringify({ duration: dur, model, lang, words }));
+  fs.writeFileSync(path.join(workDir, 'transcript.json'), JSON.stringify({ duration: dur, model, lang, words, tl: 2 }));
   fs.writeFileSync(path.join(workDir, 'hits.json'), JSON.stringify(hits));
   onUpdate && onUpdate({ words, hits, until: Infinity, final: true });
   return { words, hits, duration: dur };
@@ -259,7 +335,7 @@ async function render({ t, settings, file, hits, signal, onProgress, register })
   const tmp = out.replace(/(\.\w+)$/, '.part$1');
   const beep = settings.replaceWith === 'beep';
 
-  const dec = run(t.ffmpeg, ['-v', 'error', '-i', file, '-map', '0:a:0', '-f', 'f32le', '-ac', '2', '-ar', String(SR), 'pipe:1'], { rawStdout: true });
+  const dec = run(t.ffmpeg, ['-v', 'error', '-i', file, '-map', '0:a:0', '-af', ALIGN, '-f', 'f32le', '-ac', '2', '-ar', String(SR), 'pipe:1'], { rawStdout: true });
   const vArgs = [];
   if (info.hasVideo) {
     vArgs.push('-map', '0:v:0');
@@ -344,4 +420,4 @@ async function render({ t, settings, file, hits, signal, onProgress, register })
   return { out, intervals: iv };
 }
 
-module.exports = { analyze, analyzeLive, liveBounds, render, detect, intervals, probe, killTree };
+module.exports = { ALIGN, audioGaps, toPlayerTime, migrateTimeline, analyze, analyzeLive, liveBounds, render, detect, intervals, probe, killTree };

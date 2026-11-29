@@ -23,7 +23,7 @@ function toast(text, kind) {
   el.className = 'toast' + (kind === 'bad' ? ' bad' : '');
   el.textContent = text;
   $('#toasts').append(el);
-  setTimeout(() => el.remove(), kind === 'bad' ? 7000 : 3500);
+  setTimeout(() => el.remove(), kind === 'bad' || text.length > 90 ? 9000 : 3500);
 }
 function seg(el, value, onChange) {
   const btns = $$('button', el);
@@ -296,11 +296,12 @@ const D = { job: null, hits: [], words: [], dirty: false, raf: 0, wordEls: [], h
 async function openDetail(id) {
   const r = await api.call('job:detail', id);
   if (!r.ok) return toast('Не вдалося відкрити', 'bad');
-  D.job = r.job; D.hits = r.hits.map((h) => ({ ...h })); D.words = r.words || []; D.dirty = false;
+  D.job = r.job; D.hits = r.hits.map((h) => ({ ...h })); D.words = r.words || []; D.dirty = !!r.retimed;
   S.detail = id;
+  if (r.retimed) toast('Виправлено зсув часу: у звуці цього файлу є пропуски, тому старий очищений файл глушив не там. Натисніть «Зберегти очищене відео», щоб зібрати його заново.');
   $('#dTitle').textContent = D.job.title || '';
   $('#detail').hidden = false;
-  const startMode = D.job.cleanUrl ? 'clean' : D.hits.length ? 'preview' : 'orig';
+  const startMode = D.job.cleanUrl && !r.retimed ? 'clean' : D.hits.length ? 'preview' : 'orig';
   viewMode.set(startMode);
   setView(startMode, true);
   renderHits(); renderTranscript(); renderTimeline(); updateSave();

@@ -14,7 +14,7 @@
   "private": true,
   "scripts": {
     "start": "electron .",
-    "test": "node app/lib/profanity.js && node tests/test_clean.js && node tests/test_stream.js",
+    "test": "node app/lib/profanity.js && node tests/test_clean.js && node tests/test_timeline.js && node tests/test_stream.js",
     "dist": "electron-builder --win --publish never",
     "release": "electron-builder --win --publish always"
   },

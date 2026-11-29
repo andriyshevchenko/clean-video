@@ -347,6 +347,8 @@ async function cleanBody(job, { renderOnly = false, analyzeOnly = false } = {}, 
         onWait: (s, code) => update(job, { stage: code === 429 ? `Ліміт безкоштовного Groq: чекаю ${s} с…` : `Groq зайнятий, повтор через ${s} с…` }),
       });
       hits = a.hits;
+      clean.audioGaps(t, job.source).then((g) => log('job', job.id, 'audio start', g.start, 'gaps', g.gaps.length,
+        g.gaps.length ? 'total ' + g.gaps.reduce((x, y) => x + y[1], 0).toFixed(2) + ' s' : '')).catch(() => {});
       update(job, { duration: job.duration || a.info.duration, hitCount: hits.length, analyzed: true });
       log('job', job.id, 'analyzed', a.transcript.words.length, 'words', hits.length, 'hits');
     } catch (e) {
@@ -354,6 +356,7 @@ async function cleanBody(job, { renderOnly = false, analyzeOnly = false } = {}, 
       throw e;
     }
   } else {
+    await retime(job, register);
     hits = readHits(job);
   }
   if (analyzeOnly) {
@@ -377,6 +380,16 @@ async function cleanBody(job, { renderOnly = false, analyzeOnly = false } = {}, 
     if (r.stopped) return update(job, { status: 'stopped', stage: 'Зупинено.' });
     throw e;
   }
+}
+
+// Розпізнане до 0.4.1 могло «з'їхати» відносно плеєра, якщо у звуку файлу є пропуски (записи трансляцій).
+// Переводимо час без нового звернення до Groq.
+async function retime(job, register) {
+  try {
+    const m = await clean.migrateTimeline({ t: tp(), file: job.source, workDir: workDir(job), register });
+    if (m) log('job', job.id, 'timeline', JSON.stringify(m));
+    return m;
+  } catch (e) { log('job', job.id, 'timeline failed', e.message); return null; }
 }
 
 function readHits(job) {
@@ -631,12 +644,13 @@ H('job:remove', (id) => {
   send('removed', id);
   return { ok: true };
 });
-H('job:detail', (id) => {
+H('job:detail', async (id) => {
   const job = jobs.find((j) => j.id === id);
   if (!job) return { ok: false };
+  const mt = !running.has(id) && job.source && fs.existsSync(job.source) ? await retime(job) : null;
   let words = [];
   try { words = JSON.parse(fs.readFileSync(path.join(workDir(job), 'transcript.json'), 'utf8')).words; } catch { }
-  return { ok: true, job: pub(job), hits: readHits(job), words };
+  return { ok: true, job: pub(job), hits: readHits(job), words, retimed: !!(mt && mt.changed && job.clean) };
 });
 H('job:save-hits', (id, hits) => {
   const job = jobs.find((j) => j.id === id);
