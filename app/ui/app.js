@@ -18,7 +18,8 @@ function fmtSize(b) {
   if (b == null) return '…';
   const u = [tr('Б'), tr('КБ'), tr('МБ'), tr('ГБ'), tr('ТБ')];
   let i = 0; while (b >= 1024 && i < u.length - 1) { b /= 1024; i++; }
-  return (i >= 3 ? b.toFixed(1) : Math.round(b)).toString().replace('.', ',') + ' ' + u[i];
+  const n = (i >= 3 ? b.toFixed(1) : Math.round(b)).toString();
+  return (I18N.lang() === 'en' ? n : n.replace('.', ',')) + ' ' + u[i];
 }
 // Сторож вікна: зависання довше 0.5 с - у журнал програми разом з тим, що робилось перед ним
 const uiRecent = [];
@@ -551,7 +552,7 @@ function ago(ts) {
   const d = (Date.now() / 1000 - ts) / 86400;
   if (d < 1) { const h = Math.max(1, Math.round(d * 24)); return tr('{n} год тому', { n: h }); }
   if (d < 30) return tr('{n} дн тому', { n: Math.round(d) });
-  return new Date(ts * 1000).toLocaleDateString('uk-UA');
+  return new Date(ts * 1000).toLocaleDateString({ uk: 'uk-UA', ru: 'ru-RU', en: 'en-GB' }[I18N.lang()]);
 }
 function showView(v) {
   $$('.lib-tabs button').forEach((b) => b.classList.toggle('on', b.dataset.view === v));
@@ -703,7 +704,7 @@ let segReplace, segFormat, segPhoneH;
 function fillDrawer() {
   const s = S.settings;
   $('#sKey').value = s.groqKey || '';
-  $('#sModel').value = s.model; $('#sLang').value = s.language; $('#sUiLang').value = I18N.lang();
+  $('#sModel').value = s.model; $('#sLang').value = s.language; $('#sUiLang').value = s.uiLang || '';
   $('#sMild').checked = !!s.mild; $('#sCustom').value = s.customWords || '';
   segReplace.set(s.replaceWith); segFormat.set(s.cleanFormat);
   $('#sPad').value = s.padBefore; $('#padVal').textContent = s.padBefore + ' ' + tr('мс');
@@ -747,7 +748,10 @@ function initDrawer() {
   bind('#sKey', 'groqKey', 'change', (el) => el.value.trim());
   bind('#sModel', 'model'); bind('#sLang', 'language');
   // мова програми: зберігаємо й перезавантажуємо вікно, щоб усі тексти взяли нову мову
-  $('#sUiLang').addEventListener('change', async (e) => { await api.call('settings:set', { uiLang: e.target.value }); location.reload(); });
+  $('#sUiLang').addEventListener('change', async (e) => {
+    if (S.detail && D.dirty && !confirm(tr('Зміни ще не збережено у файл. Вийти без збереження?'))) { e.target.value = S.settings.uiLang || ''; return; }
+    await api.call('settings:set', { uiLang: e.target.value });   // вікно перезавантажить програма
+  });
   bind('#sMild', 'mild', 'change', (el) => el.checked);
   bind('#sCustom', 'customWords');
   bind('#sCompat', 'phoneCompat', 'change', (el) => el.checked);

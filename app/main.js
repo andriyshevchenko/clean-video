@@ -72,7 +72,11 @@ try {
   if (typeof saved.quality === 'number') delete saved.quality;
   if (saved.out && !saved.outDir) saved.outDir = saved.out;
   for (const k of Object.keys(DEFAULTS)) if (k in saved) settings[k] = saved[k];
+  // до 0.5 програма була лише українською - для тих, хто вже користується, так і лишаємо
+  if (!('uiLang' in saved)) settings.uiLang = 'uk';
 } catch { }
+// мова потрібна вже тут (повідомлення при завантаженні списку); мову Windows уточнимо, коли програма буде готова
+I18N.setLang(settings.uiLang || 'uk');
 // запис через тимчасовий файл: збій посеред запису не зітре ключ чи список
 function writeAtomic(f, data) { const tmp = f + '.tmp'; fs.writeFileSync(tmp, data); fs.renameSync(tmp, f); }
 const saveSettings = () => writeAtomic(P.settings, JSON.stringify(settings, null, 2));
@@ -285,7 +289,7 @@ async function rescueMerge(job, files, target, r) {
     log('job', job.id, 'own merge failed:', res.lines.slice(-6).join(' | '));
     try { fs.rmSync(tmp, { force: true }); } catch { }
     if (r.stopped) return null;
-    return { error: tr('Не вдалося склеїти відео і звук: {e}. Подробиці в журналі (log.txt).', { e: res.lines.slice(-1)[0] || 'code ' + res.code }) };
+    return { error: tr('Не вдалося склеїти відео і звук: {e}. Подробиці в журналі (log.txt).', { e: res.lines.slice(-1)[0] || tr('код {c}', { c: res.code }) }) };
   }
   for (let i = 0; ; i++) {   // Windows: антивірус може ще тримати щойно записаний файл
     try { fs.renameSync(tmp, target); break; }
@@ -666,7 +670,7 @@ H('settings:set', (patch) => {
   const before = { ...settings };
   for (const k of Object.keys(patch || {})) if (k in DEFAULTS) settings[k] = patch[k];
   saveSettings();
-  if (before.uiLang !== settings.uiLang) applyLang();
+  if (before.uiLang !== settings.uiLang) { applyLang(); if (win) win.webContents.reload(); }   // reload з самої сторінки блокує will-navigate
   if (['account', 'cookiesFile'].some((k) => before[k] !== settings[k])) checkLogin();
   if (before.lan !== settings.lan && !settings.lan) stopLan();
   if (before.outDir !== settings.outDir) { fs.mkdirSync(settings.outDir, { recursive: true }); syncLibrary(); }
@@ -994,7 +998,7 @@ H('job:delete-files', async (id) => {
   return { ok: true };
 });
 H('tools:import', async () => {
-  const r = await dialog.showOpenDialog(win, { title: 'Папка старої версії Clean Video (там, де лежить bin)', properties: ['openDirectory'] });
+  const r = await dialog.showOpenDialog(win, { title: tr('Папка старої версії Clean Video (там, де лежить bin)'), properties: ['openDirectory'] });
   if (r.canceled) return { ok: false };
   const found = library.findOld(r.filePaths[0]);
   if (!found.bin && !found.profile) return { ok: false, message: tr('У цій папці немає ні bin, ні firefox-profile. Виберіть папку, де лежить Start.bat або Clean Video.exe старої версії.') };

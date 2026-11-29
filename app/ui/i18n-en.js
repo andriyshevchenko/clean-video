@@ -100,7 +100,6 @@
     "Відкрити": "Open",
     "Дані програми: інструменти, вхід, кеш": "App data: tools, sign-in, cache",
     "Мова програми": "App language",
-    "Русский": "Русский",
     "Перевірити оновлення": "Check for updates",
     "Оновити yt-dlp": "Update yt-dlp",
     "Перенести інструменти зі старої версії": "Move tools from the old version",
@@ -396,6 +395,10 @@
     "Помилка (код {code}). Подробиці в журналі (log.txt).": "Error (code {code}). Details are in the log (log.txt).",
     "немає відповіді": "no response",
     "помилка: {e}": "error: {e}",
+    "Папка старої версії Clean Video (там, де лежить bin)": "Folder of the old Clean Video version (the one with bin)",
+    "код {c}": "code {c}",
+    "Як у Windows": "Same as Windows",
+    "QR-код": "QR code",
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = D;
   else root.CV_EN = D;

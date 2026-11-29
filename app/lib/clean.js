@@ -95,8 +95,8 @@ async function migrateOnce({ t, file, workDir, register, signal }) {
   if (!readTr() || readTr().tl === 2) return null;
   const tl = await audioGaps(t, file, register, signal);
   if (signal && signal.aborted) throw new Error(tr('Зупинено'));
-  const tr = readTr();                       // перечитуємо: могли змінити, поки читали файл
-  if (!tr || tr.tl === 2) return null;
+  const trj = readTr();                       // перечитуємо: могли змінити, поки читали файл
+  if (!trj || trj.tl === 2) return null;
   // яким способом розпізнавали: під час скачування (одна «склеєна» шкала) чи шматками з -ss.
   // Якщо є обидва кеші - вирішує свіжіший (після невдалого живого аналізу був звичайний).
   const mt = (f) => { try { return fs.statSync(path.join(workDir, f)).mtimeMs; } catch { return 0; } };
@@ -113,15 +113,15 @@ async function migrateOnce({ t, file, workDir, register, signal }) {
     shift = Math.max(shift, Math.abs(s - o.s), Math.abs(e - o.e));
     o.s = s; o.e = e;
   };
-  (tr.words || []).forEach(fix);
+  (trj.words || []).forEach(fix);
   let hits = [];
   try { hits = JSON.parse(fs.readFileSync(hf, 'utf8')); } catch { }
   hits.forEach(fix);   // і додані вручну: старий перегляд брав їм час зі слів, тобто зі «склеєної» шкали
   const changed = shift > 0.03;   // AAC-затримка в кілька десятків мс - не зсув
   if (changed) fs.writeFileSync(hf, JSON.stringify(hits));
-  else { const t0 = readTr(); if (t0) tr.words = t0.words; }   // нічого суттєво не змінилось - лишаємо як було
-  tr.tl = 2;
-  fs.writeFileSync(tf, JSON.stringify(tr));
+  else { const t0 = readTr(); if (t0) trj.words = t0.words; }   // нічого суттєво не змінилось - лишаємо як було
+  trj.tl = 2;
+  fs.writeFileSync(tf, JSON.stringify(trj));
   return { changed, gaps: tl.gaps.length, start: tl.start, shift: round(shift), total: round(tl.gaps.reduce((a, g) => a + g[1], 0)) };
 }
 
@@ -485,8 +485,8 @@ async function render({ t, settings, file, hits, signal, onProgress, register })
     enc.child.stdin.on('error', () => killTree(dec.child));   // причину покаже код виходу й журнал кодувальника
     Promise.all([dec.done, enc.done]).then(([d, e]) => {
       if (signal && signal.aborted) return fail(new Error(tr('Зупинено')));
-      if (e.code) return fail(new Error(tr('Не вдалося зібрати файл: {e}', { e: e.lines.slice(-2).join(' ') || 'code ' + e.code })));
-      if (d.code) return fail(new Error(tr('Не вдалося прочитати звук: {e}', { e: d.lines.slice(-2).join(' ') || 'code ' + d.code })));
+      if (e.code) return fail(new Error(tr('Не вдалося зібрати файл: {e}', { e: e.lines.slice(-2).join(' ') || tr('код {c}', { c: e.code }) })));
+      if (d.code) return fail(new Error(tr('Не вдалося прочитати звук: {e}', { e: d.lines.slice(-2).join(' ') || tr('код {c}', { c: d.code }) })));
       resolve();
     });
   }).catch((e) => { killTree(dec.child); killTree(enc.child); try { fs.rmSync(tmp, { force: true }); } catch { } throw e; });

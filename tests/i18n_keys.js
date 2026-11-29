@@ -9,8 +9,8 @@ const add = (k, where) => { if (/[Ѐ-ӿ]/.test(k) && !keys.has(k)) keys.set(k, w
 
 // розмітка: текстові вузли й атрибути title/placeholder/aria-label
 const html = fs.readFileSync(path.join(APP, 'ui', 'index.html'), 'utf8').replace(/<!--[\s\S]*?-->/g, '').replace(/<script[\s\S]*?<\/script>/g, '');
-for (const m of html.matchAll(/(?:title|placeholder|aria-label)="([^"]*)"/g)) add(m[1].replace(/&amp;/g, '&'), 'index.html');
-for (const m of html.matchAll(/>([^<>]+)</g)) { const k = m[1].trim(); if (k) add(k.replace(/&amp;/g, '&').replace(/&nbsp;/g, ' '), 'index.html'); }
+for (const m of html.matchAll(/(?:title|placeholder|aria-label|alt)="([^"]*)"/g)) add(m[1].replace(/&amp;/g, '&'), 'index.html');
+for (const m of html.replace(/<[^>]*translate="no"[^>]*>[^<]*</g, '<').matchAll(/>([^<>]+)</g)) { const k = m[1].trim(); if (k) add(k.replace(/&amp;/g, '&').replace(/&nbsp;/g, ' '), 'index.html'); }
 
 // виклики tr('…') з рядковим літералом
 const files = [path.join(APP, 'main.js'), path.join(APP, 'ui', 'app.js'), ...fs.readdirSync(path.join(APP, 'lib')).map((f) => path.join(APP, 'lib', f))];

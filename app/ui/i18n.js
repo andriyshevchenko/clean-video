@@ -26,7 +26,7 @@
   // Переклад статичної розмітки: текстові вузли й атрибути, для яких є переклад.
   // Оригінал запам'ятовується, тож мову можна перемикати без перезавантаження.
   const ORIG = typeof WeakMap !== 'undefined' ? new WeakMap() : null;
-  const ATTRS = ['title', 'placeholder', 'aria-label'];
+  const ATTRS = ['title', 'placeholder', 'aria-label', 'alt'];
   function translateDom(rootEl) {
     if (!rootEl || !ORIG) return;
     const walk = (el) => {
@@ -35,7 +35,7 @@
           if (!ORIG.has(n)) ORIG.set(n, n.nodeValue);
           const src = ORIG.get(n), key = src.trim();
           if (key && /[Ѐ-ӿ]/.test(key)) n.nodeValue = src.replace(key, t(key));
-        } else if (n.nodeType === 1 && n.tagName !== 'SCRIPT' && n.tagName !== 'STYLE') {
+        } else if (n.nodeType === 1 && n.tagName !== 'SCRIPT' && n.tagName !== 'STYLE' && n.getAttribute('translate') !== 'no') {
           for (const a of ATTRS) {
             if (!n.hasAttribute(a)) continue;
             const k = 'data-i18n-' + a;
