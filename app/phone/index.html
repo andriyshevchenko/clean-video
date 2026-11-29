@@ -19,6 +19,7 @@
   .strip { position: relative; height: 26px; margin: 14px 0 6px; border-radius: 3px; cursor: pointer;
     background: repeating-linear-gradient(90deg, #34375c 0 2px, transparent 2px 6px); touch-action: none; }
   .strip i { position: absolute; top: 3px; bottom: 3px; min-width: 2px; background: var(--amber); border-radius: 1px; }
+  .strip u { position: absolute; top: 9px; bottom: 9px; background: repeating-linear-gradient(90deg, rgba(167,166,196,.45) 0 4px, transparent 4px 8px); text-decoration: none; }
   .strip b { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--text); left: 0; }
   .hint { color: var(--text-3); font-size: 12px; margin: 0; }
   .msg { margin: 16px 0; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--line); color: var(--text-2); font-size: 14px; }
@@ -37,7 +38,7 @@
   <h1 id="title">Clean Video</h1>
   <div class="meta"><span id="count"></span><span id="mode"></span></div>
   <div class="strip" id="strip" aria-label="Де приглушено"><b id="head"></b></div>
-  <p class="hint">Бурштинові позначки: місця, де звук приглушено.</p>
+  <p class="hint">Бурштинові позначки: місця, де звук приглушено. Пунктир: ще не перевірено, там поки тиша.</p>
   <div id="note"></div>
 </main>
 <script>
@@ -46,6 +47,7 @@
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 function note(text, bad) { $('#note').innerHTML = text ? `<div class="msg${bad ? ' bad' : ''}">${text}</div>` : ''; }
+const fmt = (sec) => { sec = Math.max(0, Math.floor(sec || 0)); const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), x = sec % 60; return (h ? h + ':' + String(m).padStart(2, '0') : String(m)) + ':' + String(x).padStart(2, '0'); };
 
 // Інтервали в адресі: "1" + base64url(varint пар [пауза до початку, довжина] у сотих секунди)
 function decodeIntervals(str) {
@@ -61,40 +63,46 @@ function decodeIntervals(str) {
 }
 const inMute = (iv, t) => { for (const [a, b] of iv) { if (t < a) return false; if (t <= b) return true; } return false; };
 
-let IV = [], DUR = 0;
+let IV = [], DUR = 0, UNTIL = -1;   // UNTIL: до якої секунди мати вже перевірено (-1 - перевірено все)
+// що робити зі звуком у момент t: 'mute' - мат, 'check' - ще не перевірено, null - звук є
+function muteState(t) {
+  if (inMute(IV, t)) return 'mute';
+  if (UNTIL >= 0 && t > UNTIL - 0.3) return 'check';
+  return null;
+}
 function drawStrip() {
   const d = DUR || (IV.length ? IV[IV.length - 1][1] : 0);
   if (!d) return;
-  $('#strip').querySelectorAll('i').forEach((x) => x.remove());
+  $('#strip').querySelectorAll('i,u').forEach((x) => x.remove());
   for (const [a, b] of IV) {
     const i = document.createElement('i');
     i.style.left = (a / d * 100) + '%'; i.style.width = (Math.max(0.05, b - a) / d * 100) + '%';
     $('#strip').append(i);
   }
-  $('#count').innerHTML = IV.length ? `<span class="on">Приглушено місць: ${IV.length}</span>` : 'Матів не знайдено';
+  if (UNTIL >= 0) {   // неперевірена частина
+    const u = document.createElement('u');
+    u.style.left = Math.min(100, UNTIL / d * 100) + '%'; u.style.right = '0';
+    $('#strip').append(u);
+  }
+  $('#count').innerHTML = IV.length ? `<span class="on">Приглушено місць: ${IV.length}</span>` : (UNTIL >= 0 ? 'Шукаю мати…' : 'Матів не знайдено');
 }
 function setHead(t) { const d = DUR || 1; $('#head').style.left = Math.min(100, t / d * 100) + '%'; }
 function stripSeek(fn) {
   const go = (e) => { const r = $('#strip').getBoundingClientRect(); const x = (e.touches ? e.touches[0].clientX : e.clientX) - r.left; if (DUR) fn(Math.max(0, Math.min(1, x / r.width)) * DUR); };
   $('#strip').addEventListener('click', go);
 }
-function flag(on) { $('#flag').classList.toggle('show', on); }
+function flag(state) {
+  $('#flag').classList.toggle('show', !!state);
+  $('#flag').textContent = state === 'check' ? 'перевіряю звук…' : 'приглушено';
+}
 
-// ---------------------------------------------------------------- режим YouTube: плеєр YouTube + приглушення за таймкодами
-function startYouTube(p) {
-  // пошкоджене посилання не повинно лишати порожню сторінку
-  try { IV = decodeIntervals(p.get('m') || ''); } catch { IV = []; note('Посилання пошкоджене: мати не глушитимуться. Відскануйте QR-код ще раз.', true); }
-  DUR = Number(p.get('d')) || 0;
-  let title = '';
-  try { if (p.get('t')) { const b = p.get('t').replace(/-/g, '+').replace(/_/g, '/'); title = decodeURIComponent(escape(atob(b + '==='.slice((b.length + 3) % 4)))); } } catch { title = ''; }
-  if (title) { $('#title').textContent = title; document.title = title + ' - Clean Video'; }
-  $('#mode').textContent = 'Плеєр YouTube';
-  drawStrip();
+// ---------------------------------------------------------------- плеєр YouTube + приглушення за таймкодами
+function youtubePlayer(vid, start) {
   window.onYouTubeIframeAPIReady = () => {
     const player = new YT.Player('yt', {
-      videoId: p.get('v'),
+      videoId: vid,
       host: 'https://www.youtube.com',
-      playerVars: { playsinline: 1, rel: 0, origin: location.origin, start: Number(p.get('s')) || 0 },
+      playerVars: { playsinline: 1, rel: 0, origin: location.origin, start: start || 0 },
       events: {
         onReady: () => { DUR = DUR || player.getDuration(); drawStrip(); loop(); },
         onError: (e) => {
@@ -121,10 +129,10 @@ function startYouTube(p) {
       const muted = player.isMuted ? player.isMuted() : false;
       if (muted && !ourMute) userMuted = true;          // людина сама вимкнула звук - не вмикаємо
       if (!muted && userMuted) userMuted = false;
-      const want = inMute(IV, t);
-      if (want && !muted) { player.mute(); ourMute = true; }
-      else if (!want && ourMute) { if (!userMuted) player.unMute(); ourMute = false; }
-      flag(want);
+      const state = muteState(t);
+      if (state && !muted) { player.mute(); ourMute = true; }
+      else if (!state && ourMute) { if (!userMuted) player.unMute(); ourMute = false; }
+      flag(state);
       setTimeout(loop, 25);
     }
     window.__cvPlayer = player;
@@ -135,48 +143,96 @@ function startYouTube(p) {
   document.head.append(s);
 }
 
-// ---------------------------------------------------------------- режим Wi-Fi: відео з ноутбука
+// ---------------------------------------------------------------- режим YouTube за публічним посиланням
+function startPublic(p) {
+  try { IV = decodeIntervals(p.get('m') || ''); } catch { IV = []; note('Посилання пошкоджене: мати не глушитимуться. Відскануйте QR-код ще раз.', true); }
+  DUR = Number(p.get('d')) || 0;
+  let title = '';
+  try { if (p.get('t')) { const b = p.get('t').replace(/-/g, '+').replace(/_/g, '/'); title = decodeURIComponent(escape(atob(b + '==='.slice((b.length + 3) % 4)))); } } catch { title = ''; }
+  if (title) { $('#title').textContent = title; document.title = title + ' - Clean Video'; }
+  $('#mode').textContent = 'Плеєр YouTube';
+  drawStrip();
+  youtubePlayer(p.get('v'), Number(p.get('s')) || 0);
+}
+
+// ---------------------------------------------------------------- режим Wi-Fi: усе з ноутбука
+function loadScript(src) { return new Promise((ok, bad) => { const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = bad; document.head.append(s); }); }
+
 async function startLan() {
   const id = location.pathname.split('/').pop();
   const k = new URLSearchParams(location.search).get('k');
-  let info;
-  try {
-    const r = await fetch(`/api/${encodeURIComponent(id)}?k=${encodeURIComponent(k)}`);
-    if (!r.ok) throw new Error(r.status === 403 ? 'Посилання застаріло. Відскануйте QR-код у програмі ще раз.' : 'Ноутбук відповів помилкою ' + r.status);
-    info = await r.json();
-  } catch (e) {
-    note(esc(e.message || 'Немає зв\'язку з ноутбуком. Перевірте, що телефон і ноутбук в одній мережі Wi-Fi і програма відкрита.'), true);
-    return;
-  }
-  $('#title').textContent = info.title; document.title = info.title + ' - Clean Video';
-  $('#mode').textContent = info.clean ? 'З ноутбука, очищений файл' : 'З ноутбука';
-  IV = info.intervals || []; DUR = info.duration || 0;
-  drawStrip();
-  const v = document.createElement('video');
-  v.controls = true; v.playsInline = true; v.preload = 'metadata';
-  v.src = info.video;
-  $('#yt').replaceWith(v);
-  v.addEventListener('loadedmetadata', () => { DUR = DUR || v.duration; drawStrip(); });
-  v.addEventListener('error', () => note('Телефон не може відтворити цей файл (кодек). На ноутбуці скачайте відео з якістю «Для телефона».', true));
-  // якщо очищеного файлу ще немає, приглушуємо на льоту, як у програмі;
-  // звук, вимкнений людиною, не вмикаємо
-  let ours = false, userMuted = false, lastSet = false;
-  v.addEventListener('volumechange', () => { if (v.muted !== lastSet) userMuted = v.muted; });
-  (function tick() {
-    setHead(v.currentTime);
-    if (!info.clean) {
-      const want = inMute(IV, v.currentTime);
-      if (want !== ours) { lastSet = want || userMuted; v.muted = lastSet; ours = want; }
-      flag(want);
+  const api = `/api/${encodeURIComponent(id)}?k=${encodeURIComponent(k)}`;
+  let info = null, started = false, fails = 0;
+  const apply = (x) => {
+    info = x;
+    IV = x.intervals || []; UNTIL = x.analyzedUntil == null ? -1 : x.analyzedUntil; DUR = x.duration || DUR;
+    $('#title').textContent = x.title || 'Clean Video'; document.title = (x.title || 'Clean Video') + ' - Clean Video';
+    drawStrip();
+    const st = x.status === 'error' ? `Помилка на ноутбуці: ${esc(x.stage || '')}` : x.live ? esc(x.stage || 'Готую…') : '';
+    $('#mode').innerHTML = st;
+  };
+  async function poll() {
+    try {
+      const r = await fetch(api, { cache: 'no-store' });
+      if (r.status === 403) { note('Посилання застаріло. Відскануйте QR-код у програмі ще раз.', true); return; }
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      fails = 0;
+      apply(await r.json());
+      if (!started) tryStart();
+    } catch (e) {
+      if (++fails === 3) note('Немає зв\'язку з ноутбуком. Перевірте, що телефон і ноутбук в одній мережі Wi-Fi і програма відкрита.', true);
     }
-    requestAnimationFrame(tick);
-  })();
-  stripSeek((t) => { v.currentTime = Math.max(0, t - 2); v.play().catch(() => {}); });
+    if (!info || info.live || UNTIL >= 0 || !started) setTimeout(poll, info && !info.live ? 4000 : 2000);
+  }
+  async function tryStart() {
+    if (info.yt) { started = true; note(''); youtubePlayer(info.yt); return; }
+    if (info.hls) {
+      const r = await fetch(info.hls, { cache: 'no-store' }).catch(() => null);
+      const txt = r && r.ok ? await r.text() : '';
+      if ((txt.match(/#EXTINF/g) || []).length < 2) { note('Готую відео: ще кілька секунд…'); return; }
+      started = true; note('');
+      return playVideo(info.hls, true);
+    }
+    if (info.video) { started = true; note(''); return playVideo(info.video, false); }
+    if (info.status === 'error') note('Не вдалося скачати відео. Подробиці в програмі на ноутбуці.', true);
+    else note('Готую відео…');
+  }
+  async function playVideo(src, hls) {
+    const v = document.createElement('video');
+    v.controls = true; v.playsInline = true; v.preload = 'auto';
+    $('#yt').replaceWith(v);
+    if (hls) {
+      if (!window.Hls) { try { await loadScript('/static/hls.min.js'); } catch { } }
+      if (window.Hls && Hls.isSupported()) {
+        // відео ще дописується (плейлист типу EVENT): починаємо з початку, а не з «живого» краю
+        const h = new Hls({ startPosition: 0, maxBufferLength: 60, liveDurationInfinity: false });
+        h.loadSource(src); h.attachMedia(v);
+        h.on(Hls.Events.ERROR, (_e, d) => { if (d.fatal) { if (d.type === Hls.ErrorTypes.NETWORK_ERROR) h.startLoad(); else if (d.type === Hls.ErrorTypes.MEDIA_ERROR) h.recoverMediaError(); } });
+        window.__cvHls = h;
+      } else v.src = src;
+    } else v.src = src;
+    v.addEventListener('loadedmetadata', () => { if (isFinite(v.duration)) DUR = DUR || v.duration; drawStrip(); });
+    v.addEventListener('error', () => { if (!hls) note('Телефон не може відтворити цей файл (кодек). На ноутбуці скачайте відео з якістю 720p чи 1080p.', true); });
+    // приглушуємо мати й неперевірене; звук, вимкнений людиною, не вмикаємо
+    let ours = null, userMuted = false, lastSet = false;
+    v.addEventListener('volumechange', () => { if (v.muted !== lastSet) userMuted = v.muted; });
+    (function tick() {
+      setHead(v.currentTime);
+      const state = info.clean ? null : muteState(v.currentTime);
+      if (state !== ours) { lastSet = !!state || userMuted; v.muted = lastSet; ours = state; }
+      else if (state && !v.muted) { lastSet = true; v.muted = true; }   // на маті й неперевіреному звук не вмикається
+      flag(state);
+      requestAnimationFrame(tick);
+    })();
+    stripSeek((t) => { v.currentTime = Math.max(0, t - 2); v.play().catch(() => {}); });
+    window.__cvVideo = v;
+  }
+  poll();
 }
 
 // ---------------------------------------------------------------- старт
 const hp = new URLSearchParams(location.hash.slice(1));
-if (hp.get('v')) startYouTube(hp);
+if (hp.get('v')) startPublic(hp);
 else if (location.pathname.startsWith('/w/')) startLan();
 else note('Відкрийте цю сторінку, відсканувавши QR-код у програмі Clean Video на ноутбуці.');
 </script>

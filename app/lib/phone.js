@@ -56,11 +56,11 @@ function stream(res, file, opts) {
   pipeline(fs.createReadStream(file, opts), res, () => {});
 }
 
-function sendFile(req, res, file) {
+function sendFile(req, res, file, forceType) {
   let st;
   try { st = fs.statSync(file); } catch { res.writeHead(404); return res.end(); }
   if (!st.isFile()) { res.writeHead(404); return res.end(); }
-  const type = TYPES[path.extname(file).toLowerCase()] || 'application/octet-stream';
+  const type = forceType || TYPES[path.extname(file).toLowerCase()] || 'application/octet-stream';
   const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
   // "bytes=-" і кілька діапазонів ігноруємо: віддаємо файл цілком (RFC 9110)
   if (range && (range[1] !== '' || range[2] !== '')) {
@@ -90,19 +90,53 @@ function startServer({ token, getJob, log, port = 8765 }) {
   function handle(req, res) {
     let u;
     try { u = new URL(req.url, 'http://x'); } catch { res.writeHead(400); return res.end(); }
-    const [, kind, rawId] = u.pathname.split('/');
+    const parts = u.pathname.split('/');
+    // бібліотека для HLS (публічний код, без токена)
+    if (u.pathname === '/static/hls.min.js') {
+      let f; try { f = require.resolve('hls.js/dist/hls.min.js'); } catch { res.writeHead(404); return res.end(); }
+      res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'public, max-age=86400' });
+      return res.end(fs.readFileSync(f));
+    }
+    // HLS: токен у шляху, щоб відносні адреси шматків у плейлисті його зберігали
+    if (parts[1] === 'h') {
+      const [, , k, hid, name] = parts;
+      if (!okToken(k)) { res.writeHead(403); return res.end(); }
+      if (!/^(index\.m3u8|s\d{5}\.ts)$/.test(name || '')) { res.writeHead(404); return res.end(); }
+      let jid = ''; try { jid = decodeURIComponent(hid || ''); } catch { res.writeHead(400); return res.end(); }
+      const job = getJob(jid);
+      const dir = job && job.hlsDir;
+      if (!dir) { res.writeHead(404); return res.end(); }
+      const f = path.join(dir, name);
+      if (name.endsWith('.m3u8')) {
+        let txt; try { txt = fs.readFileSync(f); } catch { res.writeHead(404); return res.end(); }
+        // EXT-X-START: вбудований плеєр HLS (iPhone) інакше почав би з кінця вже скачаного
+        const body = String(txt).replace(/^#EXTM3U\r?\n/, (m) => (/#EXT-X-START/.test(txt) ? m : m + '#EXT-X-START:TIME-OFFSET=0\n'));
+        res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl', 'Cache-Control': 'no-store' });
+        return res.end(body);
+      }
+      return sendFile(req, res, f, 'video/mp2t');
+    }
+    const [, kind, rawId] = parts;
     let id = '';
     try { id = decodeURIComponent(rawId || ''); } catch { res.writeHead(400); return res.end(); }
     if (!['w', 'api', 'v'].includes(kind) || !id) { res.writeHead(404); return res.end('Clean Video'); }
     if (!okToken(u.searchParams.get('k'))) { res.writeHead(403); return res.end('forbidden'); }
     const job = getJob(id);
     if (!job) { res.writeHead(404); return res.end('not found'); }
-    if (kind === 'w') { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' }); return res.end(page); }
+    // плеєр YouTube вимагає Referer; для іншого сайту браузер передає лише адресу ноутбука, без токена
+    if (kind === 'w') { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'strict-origin-when-cross-origin' }); return res.end(page); }
     if (kind === 'api') {
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-      return res.end(JSON.stringify({ title: job.title, duration: job.duration, clean: job.clean, intervals: job.clean ? [] : job.intervals,
-        video: `/v/${encodeURIComponent(id)}?k=${encodeURIComponent(token)}` }));
+      const e = encodeURIComponent(id), k = encodeURIComponent(token);
+      return res.end(JSON.stringify({
+        title: job.title, duration: job.duration, clean: job.clean, intervals: job.clean ? [] : job.intervals,
+        status: job.status, stage: job.stage, pct: job.pct, live: job.live, analyzedUntil: job.analyzedUntil,
+        yt: job.yt || null,
+        hls: job.hlsDir ? `/h/${k}/${e}/index.m3u8` : null,
+        video: job.file ? `/v/${e}?k=${k}` : null,
+      }));
     }
+    if (!job.file) { res.writeHead(404); return res.end(); }
     log && log('phone: stream', id, req.headers.range || 'full');
     return sendFile(req, res, job.file);
   }

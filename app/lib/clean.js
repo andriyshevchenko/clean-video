@@ -120,6 +120,83 @@ async function analyze({ t, fetcher, key, settings, file, workDir, signal, onPro
   return { transcript, hits, info };
 }
 
+// ---------------------------------------------------------------- пошук матів під час скачування
+// Звук приходить поступово (audio.pcm росте), тому шматки малі на початку: 20 с, 40 с, 2 хв, 4, 8, далі по 10.
+// Так перші таймкоди готові вже за кілька секунд після старту.
+function liveBounds(i) {
+  const head = [0, 20, 60, 180, 420, 900];
+  if (i + 1 < head.length) return [head[i], head[i + 1]];
+  const k = i - (head.length - 1);
+  return [900 + k * CHUNK, 900 + (k + 1) * CHUNK];
+}
+
+// isDone() - скачування завершилось; onUpdate({ words, hits, until, final })
+async function analyzeLive({ t, fetcher, key, settings, pcm, bps, workDir, isDone, signal, onUpdate, onWait, register }) {
+  if (!key) throw new Error('Додайте ключ Groq у налаштуваннях.');
+  fs.mkdirSync(workDir, { recursive: true });
+  const model = settings.model || 'whisper-large-v3-turbo';
+  const lang = settings.language || 'auto';
+  const words = [];
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const size = () => { try { return fs.statSync(pcm).size; } catch { return 0; } };
+  for (let i = 0; ; i++) {
+    const [lo, hi] = liveBounds(i);
+    const from = Math.max(0, lo - PRE), to = hi + OVERLAP;
+    // чекаємо, доки звуку вистачить на шматок (або скачування закінчиться)
+    while (size() < to * bps && !isDone()) {
+      if (signal && signal.aborted) throw new groq.GroqError('Зупинено', 'abort');
+      await sleep(700);
+    }
+    const have = size();
+    const last = isDone() && have < to * bps;
+    if (have <= lo * bps + bps / 2) break;   // звук закінчився
+    const end = Math.min(have, to * bps);
+    const start0 = Math.floor(from * bps / 2) * 2;
+    const raw = path.join(workDir, `live_${i}.raw`), flac = path.join(workDir, `live_${i}.flac`);
+    const cache = path.join(workDir, `live_${i}.json`);
+    const meta = { model, lang, prompt: settings.prompt || '', from, to: end / bps };
+    let res = null;
+    try { const c = JSON.parse(fs.readFileSync(cache, 'utf8')); if (['model', 'lang', 'prompt', 'from'].every((x) => c[x] === meta[x]) && c.to >= meta.to) res = c; } catch { }
+    if (!res) {
+      const fd = fs.openSync(pcm, 'r');
+      const buf = Buffer.alloc(Math.floor((end - start0) / 2) * 2);
+      fs.readSync(fd, buf, 0, buf.length, start0);
+      fs.closeSync(fd);
+      fs.writeFileSync(raw, buf);
+      const p = run(t.ffmpeg, ['-y', '-v', 'error', '-f', 's16le', '-ar', '16000', '-ac', '1', '-i', raw, '-c:a', 'flac', flac]);
+      register && register(p.child);
+      const r = await p.done;
+      fs.rmSync(raw, { force: true });
+      if (signal && signal.aborted) { fs.rmSync(flac, { force: true }); throw new groq.GroqError('Зупинено', 'abort'); }
+      if (r.code) throw new Error('ffmpeg не зміг підготувати звук: ' + r.lines.slice(-2).join(' '));
+      try {
+        res = { ...meta, ...(await groq.transcribe(fetcher, key, flac, { model, language: lang, prompt: settings.prompt, signal, onWait })) };
+        fs.writeFileSync(cache, JSON.stringify(res));
+      } finally { fs.rmSync(flac, { force: true }); }
+    }
+    const ownHi = last ? Infinity : hi;
+    for (const wd of res.words || []) {
+      const s = from + Number(wd.start), e = from + Number(wd.end);
+      if (!isFinite(s) || !isFinite(e)) continue;
+      const mid = (s + Math.max(e, s)) / 2;
+      if (!(mid >= lo && mid < ownHi)) continue;
+      words.push({ w: String(wd.word || '').trim(), s: round(s), e: round(Math.max(e, s + 0.05)) });
+    }
+    const hits = detect(words, settings);
+    const until = last ? Infinity : hi;
+    fs.writeFileSync(path.join(workDir, 'transcript.json'), JSON.stringify({ duration: last ? end / bps : null, model, lang, words, partial: !last }));
+    fs.writeFileSync(path.join(workDir, 'hits.json'), JSON.stringify(hits));
+    onUpdate && onUpdate({ words, hits, until, final: last });
+    if (last) break;
+  }
+  const hits = detect(words, settings);
+  const dur = size() / bps;
+  fs.writeFileSync(path.join(workDir, 'transcript.json'), JSON.stringify({ duration: dur, model, lang, words }));
+  fs.writeFileSync(path.join(workDir, 'hits.json'), JSON.stringify(hits));
+  onUpdate && onUpdate({ words, hits, until: Infinity, final: true });
+  return { words, hits, duration: dur };
+}
+
 const round = (x) => Math.round(x * 1000) / 1000;
 
 function detect(words, settings) {
@@ -267,4 +344,4 @@ async function render({ t, settings, file, hits, signal, onProgress, register })
   return { out, intervals: iv };
 }
 
-module.exports = { analyze, render, detect, intervals, probe, killTree };
+module.exports = { analyze, analyzeLive, liveBounds, render, detect, intervals, probe, killTree };

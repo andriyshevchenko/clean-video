@@ -26,9 +26,10 @@
     <form id="addForm" class="url-row" autocomplete="off">
       <input id="url" type="text" spellcheck="false" placeholder="https://www.youtube.com/watch?v=…">
       <div class="seg" id="quality" role="radiogroup" aria-label="Якість">
-        <button type="button" data-v="max" role="radio">Найкраща</button>
-        <button type="button" data-v="phone" role="radio">Для телефона</button>
-        <button type="button" data-v="audio" role="radio">Лише звук</button>
+        <button type="button" data-v="max" role="radio" title="Найвища якість YouTube (до 4K, AV1/VP9), файл MKV">Найкраща</button>
+        <button type="button" data-v="phone" role="radio" title="До 1080p, H.264, файл MP4: грає на будь-якому пристрої">1080p</button>
+        <button type="button" data-v="720" role="radio" title="До 720p, H.264, файл MP4: удвічі менше місця за 1080p">720p</button>
+        <button type="button" data-v="audio" role="radio" title="Лише звукова доріжка, M4A">Лише звук</button>
       </div>
       <button class="ghost phone-btn" id="phoneAddBtn" type="button" title="Скачати лише звук, знайти мати й показати QR-код для телефона">На телефон</button>
       <button class="primary" id="addBtn" type="submit">Скачати</button>
@@ -169,6 +170,9 @@
       <h3>Перегляд на телефоні</h3>
       <p class="hint">Відео з YouTube грають у плеєрі YouTube прямо з інтернету, з ноутбука нічого не передається. Відео лише для спонсорів, приватні й власні файли телефон бере з ноутбука через Wi-Fi: телефон і ноутбук мають бути в одній мережі.</p>
       <label class="switch"><input type="checkbox" id="sLan"><span></span>Дозволити перегляд з ноутбука через Wi-Fi</label>
+      <div class="field"><span>Якість, коли відео йде з ноутбука</span>
+        <div class="seg small" id="sPhoneH"><button type="button" data-v="720">720p</button><button type="button" data-v="1080">1080p</button></div>
+        <small>720p скачується вдвічі швидше, тож дивитися можна раніше, і на екрані телефона виглядає майже так само.</small></div>
       <small class="hint" id="lanInfo"></small>
       <label class="field"><span>Додатковий запас для плеєра YouTube: <b id="ytPadVal"></b></span>
         <input type="range" id="sYtPad" min="0" max="300" step="10"><small>Плеєр YouTube повідомляє час із затримкою, тому приглушення починається трохи раніше.</small></label>

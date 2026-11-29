@@ -10,6 +10,7 @@ const groq = require('./lib/groq');
 const clean = require('./lib/clean');
 const updater = require('./lib/updater');
 const phone = require('./lib/phone');
+const stream = require('./lib/stream');
 
 // ---------------------------------------------------------------- папки: спільна папка даних для всіх копій програми
 const os = require('os');
@@ -58,7 +59,7 @@ const DEFAULTS = {
   account: 'firefox', cookiesFile: '', quality: 'max', outDir: path.join(app.getPath('videos'), 'YouTube'),
   careful: true, pot: true, proxy: '', autoClean: true,
   mild: false, customWords: '', padBefore: 60, padAfter: 60, replaceWith: 'silence', cleanFormat: 'mp4', phoneCompat: false,
-  lan: true, ytPad: 120, channels: [], phoneToken: '', lanPort: 0,
+  lan: true, ytPad: 120, channels: [], phoneToken: '', lanPort: 0, phoneHeight: 720,
 };
 let settings = { ...DEFAULTS };
 try {
@@ -83,6 +84,15 @@ const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 let jobs = [];
 try { jobs = JSON.parse(fs.readFileSync(P.jobs, 'utf8')); } catch { }
 for (const j of jobs) if (['downloading', 'analyzing', 'rendering', 'queued', 'waiting'].includes(j.status)) { j.status = j.source ? 'stopped' : 'error'; j.stage = 'Перервано закриттям програми'; }
+for (const j of jobs) if (j.live) { j.live = false; j.analyzedUntil = j.analyzed ? -1 : 0; }
+// шматки HLS і сирий звук потрібні лише під час потокового перегляду: прибираємо після перезапуску
+for (const j of jobs) {
+  const wd = path.join(P.work, j.id);
+  try { fs.rmSync(path.join(wd, 'hls'), { recursive: true, force: true }); fs.rmSync(path.join(wd, 'audio.pcm'), { force: true }); } catch { }
+  if (j.hlsDir) delete j.hlsDir;
+  if (j.partFile) { try { fs.rmSync(j.partFile, { force: true }); } catch { } delete j.partFile; }   // недописаний файл після закриття програми
+  j.streaming = false;
+}
 const running = new Map();   // id -> { children:Set, abort:AbortController, stopped }
 let win;
 let upd = { get: () => ({ state: 'idle' }), install: () => false, check: () => {} };
@@ -153,6 +163,81 @@ async function pump(q) {
 const isEmbeddable = (embed, avail) => embed !== 'False' && !['subscriber_only', 'premium_only', 'needs_auth', 'private'].includes(avail);
 
 // ---------------------------------------------------------------- скачування
+// «Дивитися відразу»: скачування потоком + пошук матів по ходу. Телефон грає вже скачане,
+// неперевірені місця йдуть без звуку. Якщо потік не піде з самого початку - звичайне скачування.
+const safeName = (s) => String(s || 'video').replace(/[<>:"/\\|?*\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').trim().replace(/[. ]+$/, '').slice(0, 150) || 'video';
+const fmtT = (sec) => { sec = Math.max(0, Math.floor(sec || 0)); const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), x = sec % 60; return (h ? h + ':' + String(m).padStart(2, '0') : String(m)) + ':' + String(x).padStart(2, '0'); };
+async function streamBody(job, r, t, proxy) {
+  const audioOnly = job.embeddable !== false;
+  const height = Number(settings.phoneHeight) || 720;
+  let outFile = path.join(settings.outDir, `${safeName(job.title)}${job.vid ? ` [${job.vid}]` : ''}.${audioOnly ? 'm4a' : 'mp4'}`);
+  for (let n = 2; fs.existsSync(outFile) && n < 100; n++) outFile = outFile.replace(/( \(\d+\))?(\.\w+)$/, ` (${n})$2`);   // не перезаписуємо наявний файл
+  const wd = workDir(job);
+  fs.mkdirSync(wd, { recursive: true });
+  // кеш розпізнаних шматків (live_N.json) лишаємо: повтор не платить Groq удруге
+  for (const f of ['hits.json', 'transcript.json']) fs.rmSync(path.join(wd, f), { force: true });
+  update(job, { status: 'downloading', live: true, streaming: !audioOnly, analyzedUntil: 0, analyzed: false, quality: audioOnly ? 'audio' : String(height),
+    stage: 'Починаю скачування…', pct: 0, error: null, mutedWords: 0, marks: [], partFile: outFile.replace(/(\.\w+)$/, '.part$1') });
+  const ytArgs = stream.streamArgs(yt.baseArgs(t, settings, { proxy, profile: P.profile }), { audioOnly, height });
+  log('job', job.id, 'stream >', ytArgs.join(' ').replace(t.bin, '<bin>'), job.url);
+  let seconds = 0, until = 0, finished = false, lastUi = 0;
+  const show = () => {
+    const now = Date.now();
+    if (now - lastUi < 700) return;
+    lastUi = now;
+    const dur = job.duration || 0;
+    const parts = [`${audioOnly ? 'Звук' : 'Відео'}: скачано ${fmtT(seconds)}${dur ? ' з ' + fmtT(dur) : ''}`];
+    parts.push(until === -1 ? 'мати перевірено' : `мати перевірено до ${fmtT(until)}`);
+    update(job, { pct: dur ? Math.min(100, seconds / dur * 100) : 0, stage: parts.join(', ') });
+  };
+  // окрема «стоп-кнопка» аналізу: зупиняється і разом із завданням, і коли скачування не вдалося
+  const anAbort = new AbortController();
+  const anSignal = AbortSignal.any([r.abort.signal, anAbort.signal]);
+  const st = stream.start({ t, ytArgs, url: job.url, workDir: wd, outFile, audioOnly, register: (c) => r.children.add(c),
+    onProgress: ({ seconds: s2 }) => { seconds = s2; show(); }, onLine: (l) => log('job', job.id, l) });
+  update(job, { hlsDir: audioOnly ? null : st.hlsDir });
+  let anErr = null;
+  const an = clean.analyzeLive({ t, fetcher, key: settings.groqKey, settings, pcm: st.pcm, bps: stream.PCM_BPS, workDir: wd,
+    isDone: () => finished, signal: anSignal, register: (c) => r.children.add(c),
+    onWait: (sec, code) => update(job, { stage: code === 429 ? `Ліміт безкоштовного Groq: чекаю ${sec} с (неперевірене йде без звуку)` : `Groq зайнятий, повтор через ${sec} с` }),
+    onUpdate: ({ hits, until: u }) => {
+      until = u === Infinity ? -1 : u;
+      update(job, { analyzedUntil: until, hitCount: hits.length, mutedWords: hits.filter((h) => h.on).length, marks: marksFor(job, hits) });
+      lastUi = 0; show();
+    } }).catch((e) => { anErr = e; });
+  const cleanupPcm = () => { try { fs.rmSync(st.pcm, { force: true }); } catch { } };
+  let res;
+  try { res = await st.done; } finally { finished = true; }
+  if (r.stopped) { anAbort.abort(); await an; cleanupPcm(); return update(job, { status: 'stopped', live: false, stage: 'Зупинено.' }); }
+  const dur = job.duration || 0;
+  const short = res.ok && dur > 30 && seconds < dur - 5;
+  if (!res.ok || res.truncated || short) {
+    anAbort.abort(); await an; cleanupPcm();
+    if (res.outFile) { try { fs.rmSync(res.outFile, { force: true }); } catch { } }
+    log('job', job.id, 'stream failed after', seconds.toFixed(1), 's', res.error || '', res.truncated ? 'truncated' : '', short ? 'short' : '');
+    if (seconds < 5 && !res.error) {   // потік навіть не почався - пробуємо звичайне скачування
+      update(job, { live: false, hlsDir: null, streamFailed: true, stage: 'Потокове скачування не вдалося, качаю звичайним способом…' });
+      return 'fallback';
+    }
+    const why = res.error || (res.truncated || short ? `Скачування обірвалося на ${fmtT(seconds)}${dur ? ' з ' + fmtT(dur) : ''}. Натисніть «Повторити».` : yt.explain(res.ytLines.concat(res.ffLines), 1));
+    return update(job, { status: 'error', live: false, error: why, stage: '' });
+  }
+  // файл уже в бібліотеці: прив'язуємо його до завдання одразу, ще до кінця аналізу, щоб синхронізація не створила дубль
+  const dup = jobs.filter((x) => x !== job && x.source && library.norm(x.source) === library.norm(res.outFile) && !ACTIVE_ST.includes(x.status));
+  if (dup.length) { jobs = jobs.filter((x) => !dup.includes(x)); dup.forEach((x) => send('removed', x.id)); }
+  update(job, { source: res.outFile, inLib: inDir(res.outFile, settings.outDir), partFile: null });
+  await an;
+  cleanupPcm();
+  const ok = !anErr;
+  update(job, { live: false, status: 'downloaded', pct: 100, analyzed: ok, analyzedUntil: ok ? -1 : until,
+    stage: ok ? '' : 'Скачано, але пошук матів не завершився: ' + (anErr.message || anErr) });
+  log('job', job.id, 'stream done', res.outFile, ok ? 'analyzed' : 'analysis failed: ' + (anErr && anErr.message));
+  syncLibrary();
+  if (!job.watchNow) send('phone-ready', job.id);
+  // пошук матів не вдався (наприклад, ліміт Groq) - повторюємо звичайним способом по готовому файлу
+  if (!ok && !(anErr && anErr.kind === 'auth')) setImmediate(() => { update(job, { status: 'waiting', stage: 'Чекає на пошук матів' }); enqueue('clean', job.id, { analyzeOnly: true }); });
+}
+
 async function doDownload(job) {
   const r = track(job.id);
   try { return await downloadBody(job, r); } finally { untrack(job.id, r); }
@@ -177,6 +262,10 @@ async function downloadBody(job, r) {
     update(job, { vid, title, thumb: thumb !== 'NA' ? thumb : null, duration: Number(dur) || 0, embeddable, availability: avail,
       quality: embeddable ? 'audio' : 'phone', phoneChecked: true });
     log('job', job.id, 'phone probe', embed, avail, '->', job.quality);
+  }
+  if (job.phone && settings.lan && !job.streamFailed && settings.groqKey) {
+    const res = await streamBody(job, r, t, proxy);
+    if (res !== 'fallback') return;
   }
   const args = yt.downloadArgs(t, settings, { proxy, profile: P.profile }, job.url, job);
   log('job', job.id, 'download >', 'yt-dlp', args.join(' ').replace(t.bin, '<bin>'));
@@ -469,12 +558,23 @@ H('job:add-url', ({ url, quality, autoClean, liveFromStart, waitLive, phone: for
   const vid = vidOf(url);
   const same = jobs.filter((j) => j.url === url || (vid && (j.vid === vid || vidOf(j.url) === vid)));
   if (same.some((j) => ACTIVE_ST.includes(j.status) && !!j.phone === !!forPhone)) return { ok: false, message: forPhone ? 'Це відео вже готується для телефона.' : 'Це відео вже в черзі.' };
-  if (forPhone) { const ready = same.find((j) => j.analyzed && j.source && fs.existsSync(j.source)); if (ready) return { ok: true, id: ready.id, existing: true }; }
+  if (forPhone) {
+    const ready = same.find((j) => j.analyzed && j.source && fs.existsSync(j.source));
+    if (ready) return { ok: true, id: ready.id, existing: true };
+    // відео вже скачане, але ще не перевірене: не качаємо вдруге, лише шукаємо мати
+    const have = same.find((j) => j.source && fs.existsSync(j.source) && !ACTIVE_ST.includes(j.status));
+    if (have && settings.groqKey) {
+      update(have, { phone: true, status: 'waiting', stage: 'Чекає на пошук матів', error: null });
+      enqueue('clean', have.id, { analyzeOnly: true });
+      return { ok: true, id: have.id, watchNow: !!settings.lan && phone.lanAddresses().length > 0 };
+    }
+  }
   if (forPhone && !settings.groqKey) return { ok: false, message: 'Щоб глушити мати на телефоні, спершу додайте ключ Groq.' };
   const job = { id: newId(), kind: 'yt', url, title: url, quality: quality || settings.quality, autoClean: forPhone ? true : !!autoClean, phone: !!forPhone,
     liveFromStart: !!liveFromStart, waitLive: !!waitLive, status: 'queued', stage: 'У черзі', pct: 0, createdAt: Date.now() };
+  job.watchNow = !!forPhone && !!settings.lan && phone.lanAddresses().length > 0;
   jobs.unshift(job); update(job, {}); enqueue('dl', job.id);
-  return { ok: true, id: job.id };
+  return { ok: true, id: job.id, watchNow: job.watchNow };
 });
 H('job:add-files', async (files) => {
   if (!files || !files.length) {
@@ -508,7 +608,7 @@ H('job:clean', (id) => {
 H('job:retry', (id) => {
   const job = jobs.find((j) => j.id === id);
   if (!job) return { ok: false };
-  if (job.kind === 'yt' && !(job.source && fs.existsSync(job.source))) { update(job, { status: 'queued', stage: 'У черзі', error: null }); enqueue('dl', id); }
+  if (job.kind === 'yt' && !(job.source && fs.existsSync(job.source))) { update(job, { status: 'queued', stage: 'У черзі', error: null, streamFailed: false }); enqueue('dl', id); }
   else {
     if (!settings.groqKey) return { ok: false, message: 'Спершу додайте ключ Groq у налаштуваннях.' };
     update(job, { status: 'waiting', stage: 'Чекає на очищення', error: null }); enqueue('clean', id, { analyzeOnly: !!job.phone });
@@ -605,9 +705,26 @@ H('update:install', (force) => {
 let lan = { server: null, port: 0 };
 function phoneJob(id) {
   const j = jobs.find((x) => x.id === id);
-  if (!j || !j.source || !fs.existsSync(j.source)) return null;
+  if (!j) return null;
+  const hasSource = !!(j.source && fs.existsSync(j.source));
+  if (!hasSource && !j.phone) return null;
   const hasClean = !!(j.clean && fs.existsSync(j.clean));
-  return { title: j.title, duration: j.duration || 0, file: hasClean ? j.clean : j.source, clean: hasClean, intervals: clean.intervals(readHits(j), settings) };
+  const audioOnly = hasSource ? /\.(m4a|mp3|opus|wav|flac|ogg)$/i.test(j.source) : j.embeddable !== false;
+  const hlsDir = j.hlsDir && fs.existsSync(path.join(j.hlsDir, 'index.m3u8')) ? j.hlsDir : null;
+  // поки йде аналіз, телефон бере ще й таймкоди з запасом для плеєра YouTube
+  const extra = audioOnly && j.vid ? Number(settings.ytPad) || 0 : 0;
+  const iv = clean.intervals(readHits(j), { ...settings, padBefore: (Number(settings.padBefore) || 0) + extra, padAfter: (Number(settings.padAfter) || 0) + extra / 2 });
+  return {
+    title: j.title, duration: j.duration || 0, status: j.status, stage: j.status === 'error' ? j.error : j.stage, pct: j.pct || 0,
+    // неперевірене глушимо лише поки програма справді перевіряє це відео; не перевірене взагалі - звук як є
+    live: !!j.live,
+    analyzedUntil: j.analyzed ? -1 : j.live ? (j.analyzedUntil || 0) : (j.phone && ACTIVE_ST.includes(j.status)) ? 0 : -1,
+    yt: audioOnly && j.vid ? j.vid : null,
+    // HLS віддаємо, доки він є: телефон, що почав дивитися під час скачування, дограє той самий потік
+    hlsDir: !audioOnly ? hlsDir : null,
+    file: hasSource && !(audioOnly && j.vid) ? (hasClean ? j.clean : j.source) : null, clean: hasClean,
+    intervals: hasClean ? [] : iv,
+  };
 }
 // сервер стартує лише при першому QR «Через ноутбук»: інакше Windows питала б про брандмауер усіх, навіть хто телефоном не користується
 let lanStarting = null;
@@ -638,12 +755,15 @@ H('phone:qr', async (id, mode) => {
   const ips = phone.lanAddresses();
   const canYt = !!j.vid;
   const hasVideoFile = !!(j.source && fs.existsSync(j.source) && !/\.(m4a|mp3|opus|wav|flac|ogg)$/i.test(j.source));
-  const canLan = !!settings.lan && !!j.source && fs.existsSync(j.source) && ips.length > 0;
+  const canLan = !!settings.lan && ips.length > 0 && ((!!j.source && fs.existsSync(j.source)) || !!j.phone);
   if (mode === 'lan' || (!mode && !(canYt && j.embeddable !== false) && canLan)) await startLan();
-  if (!mode) mode = canYt && j.embeddable !== false ? 'yt' : canLan ? 'lan' : canYt ? 'yt' : 'lan';
+  const busyNow = !!j.live || ACTIVE_ST.includes(j.status);
+  // поки відео ще качається й перевіряється, працює лише Wi-Fi: публічне посилання містить тільки готові таймкоди
+  if (!mode) mode = busyNow && canLan ? 'lan' : canYt && j.embeddable !== false ? 'yt' : canLan ? 'lan' : canYt ? 'yt' : 'lan';
   let url = null, message = '';
   if (mode === 'yt') {
     if (!canYt) message = 'Це не відео з YouTube, тож його можна дивитися лише з ноутбука через Wi-Fi.';
+    else if (busyNow) message = 'Посилання для будь-якої мережі з\'явиться, коли програма перевірить усе відео. Поки що дивіться через Wi-Fi.';
     else {
       const extra = (Number(settings.ytPad) || 0);
       const iv = clean.intervals(hits, { ...settings, padBefore: (Number(settings.padBefore) || 0) + extra, padAfter: (Number(settings.padAfter) || 0) + extra / 2 });
@@ -653,7 +773,7 @@ H('phone:qr', async (id, mode) => {
     if (!settings.lan) message = 'Перегляд через Wi-Fi вимкнено в налаштуваннях (вкладка «Телефон»).';
     else if (!lan.server) message = 'Не вдалося запустити сервер для телефона: ' + (lan.error || 'невідома помилка') + '.';
     else if (!ips.length) message = 'Ноутбук не підключений до мережі Wi-Fi чи Ethernet.';
-    else if (!j.source || !fs.existsSync(j.source)) message = 'Файл відео не знайдено на ноутбуці.';
+    else if (!j.phone && (!j.source || !fs.existsSync(j.source))) message = 'Файл відео не знайдено на ноутбуці.';
     else url = `http://${ips[0]}:${lan.port}/w/${encodeURIComponent(j.id)}?k=${settings.phoneToken}`;
   }
   let qr = null;
@@ -661,7 +781,7 @@ H('phone:qr', async (id, mode) => {
     try { qr = await require('qrcode').toDataURL(url, { errorCorrectionLevel: 'L', margin: 2, width: 440, color: { dark: '#16172aff', light: '#ffffffff' } }); }
     catch (e) { message = 'Забагато місць для приглушення, щоб вмістити їх у QR-код. Скористайтеся режимом «Через ноутбук».'; url = null; }
   }
-  return { ok: !!url, mode, url, qr, message, canYt, canLan: !!settings.lan, analyzed, hits: hits.filter((h) => h.on).length,
+  return { ok: !!url, mode, url, qr, message, canYt, canLan: !!settings.lan, analyzed, hits: hits.filter((h) => h.on).length, live: !!j.live || ACTIVE_ST.includes(j.status),
     audioOnly: !hasVideoFile, embeddable: j.embeddable, availability: j.availability, ips };
 });
 // ---- стрічка підписок і відео каналу

@@ -54,6 +54,7 @@ function initComposer() {
     if (!url) { $('#url').focus(); return; }
     const r = await api.call('job:add-url', { url, phone: true });
     if (r.ok && r.existing) { $('#url').value = ''; openQr(r.id); }
+    else if (r.ok && r.watchNow) { $('#url').value = ''; openQr(r.id, 'lan'); }
     else if (r.ok) { $('#url').value = ''; toast('Скачую звук і шукаю мати. QR-код з\'явиться сам, коли все буде готово.'); }
     else { toast(r.message, 'bad'); if (/ключ/.test(r.message)) openDrawer(true); }
   });
@@ -606,6 +607,7 @@ $('#subsList').addEventListener('click', async (e) => {
     const r = await api.call('job:add-url', act === 'phone' ? { url, phone: true } : { url, quality: quality.get(), autoClean: $('#autoClean').checked });
     if (!r.ok) { toast(r.message, 'bad'); if (/ключ/.test(r.message || '')) openDrawer(true); return; }
     if (r.existing) return openQr(r.id);
+    if (act === 'phone' && r.watchNow) return openQr(r.id, 'lan');
     toast(act === 'phone' ? 'Готую для телефона: QR-код з\'явиться сам.' : 'Додано до скачування');
     b.disabled = true;
   }
@@ -629,12 +631,16 @@ async function openQr(id, mode) {
     lines.push('Наведіть камеру телефона на код: відео відкриється в плеєрі YouTube, а програма глушитиме мати. З ноутбука нічого не передається, ноутбук можна навіть вимкнути.');
     if (r.embeddable === false || /subscriber_only|needs_auth|private/.test(r.availability || '')) lines.push('Схоже, YouTube не дасть показати це відео поза своїм сайтом. Якщо не запрацює, виберіть «Через ноутбук».');
   } else {
-    lines.push('Телефон має бути в тій самій мережі Wi-Fi, що й ноутбук, а програма відкрита. Відео йде з ноутбука, інтернет-трафік не витрачається.');
+    if (r.live) lines.push('Можна сканувати вже зараз: відео почне грати за кілька секунд, поки воно ще качається. Місця, які програма ще не перевірила, йдуть без звуку.');
+    lines.push('Телефон має бути в тій самій мережі Wi-Fi, що й ноутбук, а програма відкрита. Інтернет-трафік з ноутбука на телефон не витрачається.');
     lines.push('Якщо Windows запитає про брандмауер, дозвольте доступ. Якщо телефон не відкриває сторінку, у Windows для цієї мережі має бути вибрано «Приватна мережа».');
-    if (r.audioOnly) lines.push('Для цього відео скачано лише звук. Щоб дивитися через ноутбук, скачайте його з якістю «Для телефона».');
+    if (r.live) { /* поки відео готується, програма сама вирішить: плеєр YouTube чи файл з ноутбука */ }
+    else if (r.audioOnly && !r.canYt) lines.push('Для цього файлу є лише звук.');
+    else if (r.audioOnly) lines.push('Відео гратиме з YouTube, а ноутбук передаватиме лише таймкоди матів.');
     if (r.ips && r.ips.length > 1) lines.push('Якщо не відкривається, можливо, ноутбук у кількох мережах: адреси ' + r.ips.join(', ') + '.');
   }
-  if (!r.analyzed) lines.push('Відео ще не очищено, тож мати не глушитимуться.');
+  if (!r.analyzed && !r.live) lines.push('Відео ще не очищено, тож мати не глушитимуться.');
+  else if (!r.analyzed) { /* перевіряється на льоту */ }
   else lines.push(r.hits ? `Приглушиться місць: ${r.hits}.` : 'Матів не знайдено.');
   $('#qrHint').textContent = lines.join(' ');
   $('#qrCopy').hidden = !qrUrl;
@@ -649,7 +655,7 @@ function openDrawer(focusKey, tab) {
   if (focusKey) setTimeout(() => $('#sKey').focus(), 50);
 }
 function closeDrawer() { $('#drawer').hidden = true; $('#scrim').hidden = true; }
-let segReplace, segFormat;
+let segReplace, segFormat, segPhoneH;
 function fillDrawer() {
   const s = S.settings;
   $('#sKey').value = s.groqKey || '';
@@ -662,6 +668,7 @@ function fillDrawer() {
   renderStorage(); api.call('storage').then((st) => { if (st) { S.storage = st; renderStorage(); } });
   $('#sCareful').checked = !!s.careful; $('#sPot').checked = !!s.pot; $('#sProxy').value = s.proxy || '';
   $('#sLan').checked = s.lan !== false;
+  segPhoneH.set(String(s.phoneHeight || 720));
   $('#sYtPad').value = s.ytPad ?? 120; $('#ytPadVal').textContent = (s.ytPad ?? 120) + ' мс';
   fillLanInfo(); renderUpdate();
   const t = S.tools || {};
@@ -687,6 +694,7 @@ function initDrawer() {
   $('#sYtPad').addEventListener('change', (e) => saveSetting({ ytPad: Number(e.target.value) }));
   segReplace = seg($('#sReplace'), 'silence', (v) => saveSetting({ replaceWith: v }));
   segFormat = seg($('#sFormat'), 'mp4', (v) => saveSetting({ cleanFormat: v }));
+  segPhoneH = seg($('#sPhoneH'), '720', (v) => saveSetting({ phoneHeight: Number(v) }));
   $('#settingsBtn').addEventListener('click', () => openDrawer());
   $('#closeDrawer').addEventListener('click', closeDrawer);
   $('#scrim').addEventListener('click', closeDrawer);

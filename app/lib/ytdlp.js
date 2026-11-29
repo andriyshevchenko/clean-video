@@ -18,7 +18,9 @@ function baseArgs(t, s, { proxy, profile }) {
 }
 
 function formatArgs(q) {
-  if (q === 'phone') return ['-f', 'bv*+ba/b', '-S', 'res:1080,vcodec:h264,acodec:m4a', '--merge-output-format', 'mp4'];
+  // 1080p / 720p: H.264 + AAC у MP4 - грає на будь-якому пристрої ('phone' - старе ім'я для 1080p)
+  if (q === 'phone' || q === '1080') return ['-f', 'bv*+ba/b', '-S', 'res:1080,vcodec:h264,acodec:m4a', '--merge-output-format', 'mp4'];
+  if (q === '720') return ['-f', 'bv*+ba/b', '-S', 'res:720,vcodec:h264,acodec:m4a', '--merge-output-format', 'mp4'];
   if (q === 'audio') return ['-f', 'ba[ext=m4a]/ba'];
   return ['-f', 'bv*+ba/b', '--merge-output-format', 'mkv'];
 }

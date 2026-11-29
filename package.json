@@ -1,22 +1,26 @@
 {
   "name": "clean-video",
   "productName": "Clean Video",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Скачування відео з YouTube і приглушення матів (Windows)",
   "main": "app/main.js",
   "homepage": "https://github.com/andriyshevchenko/clean-video",
-  "repository": { "type": "git", "url": "https://github.com/andriyshevchenko/clean-video.git" },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/andriyshevchenko/clean-video.git"
+  },
   "author": "andriyshevchenko",
   "license": "UNLICENSED",
   "private": true,
   "scripts": {
     "start": "electron .",
-    "test": "node app/lib/profanity.js && node tests/test_clean.js",
+    "test": "node app/lib/profanity.js && node tests/test_clean.js && node tests/test_stream.js",
     "dist": "electron-builder --win --publish never",
     "release": "electron-builder --win --publish always"
   },
   "dependencies": {
     "electron-updater": "6.8.11",
+    "hls.js": "1.7.4",
     "qrcode": "1.5.4"
   },
   "devDependencies": {
@@ -26,10 +30,23 @@
   "build": {
     "appId": "io.github.andriyshevchenko.cleanvideo",
     "productName": "Clean Video",
-    "directories": { "output": "dist", "buildResources": "build" },
-    "files": ["app/**/*", "package.json"],
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "app/**/*",
+      "package.json"
+    ],
     "win": {
-      "target": [{ "target": "nsis", "arch": ["x64"] }],
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
       "icon": "build/icon.ico"
     },
     "nsis": {
@@ -40,6 +57,13 @@
       "shortcutName": "Clean Video",
       "artifactName": "CleanVideo-Setup-${version}.exe"
     },
-    "publish": [{ "provider": "github", "owner": "andriyshevchenko", "repo": "clean-video", "releaseType": "draft" }]
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "andriyshevchenko",
+        "repo": "clean-video",
+        "releaseType": "draft"
+      }
+    ]
   }
 }
