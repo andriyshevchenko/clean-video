@@ -1,16 +1,47 @@
-# Тег v* -> збирає інсталятор для Windows і публікує GitHub Release.
-# Встановлені програми бачать новий реліз і оновлюються самі (electron-updater).
+# Новий реліз = нова версія в package.json на main (або тег v*).
+# Збирає інсталятор для Windows і публікує GitHub Release з тегом v<версія>;
+# встановлені програми бачать його і оновлюються самі (electron-updater).
 name: Release
 
 on:
   push:
+    branches: [main]
+    paths: ['package.json', '.github/workflows/release.yml']
     tags: ['v*']
 
 permissions:
   contents: write
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      publish: ${{ steps.v.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          v=$(node -p "require('./package.json').version")
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "v$v" != "${GITHUB_REF_NAME}" ]; then
+            echo "package.json $v != tag ${GITHUB_REF_NAME}"; exit 1
+          fi
+          if gh release view "v$v" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release v$v already exists, nothing to do"; echo "publish=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          fi
+
   windows:
+    needs: check
+    if: needs.check.outputs.publish == 'true'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -20,18 +51,12 @@ jobs:
           node-version: 22
           cache: npm
 
-      - name: Версія в package.json збігається з тегом
-        shell: bash
-        run: |
-          v=$(node -p "require('./package.json').version")
-          [ "v$v" = "${GITHUB_REF_NAME}" ] || { echo "package.json $v != tag ${GITHUB_REF_NAME}"; exit 1; }
-
       - run: npm ci
 
       - name: Тест словника
         run: node app/lib/profanity.js
 
-      - name: Збірка й публікація
+      - name: Збірка й публікація v${{ needs.check.outputs.version }}
         run: npx electron-builder --win --publish always
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
