@@ -65,7 +65,11 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release create "v${{ needs.check.outputs.version }}" --draft --target "$GITHUB_SHA" --title "Clean Video ${{ needs.check.outputs.version }}" --notes "Інсталятор для Windows: CleanVideo-Setup-${{ needs.check.outputs.version }}.exe. Встановлені програми оновляться самі."
+        run: |
+          v="${{ needs.check.outputs.version }}"
+          gh release create "v$v" --draft --target "$GITHUB_SHA" --title "Clean Video $v" \
+            --notes "Інсталятор для Windows: CleanVideo-Setup-$v.exe. Встановлені програми оновляться самі."
+
 
       - name: Збірка й завантаження файлів
         run: npx electron-builder --win --publish always
