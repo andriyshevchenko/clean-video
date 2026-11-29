@@ -31,7 +31,7 @@ function downloadArgs(t, s, ctx, url, opt) {
   if (opt.waitLive) a.push('--wait-for-video', '30');
   a.push('-P', s.outDir, '-o', '%(title).150B [%(id)s].%(ext)s',
     '--no-simulate', '--no-quiet',
-    '-O', 'before_dl:CVINFO\t%(id)s\t%(title)s\t%(thumbnail)s\t%(duration)s\t%(resolution)s\t%(vcodec)s\t%(playable_in_embed)s\t%(availability)s',
+    '-O', 'before_dl:CVINFO\t%(id)s\t%(title)s\t%(thumbnail)s\t%(duration)s\t%(resolution)s\t%(vcodec)s\t%(playable_in_embed)s\t%(availability)s\t%(filesize,filesize_approx)s',
     '-O', 'after_move:CVFILE\t%(filepath)s',
     '--', url);
   return a;
@@ -77,6 +77,8 @@ function explain(lines, code) {
   if (R(/Sign in to confirm your age|age-restricted/i)) return 'Відео з віковим обмеженням: потрібен вхід в акаунт.';
   if (R(/Failed to decrypt|DPAPI|App-Bound|Could not copy .*cookie|could not find .*cookies database|cookies database/i)) return 'Не вдалося прочитати вхід. Натисніть «Увійти», увійдіть у вікні Firefox і закрийте його.';
   if (R(/This live event will begin|Premieres in|is upcoming/i)) return 'Трансляція ще не почалась. Увімкніть «Чекати початку».';
+  if (R(/No space left on device|Errno 28|not enough space on the disk|ENOSPC/i)) return 'На диску закінчилось місце. Звільніть місце або виберіть іншу папку в налаштуваннях і натисніть «Повторити».';
+  if (R(/Conversion failed|Postprocessing:/i)) return 'Не вдалося склеїти відео і звук. Найчастіше причина - бракує місця на диску. Подробиці в журналі (log.txt).';
   if (R(/HTTP Error 407|Proxy Authentication/i)) return 'Проксі мережі вимагає пароль (407). Спробуйте з іншої мережі.';
   if (R(/googlevideo\.com.*timed out|timed out.*googlevideo/i)) return 'Мережа не пускає до відеосерверів YouTube (googlevideo.com). Це не блок YouTube. Спробуйте ще раз - докачування продовжиться.';
   if (R(/timed out|Connection reset|getaddrinfo failed|Network is unreachable/i)) return 'Проблема зі з\'єднанням (час очікування вичерпано). Спробуйте ще раз.';

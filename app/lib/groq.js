@@ -71,7 +71,7 @@ async function transcribe(fetcher, key, file, { model, language, prompt, signal,
         await sleep(3000, signal);
         continue;
       }
-      return { text: j.text || '', words: j.words || [], segments: (j.segments || []).map((x) => ({ start: x.start, end: x.end, text: x.text, no_speech_prob: x.no_speech_prob })), language: j.language };
+      return { text: j.text || '', words: j.words || [], segments: (j.segments || []).map((x) => ({ start: x.start, end: x.end, text: x.text, no_speech_prob: x.no_speech_prob, avg_logprob: x.avg_logprob })), language: j.language };
     }
     const errText = await r.text().catch(() => '');
     if (r.status === 401) throw new GroqError('Groq не прийняв ключ (401). Перевірте ключ у налаштуваннях.', 'auth');

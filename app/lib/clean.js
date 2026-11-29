@@ -6,6 +6,7 @@ const { run, killTree } = require('./proc');
 const groq = require('./groq');
 const { classify, parseCustom } = require('./profanity');
 const { cleanTarget } = require('./library');
+const L = require('./lang');
 
 const CHUNK = Number(process.env.CV_CHUNK) || 600;      // 10 хв ≈ 11 МБ FLAC 16 кГц моно: менше за ліміт 25 МБ безкоштовного тарифу
 const OVERLAP = 2;
@@ -127,10 +128,11 @@ async function analyze({ t, fetcher, key, settings, file, workDir, signal, onPro
   const local = new AbortController();
   const sig = signal ? AbortSignal.any([signal, local.signal]) : local.signal;
 
-  const doChunk = async (k) => {
-    const cache = path.join(workDir, `asr_${k}.json`);
+  // force - мова, визначена для всього відео (повторне розпізнавання шматка, де Whisper помилився з мовою)
+  const doChunk = async (k, force) => {
+    const cache = path.join(workDir, force ? `asr_${k}.${force}.json` : `asr_${k}.json`);
     const from = Math.max(0, k * CHUNK - PRE);
-    const meta = { model, lang, prompt: settings.prompt || '', chunk: CHUNK, from, src, tl: 2 };
+    const meta = { model, lang: force || lang, prompt: settings.prompt || '', chunk: CHUNK, from, src, tl: 2 };
     if (fs.existsSync(cache)) {
       try {
         const c = JSON.parse(fs.readFileSync(cache, 'utf8'));
@@ -149,7 +151,7 @@ async function analyze({ t, fetcher, key, settings, file, workDir, signal, onPro
     if (sig.aborted) { fs.rmSync(flac, { force: true }); throw new groq.GroqError('Зупинено', 'abort'); }
     if (r.code) throw new Error('ffmpeg не зміг витягти звук: ' + r.lines.slice(-2).join(' '));
     try {
-      const res = await groq.transcribe(fetcher, key, flac, { model, language: lang, prompt: settings.prompt, signal: sig, onWait });
+      const res = await groq.transcribe(fetcher, key, flac, { model, language: force || lang, prompt: settings.prompt, signal: sig, onWait });
       const out = { ...meta, ...res };
       fs.writeFileSync(cache, JSON.stringify(out));
       return out;
@@ -171,6 +173,20 @@ async function analyze({ t, fetcher, key, settings, file, workDir, signal, onPro
   await Promise.all([worker(), worker()]);
   if (firstErr) throw (signal && signal.aborted ? new groq.GroqError('Зупинено', 'abort') : firstErr);
 
+  // «Авто»: одна мова на все відео. Шматки, де Whisper вирішив інакше (музика на початку тощо), - ще раз з нею.
+  let detected = null;
+  if (lang === 'auto') {
+    detected = L.dominant(results);
+    const redo = detected ? results.map((r, k) => (L.code(r.language) && L.code(r.language) !== detected ? k : -1)).filter((k) => k >= 0) : [];
+    for (const k of redo) {
+      if (sig.aborted) throw new groq.GroqError('Зупинено', 'abort');
+      onProgress && onProgress(done, n + redo.length);
+      results[k] = await doChunk(k, detected);
+      done++;
+    }
+    if (redo.length) onProgress && onProgress(done, n + redo.length);
+  }
+
   // старі шматки (до 0.4.1) розпізнавались у «склеєній» шкалі: переводимо в шкалу плеєра
   let tl = null;
   if (results.some((r) => r.tl !== 2)) tl = await audioGaps(t, file, register);
@@ -180,7 +196,7 @@ async function analyze({ t, fetcher, key, settings, file, workDir, signal, onPro
   const words = [];
   results.forEach((r, k) => {
     const lo = k * CHUNK, hi = k === n - 1 ? Infinity : (k + 1) * CHUNK;
-    for (const wd of r.words || []) {
+    for (const wd of L.dropHallucinations(r.words, r.segments)) {
       const s = conv(r, Number(wd.start)), e = conv(r, Number(wd.end));
       if (!isFinite(s) || !isFinite(e)) continue;
       const mid = (s + Math.max(e, s)) / 2;
@@ -189,7 +205,7 @@ async function analyze({ t, fetcher, key, settings, file, workDir, signal, onPro
     }
   });
   words.sort((a, b) => a.s - b.s);
-  const transcript = { duration: info.duration, model, lang, words, tl: 2 };
+  const transcript = { duration: info.duration, model, lang, detected, words, tl: 2 };
   fs.writeFileSync(path.join(workDir, 'transcript.json'), JSON.stringify(transcript));
   const hits = detect(words, settings);
   fs.writeFileSync(path.join(workDir, 'hits.json'), JSON.stringify(hits));
@@ -212,64 +228,94 @@ async function analyzeLive({ t, fetcher, key, settings, pcm, bps, workDir, isDon
   fs.mkdirSync(workDir, { recursive: true });
   const model = settings.model || 'whisper-large-v3-turbo';
   const lang = settings.language || 'auto';
-  const words = [];
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const size = () => { try { return fs.statSync(pcm).size; } catch { return 0; } };
+  const aborted = () => signal && signal.aborted;
+  const chunks = [];     // [{ lo, hi, from, last, res }]
+  let locked = null;     // мова відео, щойно її видно по достатній кількості слів
+
+  // розпізнати шматок i з уже наявного звуку (from..endByte)
+  const transcribe = async (i, from, endByte, force) => {
+    const language = force || lang;
+    const cache = path.join(workDir, force ? `live_${i}.${force}.json` : `live_${i}.json`);
+    const meta = { model, lang: language, prompt: settings.prompt || '', from, to: endByte / bps, tl: 2 };
+    try {
+      const c = JSON.parse(fs.readFileSync(cache, 'utf8'));
+      if (['model', 'lang', 'prompt', 'from', 'tl'].every((x) => c[x] === meta[x]) && c.to >= meta.to) return c;
+    } catch { }
+    const start0 = Math.floor(from * bps / 2) * 2;
+    const raw = path.join(workDir, `live_${i}.raw`), flac = path.join(workDir, `live_${i}.flac`);
+    const fd = fs.openSync(pcm, 'r');
+    const buf = Buffer.alloc(Math.max(0, Math.floor((endByte - start0) / 2) * 2));
+    fs.readSync(fd, buf, 0, buf.length, start0);
+    fs.closeSync(fd);
+    fs.writeFileSync(raw, buf);
+    const p = run(t.ffmpeg, ['-y', '-v', 'error', '-f', 's16le', '-ar', '16000', '-ac', '1', '-i', raw, '-c:a', 'flac', flac]);
+    register && register(p.child);
+    const r = await p.done;
+    fs.rmSync(raw, { force: true });
+    if (aborted()) { fs.rmSync(flac, { force: true }); throw new groq.GroqError('Зупинено', 'abort'); }
+    if (r.code) throw new Error('ffmpeg не зміг підготувати звук: ' + r.lines.slice(-2).join(' '));
+    try {
+      const res = { ...meta, ...(await groq.transcribe(fetcher, key, flac, { model, language, prompt: settings.prompt, signal, onWait })) };
+      fs.writeFileSync(cache, JSON.stringify(res));
+      return res;
+    } finally { fs.rmSync(flac, { force: true }); }
+  };
+  const collect = () => {
+    const words = [];
+    for (const c of chunks) {
+      const ownHi = c.last ? Infinity : c.hi;
+      for (const wd of L.dropHallucinations(c.res.words, c.res.segments)) {
+        const s = c.from + Number(wd.start), e = c.from + Number(wd.end);
+        if (!isFinite(s) || !isFinite(e)) continue;
+        const mid = (s + Math.max(e, s)) / 2;
+        if (!(mid >= c.lo && mid < ownHi)) continue;
+        words.push({ w: String(wd.word || '').trim(), s: round(s), e: round(Math.max(e, s + 0.05)) });
+      }
+    }
+    return words.sort((x, y) => x.s - y.s);
+  };
+  const publish = (final, until, dur) => {
+    const words = collect();
+    const hits = detect(words, settings);
+    fs.writeFileSync(path.join(workDir, 'transcript.json'), JSON.stringify({ duration: dur, model, lang, detected: locked, words, partial: !final, tl: 2 }));
+    fs.writeFileSync(path.join(workDir, 'hits.json'), JSON.stringify(hits));
+    onUpdate && onUpdate({ words, hits, until, final });
+    return { words, hits };
+  };
+
   for (let i = 0; ; i++) {
     const [lo, hi] = liveBounds(i);
     const from = Math.max(0, lo - PRE), to = hi + OVERLAP;
     // чекаємо, доки звуку вистачить на шматок (або скачування закінчиться)
     while (size() < to * bps && !isDone()) {
-      if (signal && signal.aborted) throw new groq.GroqError('Зупинено', 'abort');
+      if (aborted()) throw new groq.GroqError('Зупинено', 'abort');
       await sleep(700);
     }
     const have = size();
     const last = isDone() && have < to * bps;
     if (have <= lo * bps + bps / 2) break;   // звук закінчився
     const end = Math.min(have, to * bps);
-    const start0 = Math.floor(from * bps / 2) * 2;
-    const raw = path.join(workDir, `live_${i}.raw`), flac = path.join(workDir, `live_${i}.flac`);
-    const cache = path.join(workDir, `live_${i}.json`);
-    const meta = { model, lang, prompt: settings.prompt || '', from, to: end / bps, tl: 2 };
-    let res = null;
-    try { const c = JSON.parse(fs.readFileSync(cache, 'utf8')); if (['model', 'lang', 'prompt', 'from', 'tl'].every((x) => c[x] === meta[x]) && c.to >= meta.to) res = c; } catch { }
-    if (!res) {
-      const fd = fs.openSync(pcm, 'r');
-      const buf = Buffer.alloc(Math.floor((end - start0) / 2) * 2);
-      fs.readSync(fd, buf, 0, buf.length, start0);
-      fs.closeSync(fd);
-      fs.writeFileSync(raw, buf);
-      const p = run(t.ffmpeg, ['-y', '-v', 'error', '-f', 's16le', '-ar', '16000', '-ac', '1', '-i', raw, '-c:a', 'flac', flac]);
-      register && register(p.child);
-      const r = await p.done;
-      fs.rmSync(raw, { force: true });
-      if (signal && signal.aborted) { fs.rmSync(flac, { force: true }); throw new groq.GroqError('Зупинено', 'abort'); }
-      if (r.code) throw new Error('ffmpeg не зміг підготувати звук: ' + r.lines.slice(-2).join(' '));
-      try {
-        res = { ...meta, ...(await groq.transcribe(fetcher, key, flac, { model, language: lang, prompt: settings.prompt, signal, onWait })) };
-        fs.writeFileSync(cache, JSON.stringify(res));
-      } finally { fs.rmSync(flac, { force: true }); }
+    const c = { lo, hi, from, last, end, res: await transcribe(i, from, end, locked) };
+    chunks.push(c);
+    // «Авто»: щойно мову видно по ~40 словах - фіксуємо її; попередні шматки іншою мовою - ще раз
+    if (lang === 'auto' && !locked) {
+      const total = chunks.reduce((a, x) => a + (x.res.words || []).length, 0);
+      const d = L.dominant(chunks.map((x) => x.res));
+      if (d && (total >= 40 || last)) {   // коротке відео: вирішуємо в кінці з тим, що є
+        locked = d;
+        for (let j = 0; j < chunks.length; j++) {
+          const cj = chunks[j];
+          if (L.code(cj.res.language) && L.code(cj.res.language) !== locked) cj.res = await transcribe(j, cj.from, cj.end, locked);
+        }
+      }
     }
-    const ownHi = last ? Infinity : hi;
-    for (const wd of res.words || []) {
-      const s = from + Number(wd.start), e = from + Number(wd.end);
-      if (!isFinite(s) || !isFinite(e)) continue;
-      const mid = (s + Math.max(e, s)) / 2;
-      if (!(mid >= lo && mid < ownHi)) continue;
-      words.push({ w: String(wd.word || '').trim(), s: round(s), e: round(Math.max(e, s + 0.05)) });
-    }
-    const hits = detect(words, settings);
-    const until = last ? Infinity : hi;
-    fs.writeFileSync(path.join(workDir, 'transcript.json'), JSON.stringify({ duration: last ? end / bps : null, model, lang, words, partial: !last, tl: 2 }));
-    fs.writeFileSync(path.join(workDir, 'hits.json'), JSON.stringify(hits));
-    onUpdate && onUpdate({ words, hits, until, final: last });
+    publish(last, last ? Infinity : hi, last ? end / bps : null);
     if (last) break;
   }
-  const hits = detect(words, settings);
   const dur = size() / bps;
-  fs.writeFileSync(path.join(workDir, 'transcript.json'), JSON.stringify({ duration: dur, model, lang, words, tl: 2 }));
-  fs.writeFileSync(path.join(workDir, 'hits.json'), JSON.stringify(hits));
-  onUpdate && onUpdate({ words, hits, until: Infinity, final: true });
+  const { words, hits } = publish(true, Infinity, dur);
   return { words, hits, duration: dur };
 }
 

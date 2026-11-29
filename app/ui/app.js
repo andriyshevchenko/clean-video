@@ -18,6 +18,22 @@ function fmtSize(b) {
   let i = 0; while (b >= 1024 && i < u.length - 1) { b /= 1024; i++; }
   return (i >= 3 ? b.toFixed(1) : Math.round(b)).toString().replace('.', ',') + ' ' + u[i];
 }
+// Сторож вікна: зависання довше 0.5 с - у журнал програми разом з тим, що робилось перед ним
+const uiRecent = [];
+const uiMark = (x) => { uiRecent.push(new Date().toISOString().slice(11, 23) + ' ' + x); if (uiRecent.length > 10) uiRecent.shift(); };
+document.addEventListener('click', (e) => {
+  const el = e.target.closest('[data-a],button,[id]');
+  if (el) uiMark('click ' + (el.dataset.a || el.id || el.textContent.trim().slice(0, 30)));
+}, true);
+{
+  let last = performance.now();
+  setInterval(() => {
+    const now = performance.now(), lag = now - last - 250;
+    last = now;
+    if (lag > 500) window.cv.call('ui:lag', Math.round(lag), uiRecent.join(' | ')).catch(() => {});
+  }, 250);
+}
+
 function toast(text, kind) {
   const el = document.createElement('div');
   el.className = 'toast' + (kind === 'bad' ? ' bad' : '');
@@ -258,6 +274,7 @@ async function onRowClick(e) {
     if (j.phone && j.source) items.push(['open', 'Переглянути знайдені слова']);
     if (j.source) items.push(['player', 'Відкрити в плеєрі']);
     if (j.clean || j.source) items.push(['reveal', 'Показати у папці']);
+    if (j.source && j.analyzed && !j.cleanUrl && !ACTIVE.includes(j.status)) items.push(['render', 'Створити очищений файл']);
     if (j.source && !ACTIVE.includes(j.status) && j.status === 'done') items.push(['reclean', 'Очистити заново']);
     if (j.url || j.vid) items.push(['copy', 'Скопіювати посилання']);
     if (!ACTIVE.includes(j.status)) {
@@ -273,6 +290,7 @@ async function onRowClick(e) {
       if (k === 'phone') openQr(j.id);
       if (k === 'open') openDetail(j.id);
       if (k === 'reveal') api.call('reveal', j.id);
+      if (k === 'render') { const r = await api.call('job:render', j.id); if (!r.ok && r.message) toast(r.message, 'bad'); }
       if (k === 'delete') {
         const what = j.clean ? 'оригінал і очищену версію' : 'файл';
         if (!confirm(`Перемістити в кошик ${what}?\n\n${j.title}`)) return;
@@ -296,7 +314,7 @@ const D = { job: null, hits: [], words: [], dirty: false, raf: 0, wordEls: [], h
 async function openDetail(id) {
   const r = await api.call('job:detail', id);
   if (!r.ok) return toast('Не вдалося відкрити', 'bad');
-  D.job = r.job; D.hits = r.hits.map((h) => ({ ...h })); D.words = r.words || []; D.dirty = !!r.retimed;
+  D.job = r.job; D.hits = r.hits.map((h) => ({ ...h })); D.words = r.words || []; D.dirty = !!r.retimed; D.lastHitCount = r.job.hitCount;
   S.detail = id;
   if (r.retimed) toast('Виправлено зсув часу: у звуці цього файлу є пропуски, тому старий очищений файл глушив не там. Натисніть «Зберегти очищене відео», щоб зібрати його заново.');
   $('#dTitle').textContent = D.job.title || '';
@@ -456,9 +474,27 @@ function updateSave() {
   const j = S.jobs.get(D.job.id) || D.job;
   const busy = ACTIVE.includes(j.status);
   const btn = $('#dSave');
-  btn.disabled = busy || (!D.dirty && !!j.clean);
-  btn.textContent = busy ? (j.stage || 'Обробляю…') : D.dirty || !j.clean ? 'Зберегти очищене відео' : 'Збережено';
+  $('#dStop').hidden = !busy;
+  $('#dStop').textContent = ['queued', 'waiting'].includes(j.status) ? 'Скасувати' : 'Зупинити';
+  if (j.phone) {
+    // «на телефон»: зміни глушить плеєр, файл - лише на вимогу
+    btn.disabled = busy || !D.dirty;
+    btn.textContent = busy ? (j.stage || 'Обробляю…') : D.dirty ? 'Зберегти зміни' : 'Збережено';
+    $('#dRender').hidden = busy || !!j.cleanUrl || !(j.analyzed || D.hits.length);
+    return;
+  }
+  $('#dRender').hidden = true;
+  btn.disabled = busy || (!D.dirty && !!j.cleanUrl) || (!j.analyzed && !D.hits.length && !D.dirty);
+  btn.textContent = busy ? (j.stage || 'Обробляю…') : !j.cleanUrl ? 'Створити очищений файл' : D.dirty ? 'Зберегти зміни у файл' : 'Збережено';
 }
+$('#dStop').addEventListener('click', () => api.call('job:stop', D.job.id));
+$('#dRender').addEventListener('click', async () => {
+  if (D.dirty) { const s = await api.call('job:save-hits', D.job.id, D.hits); if (!s.ok) return toast(s.message || 'Не вдалося зберегти', 'bad'); D.dirty = false; }
+  const r = await api.call('job:render', D.job.id);
+  if (!r.ok) return toast(r.message || 'Не вдалося', 'bad');
+  updateSave();
+  toast('Збираю очищений файл. Можна повернутися до списку.');
+});
 function seek(t, play) {
   const v = $('#video');
   v.currentTime = Math.max(0, t);
@@ -823,8 +859,13 @@ async function boot() {
       const prev = D.job.status;
       D.job = { ...D.job, ...j };
       updateSave();
-      if (!ACTIVE.includes(j.status) && ACTIVE.includes(prev) && !D.dirty) refreshDetailData();
-      else if (ACTIVE.includes(j.status) && !D.words.length) renderHits();
+      const analysisEnded = prev === 'analyzing' && j.status !== 'analyzing';
+      const finished = !ACTIVE.includes(j.status) && ACTIVE.includes(prev);
+      if ((analysisEnded || finished) && !D.dirty) refreshDetailData();
+      else if (ACTIVE.includes(j.status) && !D.dirty && j.hitCount != null && j.hitCount !== D.lastHitCount && Date.now() - (D.lastRefresh || 0) > 2500) {
+        // розпізнавання по ходу (перегляд під час скачування): підтягуємо нові слова
+        D.lastHitCount = j.hitCount; D.lastRefresh = Date.now(); refreshDetailData();
+      } else if (ACTIVE.includes(j.status) && !D.words.length) renderHits();
       if (j.status === 'done' && j.cleanUrl && !D.dirty) $('#dStatus').textContent = 'Очищений файл збережено.';
     }
   });

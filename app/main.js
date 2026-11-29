@@ -3,7 +3,7 @@ const { app, BrowserWindow, ipcMain, dialog, shell, net, session, nativeTheme } 
 const fs = require('fs');
 const path = require('path');
 const { pathToFileURL } = require('url');
-const { run, killTree, isWin } = require('./lib/proc');
+const { run, killTree, warmUp, isWin } = require('./lib/proc');
 const tools = require('./lib/tools');
 const yt = require('./lib/ytdlp');
 const groq = require('./lib/groq');
@@ -100,6 +100,7 @@ let upd = { get: () => ({ state: 'idle' }), install: () => false, check: () => {
 const saveJobs = () => { try { writeAtomic(P.jobs, JSON.stringify(jobs, null, 1)); } catch { } };
 let saveTimer = null;
 function update(job, patch) {
+  if (patch.status && patch.status !== job.status) mark(`job ${job.id} ${job.status} -> ${patch.status}`);
   Object.assign(job, patch);
   send('job', pub(job));
   clearTimeout(saveTimer); saveTimer = setTimeout(saveJobs, 400);
@@ -238,6 +239,55 @@ async function streamBody(job, r, t, proxy) {
   if (!ok && !(anErr && anErr.kind === 'auth')) setImmediate(() => { update(job, { status: 'waiting', stage: 'Чекає на пошук матів' }); enqueue('clean', job.id, { analyzeOnly: true }); });
 }
 
+// ---------------------------------------------------------------- місце на диску
+const GB = 1024 ** 3;
+const fmtGB = (b) => (b / GB < 10 ? (b / GB).toFixed(1) : Math.round(b / GB)) + ' ГБ';
+function freeBytes(dir) {
+  try { const st = fs.statfsSync(dir); return Number(st.bavail) * Number(st.bsize); } catch { return null; }
+}
+// уже скачані шматки цього відео (.part, .fNNN.ext) - їх не треба качати вдруге
+function partsOf(vid) {
+  if (!vid) return [];
+  try {
+    return fs.readdirSync(settings.outDir).filter((f) => f.includes(`[${vid}]`) && /\.f[\w-]+\.\w+(\.part)?$|\.part$/.test(f))
+      .map((f) => path.join(settings.outDir, f));
+  } catch { return []; }
+}
+const sizeOf = (f) => { try { return fs.statSync(f).size; } catch { return 0; } };
+
+// yt-dlp не зміг склеїти: якщо місця досить - склеюємо самі (без перекодування), і показуємо справжню причину
+async function rescueMerge(job, files, target, r) {
+  const t = tp();
+  const parts = files.filter((f) => fs.existsSync(f));
+  const total = parts.reduce((a, f) => a + sizeOf(f), 0);
+  const free = freeBytes(path.dirname(target));
+  log('job', job.id, 'merge failed; parts', parts.map((f) => path.basename(f) + ' ' + sizeOf(f)).join(', '), 'free', free);
+  if (parts.length < 2 || !target) return null;
+  if (free !== null && free < total * 1.03) {
+    return { error: `Не вистачає місця, щоб склеїти відео і звук: потрібно ще ${fmtGB(total * 1.03 - free)} (вільно ${fmtGB(free)}). Звільніть місце і натисніть «Повторити» - скачане не пропаде.` };
+  }
+  const info = await Promise.all(parts.map((f) => clean.probe(t, f).catch(() => ({}))));
+  const v = parts[info.findIndex((x) => x.hasVideo)], a = parts[info.findIndex((x) => x.hasAudio && !x.hasVideo)];
+  if (!v || !a) return null;
+  update(job, { stage: 'Склеюю відео і звук…' });
+  const tmp = target.replace(/(\.\w+)$/, '.merge$1');
+  const args = ['-y', '-v', 'error', '-i', v, '-i', a, '-map', '0:v:0', '-map', '1:a:0', '-c', 'copy'];
+  if (!/\.mkv$/i.test(target)) args.push('-movflags', '+faststart');
+  const p = run(t.ffmpeg, [...args, tmp]);
+  r.children.add(p.child);
+  const res = await p.done;
+  if (res.code) {
+    log('job', job.id, 'own merge failed:', res.lines.slice(-6).join(' | '));
+    try { fs.rmSync(tmp, { force: true }); } catch { }
+    if (r.stopped) return null;
+    return { error: 'Не вдалося склеїти відео і звук: ' + (res.lines.slice(-1)[0] || 'код ' + res.code) + '. Подробиці в журналі (log.txt).' };
+  }
+  fs.renameSync(tmp, target);
+  for (const f of parts) try { fs.rmSync(f, { force: true }); } catch { }
+  log('job', job.id, 'merged by own ffmpeg ->', target);
+  return { file: target };
+}
+
 async function doDownload(job) {
   const r = track(job.id);
   try { return await downloadBody(job, r); } finally { untrack(job.id, r); }
@@ -270,7 +320,8 @@ async function downloadBody(job, r) {
   const args = yt.downloadArgs(t, settings, { proxy, profile: P.profile }, job.url, job);
   log('job', job.id, 'download >', 'yt-dlp', args.join(' ').replace(t.bin, '<bin>'));
   update(job, { status: 'downloading', stage: 'Підключаюсь до YouTube…', pct: 0, error: null });
-  let phase = 0;
+  let phase = 0, noSpace = null, mergeTarget = null;
+  const files = [];
   const p = run(t.ytdlp, args, {
     cwd: HOME,
     onLine: (l) => {
@@ -285,7 +336,17 @@ async function downloadBody(job, r) {
       }
       log('job', job.id, l);
       if (l.startsWith('CVINFO\t')) {
-        const [, vid, title, thumb, dur, res, vcodec, embed, avail] = l.split('\t');
+        const [, vid, title, thumb, dur, res, vcodec, embed, avail, fsize] = l.split('\t');
+        const size = Number(fsize), free = freeBytes(settings.outDir);
+        if (size > 0 && free !== null) {
+          // поки йде склеювання, на диску одночасно лежать шматки і готовий файл - це ~2 розміри відео
+          const need = size * (job.quality === 'audio' ? 1.05 : 2.05) - partsOf(vid).reduce((a, f) => a + sizeOf(f), 0);
+          log('job', job.id, 'size ~', size, 'need', Math.round(need), 'free', free);
+          if (need > free) {
+            noSpace = `Мало місця на диску: для цього відео треба приблизно ${fmtGB(need)}, а вільно ${fmtGB(free)}. Звільніть місце або виберіть іншу папку в налаштуваннях.`;
+            killTree(p.child);
+          }
+        }
         update(job, { vid, title, thumb: thumb !== 'NA' ? thumb : job.thumb, duration: Number(dur) || job.duration, resolution: res, vcodec,
           embeddable: embed === 'True' || embed === 'False' ? isEmbeddable(embed, avail) : job.embeddable, availability: avail && avail !== 'NA' ? avail : job.availability });
       } else if (l.startsWith('CVFILE\t')) {
@@ -295,7 +356,9 @@ async function downloadBody(job, r) {
         if (dup.length) { jobs = jobs.filter((x) => !dup.includes(x)); dup.forEach((x) => send('removed', x.id)); }
         update(job, { source: src, inLib: inDir(src, settings.outDir) });
       }
-      else if (/^\[download\] Destination:/.test(l)) phase++;
+      else if (/^\[download\] Destination:/.test(l)) { phase++; files.push(l.replace(/^\[download\] Destination:\s*/, '').trim()); }
+      else if (/^\[download\] (.+) has already been downloaded/.test(l)) files.push(/^\[download\] (.+) has already been downloaded/.exec(l)[1].trim());
+      else if (/^\[Merger\] Merging formats into "(.+)"/.test(l)) { mergeTarget = /^\[Merger\] Merging formats into "(.+)"/.exec(l)[1]; update(job, { stage: 'Склеюю відео і звук…', pct: 100 }); }
       else if (/^\[Merger\]|^\[ExtractAudio\]/.test(l)) update(job, { stage: 'Склеюю відео і звук…', pct: 100 });
       else if (/Sleeping|Waiting for/.test(l)) update(job, { stage: l.replace(/^\[\w+\]\s*/, '') });
       else if (/Resuming download at byte/.test(l)) update(job, { stage: 'Продовжую недокачане…' });
@@ -303,7 +366,14 @@ async function downloadBody(job, r) {
   });
   r.children.add(p.child);
   const res = await p.done;
+  if (noSpace) return update(job, { status: 'error', error: noSpace, stage: '' });
   if (r.stopped) return update(job, { status: 'stopped', stage: 'Зупинено. Недокачане продовжиться при наступному запуску.' });
+  if (res.code !== 0 && mergeTarget && /Conversion failed|Postprocessing/i.test(res.lines.slice(-30).join('\n'))) {
+    const m = await rescueMerge(job, files, mergeTarget, r).catch((e) => { log('job', job.id, 'rescue error', e.message); return null; });
+    if (r.stopped) return update(job, { status: 'stopped', stage: 'Зупинено.' });
+    if (m && m.error) return update(job, { status: 'error', error: m.error, stage: '' });
+    if (m && m.file) { update(job, { source: m.file, inLib: inDir(m.file, settings.outDir) }); res.code = 0; }
+  }
   if (res.code !== 0 || !job.source) {
     let msg = yt.explain(res.lines, res.code);
     if (/googlevideo\.com.*timed out/i.test(res.lines.join('\n'))) {
@@ -365,10 +435,11 @@ async function cleanBody(job, { renderOnly = false, analyzeOnly = false } = {}, 
     send('phone-ready', job.id);
     return;
   }
-  update(job, { status: 'rendering', stage: hits.some((h) => h.on) ? 'Приглушую мати…' : 'Матів не знайдено, копіюю…', pct: 0 });
+  const nOn = hits.filter((h) => h.on).length;
+  update(job, { status: 'rendering', analyzed: true, hitCount: hits.length, mutedWords: nOn, stage: nOn ? `Знайдено матів: ${nOn}. Збираю файл…` : 'Матів не знайдено, копіюю…', pct: 0 });
   try {
     const out = await clean.render({ t, settings, file: job.source, hits, signal: r.abort.signal, register,
-      onProgress: (p) => update(job, { pct: p * 100, stage: `Збираю очищений файл: ${(p * 100).toFixed(0)}%` }) });
+      onProgress: (p) => update(job, { pct: p * 100, stage: `${nOn ? `Знайдено матів: ${nOn}. ` : ''}Збираю очищений файл: ${(p * 100).toFixed(0)}%` }) });
     const dur = job.duration || (await clean.probe(t, job.source)).duration || 1;
     const marks = out.intervals.slice(0, 800).map(([a, b]) => [+(a / dur).toFixed(5), +(b / dur).toFixed(5)]);
     update(job, { status: 'done', clean: out.out, pct: 100, cutCount: out.intervals.length, mutedWords: hits.filter((h) => h.on).length, marks,
@@ -540,6 +611,7 @@ async function runSetup() {
     setupState = { running: false, done: true, warnings: r.warnings };
     send('setup', { running: false, done: true, warnings: r.warnings, status: tools.status(HOME) });
     checkLogin();
+    warmTools();
     syncLibrary();
   } catch (e) {
     log('setup error', e.stack || e);
@@ -549,7 +621,28 @@ async function runSetup() {
 }
 
 // ---------------------------------------------------------------- IPC
+// Сторож: якщо головний потік програми завис довше ніж на 0.5 с - пишемо в журнал, що відбувалося перед тим
+const recent = [];
+const mark = (s) => { recent.push(new Date().toISOString().slice(11, 23) + ' ' + s); if (recent.length > 10) recent.shift(); };
+{
+  let last = Date.now();
+  setInterval(() => {
+    const now = Date.now(), lag = now - last - 250;
+    last = now;
+    if (lag > 500) log('lag main', lag, 'ms; before:', recent.join(' | '));
+  }, 250).unref();
+}
+run.onSlowSpawn = (exe, ms) => { log('slow start', path.basename(exe), ms, 'ms'); mark(`spawn ${path.basename(exe)} ${ms} ms`); };
+function warmTools() {
+  if (!tools.status(HOME).core) return;
+  const t = tp();
+  warmUp([t.ffmpeg, t.ffprobe].filter(Boolean), (r) => {
+    const slow = r.filter(([, ms]) => ms > 1500);
+    log('warm-up', r.map(([e, ms, st]) => `${path.basename(String(e))} ${ms} ms (${st})`).join(', '), slow.length ? '- антивірус перевіряв інструменти' : '');
+  });
+}
 const H = (ch, fn) => ipcMain.handle(ch, async (_e, ...a) => {
+  mark('ipc ' + ch);
   try { return await fn(...a); } catch (e) { log('ipc', ch, 'error', e.stack || e); return { ok: false, message: String(e.message || e) }; }
 });
 
@@ -626,6 +719,17 @@ H('job:retry', (id) => {
     if (!settings.groqKey) return { ok: false, message: 'Спершу додайте ключ Groq у налаштуваннях.' };
     update(job, { status: 'waiting', stage: 'Чекає на очищення', error: null }); enqueue('clean', id, { analyzeOnly: !!job.phone });
   }
+  return { ok: true };
+});
+// зібрати очищений файл з уже знайдених слів (і для завдань «на телефон»)
+H('job:render', (id) => {
+  const job = jobs.find((j) => j.id === id);
+  if (!job) return { ok: false };
+  if (running.has(id) || ACTIVE_ST.includes(job.status)) return { ok: false, message: 'Зачекайте завершення поточної обробки.' };
+  if (!job.source || !fs.existsSync(job.source)) return { ok: false, message: 'Файл відео не знайдено.' };
+  if (!fs.existsSync(path.join(workDir(job), 'hits.json'))) return { ok: false, message: 'Спершу очистіть відео: знайдених слів ще немає.' };
+  update(job, { status: 'waiting', stage: 'Чекає на збирання файлу', error: null });
+  enqueue('clean', id, { renderOnly: true });
   return { ok: true };
 });
 H('job:stop', (id) => {
@@ -707,6 +811,7 @@ H('pick-cookies', async () => {
   const r = await dialog.showOpenDialog(win, { properties: ['openFile'], filters: [{ name: 'cookies.txt', extensions: ['txt'] }] });
   return r.canceled ? null : r.filePaths[0];
 });
+H('ui:lag', (ms, what) => { log('lag ui', ms, 'ms; before:', String(what || '').slice(0, 600)); });
 H('open-log', () => { if (!fs.existsSync(P.log)) fs.writeFileSync(P.log, ''); return shell.openPath(P.log); });
 H('update:state', () => upd.get());
 H('update:check', () => { upd.check(); return upd.get(); });
@@ -914,7 +1019,7 @@ if (gotLock) app.whenReady().then(() => {
   upd = updater.start({ app, log, send, isBusy: () => running.size > 0 });
   win.webContents.once('did-finish-load', () => {
     if (!tools.status(HOME).core) runSetup();
-    else checkLogin();
+    else { checkLogin(); warmTools(); }
     syncLibrary();
     setInterval(syncLibrary, 60000);
   });

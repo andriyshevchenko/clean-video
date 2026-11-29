@@ -31,8 +31,8 @@
         <button type="button" data-v="720" role="radio" title="До 720p, H.264, файл MP4: удвічі менше місця за 1080p">720p</button>
         <button type="button" data-v="audio" role="radio" title="Лише звукова доріжка, M4A">Лише звук</button>
       </div>
-      <button class="ghost phone-btn" id="phoneAddBtn" type="button" title="Скачати лише звук, знайти мати й показати QR-код для телефона">На телефон</button>
-      <button class="primary" id="addBtn" type="submit">Скачати</button>
+      <button class="ghost phone-btn" id="phoneAddBtn" type="button" title="Дивитися на телефоні: мати глушить плеєр, окремий файл не створюється. Покаже QR-код">На телефон</button>
+      <button class="primary" id="addBtn" type="submit" title="Скачати відео на комп'ютер і створити очищений файл">Скачати</button>
     </form>
     <div class="composer-opts">
       <label class="switch"><input type="checkbox" id="autoClean"><span></span>Очистити від матів після скачування</label>
@@ -79,10 +79,12 @@
     <button class="back" id="backBtn">Назад</button>
     <h2 id="dTitle"></h2>
     <span class="grow"></span>
+    <button class="ghost" id="dStop" hidden>Зупинити</button>
     <button class="ghost" id="dPhone">На телефон</button>
     <button class="ghost" id="dPlayer">Відкрити в плеєрі</button>
     <button class="ghost" id="dReveal">Показати у папці</button>
-    <button class="primary" id="dSave" disabled>Зберегти очищене відео</button>
+    <button class="ghost" id="dRender" hidden>Створити очищений файл</button>
+    <button class="primary" id="dSave" disabled>Створити очищений файл</button>
   </div>
   <div class="detail-body">
     <div class="stage">
