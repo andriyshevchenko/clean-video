@@ -61,10 +61,10 @@ const TR = {
     'Відкрийте цю сторінку, відсканувавши QR-код у програмі Clean Video на ноутбуці.': 'Откройте эту страницу, отсканировав QR-код в программе Clean Video на ноутбуке.',
     'Через ноутбук (Wi-Fi)': 'Через ноутбук (Wi-Fi)',
     'Пошук матів зупинився: {e} Неперевірене йде без звуку.': 'Поиск мата остановился: {e} Непроверенное идёт без звука.',
-    'Скачування обірвалося. Уже скачане можна дивитися, решта докачується.': 'Скачивание оборвалось. Уже скачанное можно смотреть, остальное докачивается.',
     'Скачування зупинено на ноутбуці. Щоб продовжити, натисніть там «Повторити».': 'Скачивание остановлено на ноутбуке. Чтобы продолжить, нажмите там «Повторить».',
-    'Скачування зупинено на ноутбуці. Неперевірене йде без звуку.': 'Скачивание остановлено на ноутбуке. Непроверенное идёт без звука.',
     'Цього відео більше немає в програмі на ноутбуці.': 'Этого видео больше нет в программе на ноутбуке.',
+    'Обробку зупинено на ноутбуці. Неперевірене йде без звуку.': 'Обработка остановлена на ноутбуке. Непроверенное идёт без звука.',
+    'Зв\'язок обірвався, програма докачує решту. Неперевірене йде без звуку.': 'Связь оборвалась, программа докачивает остальное. Непроверенное идёт без звука.',
   },
   en: {
     'приглушено': 'muted', 'Де приглушено': 'Where it is muted',
@@ -81,10 +81,10 @@ const TR = {
     'Готую відео…': 'Preparing the video…', 'Телефон не може відтворити цей файл (кодек). На ноутбуці скачайте відео з якістю 720p чи 1080p.': 'The phone cannot play this file (codec). On the laptop, download the video in 720p or 1080p.',
     'Відкрийте цю сторінку, відсканувавши QR-код у програмі Clean Video на ноутбуці.': 'Open this page by scanning the QR code in the Clean Video app on the laptop.',
     'Пошук матів зупинився: {e} Неперевірене йде без звуку.': 'The swear-word search stopped: {e} Unchecked parts play silent.',
-    'Скачування обірвалося. Уже скачане можна дивитися, решта докачується.': 'The download was interrupted. You can watch what is already downloaded; the rest is downloading again.',
     'Скачування зупинено на ноутбуці. Щоб продовжити, натисніть там «Повторити».': 'The download was stopped on the laptop. To continue, click “Retry” there.',
-    'Скачування зупинено на ноутбуці. Неперевірене йде без звуку.': 'The download was stopped on the laptop. Unchecked parts play silent.',
     'Цього відео більше немає в програмі на ноутбуці.': 'This video is no longer in the app on the laptop.',
+    'Обробку зупинено на ноутбуці. Неперевірене йде без звуку.': 'Processing was stopped on the laptop. Unchecked parts play silent.',
+    'Зв\'язок обірвався, програма докачує решту. Неперевірене йде без звуку.': 'The connection was lost; the app is downloading the rest. Unchecked parts play silent.',
   },
 };
 const LANG = (() => {
@@ -100,7 +100,10 @@ for (const el of document.querySelectorAll('#flag, p.hint')) el.textContent = tr
 // ---------------------------------------------------------------- спільне
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-function note(text, bad) { $('#note').innerHTML = text ? `<div class="msg${bad ? ' bad' : ''}">${text}</div>` : ''; }
+let noteKind = null;
+function note(text, bad, kind) { noteKind = text ? kind || 'other' : null; $('#note').innerHTML = text ? `<div class="msg${bad ? ' bad' : ''}">${text}</div>` : ''; }
+// примітка про стан завдання: зникає сама, щойно стан змінився
+function statusNote(text, bad) { if (text) note(text, bad, 'status'); else if (noteKind === 'status') note(''); }
 const fmt = (sec) => { sec = Math.max(0, Math.floor(sec || 0)); const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), x = sec % 60; return (h ? h + ':' + String(m).padStart(2, '0') : String(m)) + ':' + String(x).padStart(2, '0'); };
 
 // Інтервали в адресі: "1" + base64url(varint пар [пауза до початку, довжина] у сотих секунди)
@@ -195,7 +198,8 @@ function youtubePlayer(vid, start) {
       const rep = player.getCurrentTime ? player.getCurrentTime() : 0;
       const ms = performance.now();
       if (rep !== last || st !== 1) { last = rep; at = ms; return rep; }
-      return rep + ((ms - at) / 1000) * (player.getPlaybackRate ? player.getPlaybackRate() : 1);
+      // плеєр оновлює час рідко - рахуємо самі, але не далі ніж на пів секунди (раптом він став і не сказав)
+      return rep + Math.min(0.5, (ms - at) / 1000) * (player.getPlaybackRate ? player.getPlaybackRate() : 1);
     }
     function loop() {
       const t = now();
@@ -241,13 +245,13 @@ async function startLan() {
   const id = location.pathname.split('/').pop();
   const k = new URLSearchParams(location.search).get('k');
   const api = `/api/${encodeURIComponent(id)}?k=${encodeURIComponent(k)}`;
-  let info = null, started = false, fails = 0, gen = null, player = null, swap = null;
+  let info = null, started = false, fails = 0, gen = null, player = null, swap = null, replan = null;
   const apply = (x) => {
     info = x;
     IV = x.intervals || []; UNTIL = x.analyzedUntil == null ? -1 : x.analyzedUntil; DUR = x.duration || DUR;
     $('#title').textContent = x.title || 'Clean Video'; document.title = (x.title || 'Clean Video') + ' - Clean Video';
     drawStrip();
-    const st = x.status === 'error' ? tr('Помилка на ноутбуці: {e}', { e: esc(x.stage || '') }) : x.live ? esc(x.stage || tr('Готую…')) : '';
+    const st = x.status === 'error' ? tr('Помилка на ноутбуці: {e}', { e: esc(x.stage || '') }) : x.live || x.active ? esc(x.stage || tr('Готую…')) : '';
     $('#mode').innerHTML = st;
     // джерело змінилося (повтор скачування, файл готовий замість обірваного потоку, зібрано очищений файл):
     // перемикаємо той самий плеєр на нове джерело з того самого місця - без перезавантаження сторінки,
@@ -257,10 +261,13 @@ async function startLan() {
       if (swap && nsrc) { gen = x.gen; swap(nsrc, !!x.hls); }
       else if (nsrc || x.yt) { if (player) savePos(player()); location.reload(); return; }
     }
-    if (started && !x.live && UNTIL >= 0 && !x.active && x.status === 'stopped') note(tr('Скачування зупинено на ноутбуці. Неперевірене йде без звуку.'), true);
-    else if (started && !x.live && UNTIL >= 0 && !x.active && x.status !== 'error') note(tr('Пошук матів зупинився: {e} Неперевірене йде без звуку.', { e: esc(x.stage || '') }), true);
-    else if (started && x.status === 'error') note(tr('Помилка на ноутбуці: {e}', { e: esc(x.stage || '') }), true);
-    else if (started && x.broken) note(tr('Скачування обірвалося. Уже скачане можна дивитися, решта докачується.'));
+    if (!started) return;
+    if (!x.live && UNTIL >= 0 && !x.active && x.status === 'stopped') statusNote(tr('Обробку зупинено на ноутбуці. Неперевірене йде без звуку.'), true);
+    else if (!x.live && UNTIL >= 0 && !x.active && x.status !== 'error') statusNote(tr('Пошук матів зупинився: {e} Неперевірене йде без звуку.', { e: esc(x.stage || '') }), true);
+    else if (x.status === 'error') statusNote(tr('Помилка на ноутбуці: {e}', { e: esc(x.stage || '') }), true);
+    else if (x.broken) statusNote(tr('Зв\'язок обірвався, програма докачує решту. Неперевірене йде без звуку.'));
+    else statusNote('');
+    if (replan) replan();   // нові таймкоди - одразу в розклад
   };
   async function poll() {
     try {
@@ -268,12 +275,12 @@ async function startLan() {
       if (r.status === 403) { note(tr('Посилання застаріло. Відскануйте QR-код у програмі ще раз.'), true); return; }
       if (r.status === 404) { note(tr('Цього відео більше немає в програмі на ноутбуці.'), true); setTimeout(poll, 15000); return; }
       if (!r.ok) throw new Error('HTTP ' + r.status);
-      if (fails >= 3) note('');   // зв'язок повернувся
+      if (fails >= 3 && noteKind === 'net') note('');   // зв'язок повернувся
       fails = 0;
       apply(await r.json());
       if (!started) tryStart();
     } catch (e) {
-      if (++fails === 3) note(tr('Немає зв\'язку з ноутбуком. Перевірте, що телефон і ноутбук в одній мережі Wi-Fi і програма відкрита.'), true);
+      if (++fails === 3) note(tr('Немає зв\'язку з ноутбуком. Перевірте, що телефон і ноутбук в одній мережі Wi-Fi і програма відкрита.'), true, 'net');
     }
     // опитуємо, доки щось може змінитися; після кінця - зрідка, щоб помітити зміну джерела чи списку слів
     setTimeout(poll, !info || info.live || info.active || !started ? 2000 : UNTIL >= 0 ? 4000 : 15000);
@@ -297,30 +304,37 @@ async function startLan() {
     v.controls = true; v.playsInline = true; v.preload = 'auto';
     $('#yt').replaceWith(v);
     player = () => v.currentTime;
-    let hlsObj = null, isHls = hls, seekTo = loadPos();
+    let hlsObj = null, isHls = hls, seekTo = loadPos(), seq = 0;
+    // restore: місце, куди повернутись; поки свіжий потік його ще не має - чекаємо, а не затираємо
+    let restore = seekTo;
     async function attach(url, asHls, pos, autoplay) {
+      const my = ++seq;   // новіший виклик скасовує старіший, що ще чекав на hls.js
       if (hlsObj) { try { hlsObj.destroy(); } catch { } hlsObj = null; }
-      isHls = asHls; seekTo = pos;
+      isHls = asHls; seekTo = pos; restore = pos;
       if (asHls && !window.Hls) { try { await loadScript('/static/hls.min.js'); } catch { } }
+      if (my !== seq) return;
       if (asHls && window.Hls && Hls.isSupported()) {
-        // відео ще дописується (плейлист типу EVENT): починаємо з початку (або з місця, де зупинились), а не з «живого» краю
-        const h = new Hls({ startPosition: pos || 0, maxBufferLength: 60, liveDurationInfinity: false });
+        // відео ще дописується (плейлист типу EVENT): починаємо з початку, а не з «живого» краю
+        const h = new Hls({ startPosition: 0, maxBufferLength: 60, liveDurationInfinity: false });
         h.loadSource(url); h.attachMedia(v);
         h.on(Hls.Events.ERROR, (_e, d) => { if (d.fatal) { if (d.type === Hls.ErrorTypes.NETWORK_ERROR) setTimeout(() => h.startLoad(), 1000); else if (d.type === Hls.ErrorTypes.MEDIA_ERROR) h.recoverMediaError(); } });
+        // перескакуємо на збережене місце, щойно потік до нього доріс
+        h.on(Hls.Events.LEVEL_UPDATED, (_e, d) => { if (restore > 1 && d.details && d.details.totalduration > restore + 2) { v.currentTime = restore; restore = 0; } });
         hlsObj = h; window.__cvHls = h;
         seekTo = 0;
       } else { v.src = url; }
       if (autoplay) v.play().catch(() => {});
     }
-    swap = (url, asHls) => { const pos = v.currentTime, playing = !v.paused; savePos(pos); attach(url, asHls, pos, playing); };
+    swap = (url, asHls) => { const pos = Math.max(v.currentTime, restore || 0), playing = !v.paused; savePos(pos); attach(url, asHls, pos, playing); };
     await attach(src, hls, seekTo, false);
     v.addEventListener('loadedmetadata', () => {
       if (isFinite(v.duration)) DUR = DUR || v.duration;
       drawStrip();
-      if (seekTo && v.currentTime < 1) { v.currentTime = seekTo; seekTo = 0; }
+      if (seekTo && v.currentTime < 1) { v.currentTime = seekTo; seekTo = 0; restore = 0; }
     });
+    v.addEventListener('seeking', () => { if (v.currentTime > 1 && Math.abs(v.currentTime - restore) > 1) restore = 0; });   // людина перемотала сама
     v.addEventListener('error', () => { if (!isHls) note(tr('Телефон не може відтворити цей файл (кодек). На ноутбуці скачайте відео з якістю 720p чи 1080p.'), true); });
-    setInterval(() => savePos(v.currentTime), 2000);
+    setInterval(() => { if (!restore) savePos(v.currentTime); }, 2000);
 
     // Глушіння за годинником звуку (Web Audio): гучність розписана наперед на 8 с, тож мати не проскочать,
     // навіть якщо телефон пригальмовує таймери (екран вимкнено, сторінка у фоні). Якщо Web Audio недоступний -
@@ -331,13 +345,19 @@ async function startLan() {
     // (без дотику до екрана) зробив би відео німим. Тому створюємо його на дотик людини, а до того -
     // запасний шлях (вимикаємо звук самого відео).
     let pending = null;
+    // Safari та будь-який браузер на iPhone/iPad (усі вони на WebKit) віддають у Web Audio тишу для HLS -
+    // там глушимо саме відео
+    const webkit = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1)
+      || (/AppleWebKit/.test(navigator.userAgent) && !/Chrome|Chromium|Android|Edg\//.test(navigator.userAgent));
     function setupAudio() {
-      if (gain || pending || window.__cvNoWebAudio) return;
+      if (ctx && ctx.state !== 'running') { ctx.resume().catch(() => {}); return; }
+      if (gain || pending || window.__cvNoWebAudio || webkit) return;
       const AC = window.AudioContext || window.webkitAudioContext;
       if (!AC) return;
       let c;
       try { c = new AC(); } catch { return; }
-      pending = (c.state === 'running' ? Promise.resolve() : c.resume()).then(() => {
+      const timeout = new Promise((_ok, bad) => setTimeout(() => bad(new Error('timeout')), 3000));
+      pending = Promise.race([c.state === 'running' ? Promise.resolve() : c.resume(), timeout]).then(() => {
         if (c.state !== 'running') { c.close().catch(() => {}); return; }
         const src = c.createMediaElementSource(v);
         const gn = c.createGain();
@@ -353,23 +373,33 @@ async function startLan() {
       const state = info.clean ? null : muteState(t);
       flag(state);
       setHead(t);
-      if (!gain) return;
+      if (!gain || !ctx) return;
       const g = gain.gain, now = ctx.currentTime;
-      // звук, що зараз проходить через гучність, прозвучить через затримку виходу - зсуваємо розклад
-      const lat = (ctx.outputLatency || 0) + (ctx.baseLatency || 0);
-      const rate = v.paused || v.seeking || v.readyState < 3 ? 0 : v.playbackRate;
+      // Невідомо точно, чи currentTime уже враховує затримку виходу звуку. Тому глушимо за ранішою з двох оцінок,
+      // а звук повертаємо за пізнішою: мат не проскочить ні так, ні так
+      const lat = Math.min(0.5, (ctx.outputLatency || 0) + (ctx.baseLatency || 0));
+      const rate = v.paused || v.seeking ? 0 : v.playbackRate;
       g.cancelScheduledValues(now);
-      g.setValueAtTime(info.clean ? 1 : (muteState(t) || muteState(t + lat * (rate || 1)) ? 0 : 1), now);
-      if (!rate || info.clean) return;
-      for (const [a, b] of muteRanges(t + lat * rate, H)) {
-        const ta = now + Math.max(0, (a - t) / rate - lat - 0.02);
-        g.setValueAtTime(0, ta);
-        if (isFinite(b)) g.setValueAtTime(1, now + Math.max(0, (b - t) / rate - lat));
+      if (info.clean) { g.setValueAtTime(1, now); return; }
+      g.setValueAtTime(muteState(t) || muteState(t + lat * (rate || 1)) ? 0 : 1, now);
+      if (!rate) return;
+      // один впорядкований набір відрізків без накладань: «увімкнути звук» ніколи не стане всередині іншої тиші
+      const merged = [];
+      for (const [a, b] of muteRanges(t, H * rate).sort((x, y) => x[0] - y[0])) {
+        const last = merged[merged.length - 1];
+        if (last && a <= last[1] + 0.05) last[1] = Math.max(last[1], b); else merged.push([a, b]);
       }
+      for (const [a, b] of merged) {
+        g.setValueAtTime(0, now + Math.max(0, (a - t) / rate - lat - 0.02));
+        if (isFinite(b)) g.setValueAtTime(1, now + Math.max(0, (b - t) / rate + 0.02));
+      }
+      // «запобіжник»: якщо розклад перестануть оновлювати, після горизонту - тиша, а не неперевірений звук
+      g.setValueAtTime(0, now + H);
     }
+    replan = () => { plan(); elementMute(); };
     v.addEventListener('play', setupAudio);   // спрацює, лише якщо браузер дозволяє звук без дотику
     for (const ev of ['play', 'playing', 'pause', 'seeking', 'seeked', 'waiting', 'ratechange', 'timeupdate', 'stalled']) v.addEventListener(ev, () => { plan(); elementMute(); });
-    document.addEventListener('visibilitychange', () => { if (ctx && ctx.state === 'suspended') ctx.resume().catch(() => {}); plan(); });
+    document.addEventListener('visibilitychange', () => { if (ctx && ctx.state !== 'running') ctx.resume().catch(() => {}); plan(); elementMute(); });
     // запасний шлях (і поки Web Audio не запущено): вимикаємо звук відео; звук, вимкнений людиною, не вмикаємо
     let ours = null, userMuted = false, lastSet = false;
     v.addEventListener('volumechange', () => { if (v.muted !== lastSet) userMuted = v.muted; });

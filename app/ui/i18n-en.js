@@ -116,8 +116,6 @@
     "Groq зайнятий, повтор через {s} с": "Groq is busy, retrying in {s} s",
     "Зупинено.": "Stopped.",
     "Потокове скачування не вдалося, качаю звичайним способом…": "Streaming download failed, downloading the usual way…",
-    "Скачування обірвалося на {a} з {b}. Натисніть «Повторити».": "The download stopped at {a} of {b}. Click “Retry”.",
-    "Скачування обірвалося на {a}. Натисніть «Повторити».": "The download stopped at {a}. Click “Retry”.",
     "Скачано, але пошук матів не завершився: {e}": "Downloaded, but the swear-word search did not finish: {e}",
     "Чекає на пошук матів": "Waiting for the swear-word search",
     "ГБ": "GB",
