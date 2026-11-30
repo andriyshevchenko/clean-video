@@ -60,6 +60,11 @@ const TR = {
     'Готую відео…': 'Готовлю видео…', 'Телефон не може відтворити цей файл (кодек). На ноутбуці скачайте відео з якістю 720p чи 1080p.': 'Телефон не может воспроизвести этот файл (кодек). На ноутбуке скачайте видео в качестве 720p или 1080p.',
     'Відкрийте цю сторінку, відсканувавши QR-код у програмі Clean Video на ноутбуці.': 'Откройте эту страницу, отсканировав QR-код в программе Clean Video на ноутбуке.',
     'Через ноутбук (Wi-Fi)': 'Через ноутбук (Wi-Fi)',
+    'Пошук матів зупинився: {e} Неперевірене йде без звуку.': 'Поиск мата остановился: {e} Непроверенное идёт без звука.',
+    'Скачування обірвалося. Уже скачане можна дивитися, решта докачується.': 'Скачивание оборвалось. Уже скачанное можно смотреть, остальное докачивается.',
+    'Скачування зупинено на ноутбуці. Щоб продовжити, натисніть там «Повторити».': 'Скачивание остановлено на ноутбуке. Чтобы продолжить, нажмите там «Повторить».',
+    'Скачування зупинено на ноутбуці. Неперевірене йде без звуку.': 'Скачивание остановлено на ноутбуке. Непроверенное идёт без звука.',
+    'Цього відео більше немає в програмі на ноутбуці.': 'Этого видео больше нет в программе на ноутбуке.',
   },
   en: {
     'приглушено': 'muted', 'Де приглушено': 'Where it is muted',
@@ -75,6 +80,11 @@ const TR = {
     'Готую відео: ще кілька секунд…': 'Preparing the video: a few more seconds…', 'Не вдалося скачати відео. Подробиці в програмі на ноутбуці.': 'The video could not be downloaded. See the app on the laptop for details.',
     'Готую відео…': 'Preparing the video…', 'Телефон не може відтворити цей файл (кодек). На ноутбуці скачайте відео з якістю 720p чи 1080p.': 'The phone cannot play this file (codec). On the laptop, download the video in 720p or 1080p.',
     'Відкрийте цю сторінку, відсканувавши QR-код у програмі Clean Video на ноутбуці.': 'Open this page by scanning the QR code in the Clean Video app on the laptop.',
+    'Пошук матів зупинився: {e} Неперевірене йде без звуку.': 'The swear-word search stopped: {e} Unchecked parts play silent.',
+    'Скачування обірвалося. Уже скачане можна дивитися, решта докачується.': 'The download was interrupted. You can watch what is already downloaded; the rest is downloading again.',
+    'Скачування зупинено на ноутбуці. Щоб продовжити, натисніть там «Повторити».': 'The download was stopped on the laptop. To continue, click “Retry” there.',
+    'Скачування зупинено на ноутбуці. Неперевірене йде без звуку.': 'The download was stopped on the laptop. Unchecked parts play silent.',
+    'Цього відео більше немає в програмі на ноутбуці.': 'This video is no longer in the app on the laptop.',
   },
 };
 const LANG = (() => {
@@ -107,12 +117,32 @@ function decodeIntervals(str) {
 }
 const inMute = (iv, t) => { for (const [a, b] of iv) { if (t < a) return false; if (t <= b) return true; } return false; };
 
+// слово, що лише почалося перед межею перевіреного, належить наступному шматку: глушимо з запасом
+const GUARD = 1.0;
 let IV = [], DUR = 0, UNTIL = -1;   // UNTIL: до якої секунди мати вже перевірено (-1 - перевірено все)
 // що робити зі звуком у момент t: 'mute' - мат, 'check' - ще не перевірено, null - звук є
 function muteState(t) {
   if (inMute(IV, t)) return 'mute';
-  if (UNTIL >= 0 && t > UNTIL - 0.3) return 'check';
+  if (UNTIL >= 0 && t > UNTIL - GUARD) return 'check';
   return null;
+}
+// відрізки тиші в межах [t, t + h]: мати й неперевірене
+function muteRanges(t, h) {
+  const out = [];
+  for (const [a, b] of IV) { if (b < t) continue; if (a > t + h) break; out.push([Math.max(a, t), b]); }
+  if (UNTIL >= 0 && UNTIL - GUARD <= t + h) out.push([Math.max(t, UNTIL - GUARD), Infinity]);
+  return out;
+}
+// чи глушити зараз з урахуванням того, коли спрацює наступна перевірка: дивимось наперед на стільки,
+// скільки минуло від попередньої (у фоні телефон будить сторінку раз на секунду - тоді й запас більший)
+const gaps = {};
+function muteSoon(t, rate, who) {
+  const now = performance.now(), gap = gaps[who] ? Math.min(2000, now - gaps[who]) : 100;
+  gaps[who] = now;
+  const st = muteState(t);
+  if (st) return st;
+  const look = ((document.hidden ? Math.max(gap, 1000) : gap) / 1000 * 1.3 + 0.05) * Math.max(1, rate || 1);
+  return muteRanges(t, look).length ? 'mute' : null;
 }
 function drawStrip() {
   const d = DUR || (IV.length ? IV[IV.length - 1][1] : 0);
@@ -173,13 +203,14 @@ function youtubePlayer(vid, start) {
       const muted = player.isMuted ? player.isMuted() : false;
       if (muted && !ourMute) userMuted = true;          // людина сама вимкнула звук - не вмикаємо
       if (!muted && userMuted) userMuted = false;
-      const state = muteState(t);
+      const state = muteSoon(t, player.getPlaybackRate ? player.getPlaybackRate() : 1, 'yt');
       if (state && !muted) { player.mute(); ourMute = true; }
       else if (!state && ourMute) { if (!userMuted) player.unMute(); ourMute = false; }
       flag(state);
       setTimeout(loop, 25);
     }
     window.__cvPlayer = player;
+    setInterval(() => { if (player.getCurrentTime) savePos(player.getCurrentTime()); }, 2000);
     stripSeek((t) => player.seekTo(Math.max(0, t - 2), true));
   };
   const s = document.createElement('script');
@@ -202,11 +233,15 @@ function startPublic(p) {
 // ---------------------------------------------------------------- режим Wi-Fi: усе з ноутбука
 function loadScript(src) { return new Promise((ok, bad) => { const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = bad; document.head.append(s); }); }
 
+const posKey = () => 'cv-pos:' + location.pathname + ':' + (new URLSearchParams(location.hash.slice(1)).get('v') || '');
+function savePos(t) { try { if (t > 1) sessionStorage.setItem(posKey(), String(t)); } catch { } }
+function loadPos() { try { return Number(sessionStorage.getItem(posKey())) || 0; } catch { return 0; } }
+
 async function startLan() {
   const id = location.pathname.split('/').pop();
   const k = new URLSearchParams(location.search).get('k');
   const api = `/api/${encodeURIComponent(id)}?k=${encodeURIComponent(k)}`;
-  let info = null, started = false, fails = 0;
+  let info = null, started = false, fails = 0, gen = null, player = null, swap = null;
   const apply = (x) => {
     info = x;
     IV = x.intervals || []; UNTIL = x.analyzedUntil == null ? -1 : x.analyzedUntil; DUR = x.duration || DUR;
@@ -214,60 +249,138 @@ async function startLan() {
     drawStrip();
     const st = x.status === 'error' ? tr('Помилка на ноутбуці: {e}', { e: esc(x.stage || '') }) : x.live ? esc(x.stage || tr('Готую…')) : '';
     $('#mode').innerHTML = st;
+    // джерело змінилося (повтор скачування, файл готовий замість обірваного потоку, зібрано очищений файл):
+    // перемикаємо той самий плеєр на нове джерело з того самого місця - без перезавантаження сторінки,
+    // інакше телефон вимагав би ще одного дотику, щоб грати зі звуком
+    if (started && gen !== null && x.gen !== gen) {
+      const nsrc = x.hls || x.video;
+      if (swap && nsrc) { gen = x.gen; swap(nsrc, !!x.hls); }
+      else if (nsrc || x.yt) { if (player) savePos(player()); location.reload(); return; }
+    }
+    if (started && !x.live && UNTIL >= 0 && !x.active && x.status === 'stopped') note(tr('Скачування зупинено на ноутбуці. Неперевірене йде без звуку.'), true);
+    else if (started && !x.live && UNTIL >= 0 && !x.active && x.status !== 'error') note(tr('Пошук матів зупинився: {e} Неперевірене йде без звуку.', { e: esc(x.stage || '') }), true);
+    else if (started && x.status === 'error') note(tr('Помилка на ноутбуці: {e}', { e: esc(x.stage || '') }), true);
+    else if (started && x.broken) note(tr('Скачування обірвалося. Уже скачане можна дивитися, решта докачується.'));
   };
   async function poll() {
     try {
       const r = await fetch(api, { cache: 'no-store' });
       if (r.status === 403) { note(tr('Посилання застаріло. Відскануйте QR-код у програмі ще раз.'), true); return; }
+      if (r.status === 404) { note(tr('Цього відео більше немає в програмі на ноутбуці.'), true); setTimeout(poll, 15000); return; }
       if (!r.ok) throw new Error('HTTP ' + r.status);
+      if (fails >= 3) note('');   // зв'язок повернувся
       fails = 0;
       apply(await r.json());
       if (!started) tryStart();
     } catch (e) {
       if (++fails === 3) note(tr('Немає зв\'язку з ноутбуком. Перевірте, що телефон і ноутбук в одній мережі Wi-Fi і програма відкрита.'), true);
     }
-    if (!info || info.live || UNTIL >= 0 || !started) setTimeout(poll, info && !info.live ? 4000 : 2000);
+    // опитуємо, доки щось може змінитися; після кінця - зрідка, щоб помітити зміну джерела чи списку слів
+    setTimeout(poll, !info || info.live || info.active || !started ? 2000 : UNTIL >= 0 ? 4000 : 15000);
   }
   async function tryStart() {
-    if (info.yt) { started = true; note(''); youtubePlayer(info.yt); return; }
+    if (info.yt) { started = true; gen = info.gen; note(''); youtubePlayer(info.yt, Math.floor(loadPos())); player = () => (window.__cvPlayer && window.__cvPlayer.getCurrentTime ? window.__cvPlayer.getCurrentTime() : 0); return; }
     if (info.hls) {
       const r = await fetch(info.hls, { cache: 'no-store' }).catch(() => null);
       const txt = r && r.ok ? await r.text() : '';
       if ((txt.match(/#EXTINF/g) || []).length < 2) { note(tr('Готую відео: ще кілька секунд…')); return; }
-      started = true; note('');
+      started = true; gen = info.gen; note('');
       return playVideo(info.hls, true);
     }
-    if (info.video) { started = true; note(''); return playVideo(info.video, false); }
+    if (info.video) { started = true; gen = info.gen; note(''); return playVideo(info.video, false); }
     if (info.status === 'error') note(tr('Не вдалося скачати відео. Подробиці в програмі на ноутбуці.'), true);
+    else if (!info.active && !info.live) note(tr('Скачування зупинено на ноутбуці. Щоб продовжити, натисніть там «Повторити».'), true);
     else note(tr('Готую відео…'));
   }
   async function playVideo(src, hls) {
     const v = document.createElement('video');
     v.controls = true; v.playsInline = true; v.preload = 'auto';
     $('#yt').replaceWith(v);
-    if (hls) {
-      if (!window.Hls) { try { await loadScript('/static/hls.min.js'); } catch { } }
-      if (window.Hls && Hls.isSupported()) {
-        // відео ще дописується (плейлист типу EVENT): починаємо з початку, а не з «живого» краю
-        const h = new Hls({ startPosition: 0, maxBufferLength: 60, liveDurationInfinity: false });
-        h.loadSource(src); h.attachMedia(v);
-        h.on(Hls.Events.ERROR, (_e, d) => { if (d.fatal) { if (d.type === Hls.ErrorTypes.NETWORK_ERROR) h.startLoad(); else if (d.type === Hls.ErrorTypes.MEDIA_ERROR) h.recoverMediaError(); } });
-        window.__cvHls = h;
-      } else v.src = src;
-    } else v.src = src;
-    v.addEventListener('loadedmetadata', () => { if (isFinite(v.duration)) DUR = DUR || v.duration; drawStrip(); });
-    v.addEventListener('error', () => { if (!hls) note(tr('Телефон не може відтворити цей файл (кодек). На ноутбуці скачайте відео з якістю 720p чи 1080p.'), true); });
-    // приглушуємо мати й неперевірене; звук, вимкнений людиною, не вмикаємо
+    player = () => v.currentTime;
+    let hlsObj = null, isHls = hls, seekTo = loadPos();
+    async function attach(url, asHls, pos, autoplay) {
+      if (hlsObj) { try { hlsObj.destroy(); } catch { } hlsObj = null; }
+      isHls = asHls; seekTo = pos;
+      if (asHls && !window.Hls) { try { await loadScript('/static/hls.min.js'); } catch { } }
+      if (asHls && window.Hls && Hls.isSupported()) {
+        // відео ще дописується (плейлист типу EVENT): починаємо з початку (або з місця, де зупинились), а не з «живого» краю
+        const h = new Hls({ startPosition: pos || 0, maxBufferLength: 60, liveDurationInfinity: false });
+        h.loadSource(url); h.attachMedia(v);
+        h.on(Hls.Events.ERROR, (_e, d) => { if (d.fatal) { if (d.type === Hls.ErrorTypes.NETWORK_ERROR) setTimeout(() => h.startLoad(), 1000); else if (d.type === Hls.ErrorTypes.MEDIA_ERROR) h.recoverMediaError(); } });
+        hlsObj = h; window.__cvHls = h;
+        seekTo = 0;
+      } else { v.src = url; }
+      if (autoplay) v.play().catch(() => {});
+    }
+    swap = (url, asHls) => { const pos = v.currentTime, playing = !v.paused; savePos(pos); attach(url, asHls, pos, playing); };
+    await attach(src, hls, seekTo, false);
+    v.addEventListener('loadedmetadata', () => {
+      if (isFinite(v.duration)) DUR = DUR || v.duration;
+      drawStrip();
+      if (seekTo && v.currentTime < 1) { v.currentTime = seekTo; seekTo = 0; }
+    });
+    v.addEventListener('error', () => { if (!isHls) note(tr('Телефон не може відтворити цей файл (кодек). На ноутбуці скачайте відео з якістю 720p чи 1080p.'), true); });
+    setInterval(() => savePos(v.currentTime), 2000);
+
+    // Глушіння за годинником звуку (Web Audio): гучність розписана наперед на 8 с, тож мати не проскочать,
+    // навіть якщо телефон пригальмовує таймери (екран вимкнено, сторінка у фоні). Якщо Web Audio недоступний -
+    // вимикаємо звук самого відео, як раніше.
+    let ctx = null, gain = null;
+    const H = 8;
+    // Звук відео йде через Web Audio лише тоді, коли контекст справді працює: призупинений контекст
+    // (без дотику до екрана) зробив би відео німим. Тому створюємо його на дотик людини, а до того -
+    // запасний шлях (вимикаємо звук самого відео).
+    let pending = null;
+    function setupAudio() {
+      if (gain || pending || window.__cvNoWebAudio) return;
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      let c;
+      try { c = new AC(); } catch { return; }
+      pending = (c.state === 'running' ? Promise.resolve() : c.resume()).then(() => {
+        if (c.state !== 'running') { c.close().catch(() => {}); return; }
+        const src = c.createMediaElementSource(v);
+        const gn = c.createGain();
+        src.connect(gn).connect(c.destination);
+        ctx = c; gain = gn;
+        window.__cvAudio = { ctx, gain, src };
+        plan(); elementMute();
+      }).catch(() => { try { c.close(); } catch { } }).finally(() => { pending = null; });
+    }
+    for (const ev of ['pointerdown', 'touchend', 'click', 'keydown']) document.addEventListener(ev, setupAudio, true);
+    function plan() {
+      const t = v.currentTime;
+      const state = info.clean ? null : muteState(t);
+      flag(state);
+      setHead(t);
+      if (!gain) return;
+      const g = gain.gain, now = ctx.currentTime;
+      // звук, що зараз проходить через гучність, прозвучить через затримку виходу - зсуваємо розклад
+      const lat = (ctx.outputLatency || 0) + (ctx.baseLatency || 0);
+      const rate = v.paused || v.seeking || v.readyState < 3 ? 0 : v.playbackRate;
+      g.cancelScheduledValues(now);
+      g.setValueAtTime(info.clean ? 1 : (muteState(t) || muteState(t + lat * (rate || 1)) ? 0 : 1), now);
+      if (!rate || info.clean) return;
+      for (const [a, b] of muteRanges(t + lat * rate, H)) {
+        const ta = now + Math.max(0, (a - t) / rate - lat - 0.02);
+        g.setValueAtTime(0, ta);
+        if (isFinite(b)) g.setValueAtTime(1, now + Math.max(0, (b - t) / rate - lat));
+      }
+    }
+    v.addEventListener('play', setupAudio);   // спрацює, лише якщо браузер дозволяє звук без дотику
+    for (const ev of ['play', 'playing', 'pause', 'seeking', 'seeked', 'waiting', 'ratechange', 'timeupdate', 'stalled']) v.addEventListener(ev, () => { plan(); elementMute(); });
+    document.addEventListener('visibilitychange', () => { if (ctx && ctx.state === 'suspended') ctx.resume().catch(() => {}); plan(); });
+    // запасний шлях (і поки Web Audio не запущено): вимикаємо звук відео; звук, вимкнений людиною, не вмикаємо
     let ours = null, userMuted = false, lastSet = false;
     v.addEventListener('volumechange', () => { if (v.muted !== lastSet) userMuted = v.muted; });
-    (function tick() {
-      setHead(v.currentTime);
-      const state = info.clean ? null : muteState(v.currentTime);
+    function elementMute() {
+      const state = info.clean ? null : muteSoon(v.currentTime, v.playbackRate, 'el');
+      if (gain) { if (ours) { lastSet = userMuted; v.muted = userMuted; ours = null; } return; }
       if (state !== ours) { lastSet = !!state || userMuted; v.muted = lastSet; ours = state; }
       else if (state && !v.muted) { lastSet = true; v.muted = true; }   // на маті й неперевіреному звук не вмикається
-      flag(state);
-      requestAnimationFrame(tick);
-    })();
+    }
+    (function tick() { plan(); elementMute(); setTimeout(tick, document.hidden ? 1000 : 200); })();
+    (function frame() { if (!gain) elementMute(); setHead(v.currentTime); requestAnimationFrame(frame); })();
     stripSeek((t) => { v.currentTime = Math.max(0, t - 2); v.play().catch(() => {}); });
     window.__cvVideo = v;
   }

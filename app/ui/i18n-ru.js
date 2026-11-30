@@ -399,6 +399,7 @@
     "код {c}": "код {c}",
     "Як у Windows": "Как в Windows",
     "QR-код": "QR-код",
+    "Зв'язок обірвався на {a}, докачую звичайним способом…": "Связь оборвалась на {a}, докачиваю обычным способом…",
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = D;
   else root.CV_RU = D;

@@ -349,6 +349,20 @@ async function analyzeLive({ t, fetcher, key, settings, pcm, bps, workDir, isDon
   return { words, hits, duration: dur };
 }
 
+// Перевірка готового файлу тими самими шматками, що й під час скачування: уже перевірені шматки беруться з кешу.
+async function analyzeFileLive({ t, fetcher, key, settings, file, workDir, signal, register, onUpdate, onWait }) {
+  fs.mkdirSync(workDir, { recursive: true });
+  const pcm = path.join(workDir, 'audio.pcm');
+  const p = run(t.ffmpeg, ['-y', '-v', 'error', '-i', file, '-map', '0:a:0', '-vn', '-af', ALIGN, '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', '-f', 's16le', pcm]);
+  register && register(p.child);
+  const r = await p.done;
+  try {
+    if (signal && signal.aborted) throw new groq.GroqError(tr('Зупинено'), 'abort');
+    if (r.code) throw new Error(tr('ffmpeg не зміг витягти звук: {e}', { e: r.lines.slice(-2).join(' ') }));
+    return await analyzeLive({ t, fetcher, key, settings, pcm, bps: 32000, workDir, isDone: () => true, signal, onUpdate, onWait, register });
+  } finally { fs.rmSync(pcm, { force: true }); }
+}
+
 const round = (x) => Math.round(x * 1000) / 1000;
 
 function detect(words, settings) {
@@ -496,4 +510,4 @@ async function render({ t, settings, file, hits, signal, onProgress, register })
   return { out, intervals: iv };
 }
 
-module.exports = { ALIGN, audioGaps, toPlayerTime, migrateTimeline, analyze, analyzeLive, liveBounds, render, detect, intervals, probe, killTree };
+module.exports = { ALIGN, audioGaps, toPlayerTime, migrateTimeline, analyze, analyzeFileLive, analyzeLive, liveBounds, render, detect, intervals, probe, killTree };

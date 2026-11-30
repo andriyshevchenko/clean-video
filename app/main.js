@@ -90,8 +90,12 @@ const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // ---------------------------------------------------------------- завдання
 let jobs = [];
 try { jobs = JSON.parse(fs.readFileSync(P.jobs, 'utf8')); } catch { }
-for (const j of jobs) if (['downloading', 'analyzing', 'rendering', 'queued', 'waiting'].includes(j.status)) { j.status = j.source ? 'stopped' : 'error'; j.stage = tr('Перервано закриттям програми'); }
-for (const j of jobs) if (j.live) { j.live = false; j.analyzedUntil = j.analyzed ? -1 : 0; }
+for (const j of jobs) if (['downloading', 'analyzing', 'rendering', 'queued', 'waiting'].includes(j.status)) { j.status = j.source ? 'stopped' : 'error'; j.stage = tr('Перервано закриттям програми'); if (j.status === 'error') j.error = j.stage; }
+for (const j of jobs) {
+  if (j.live) j.live = false;
+  if (j.analyzed) j.analyzedUntil = -1;
+  if (j.streamBroken) delete j.streamBroken;
+}
 // шматки HLS і сирий звук потрібні лише під час потокового перегляду: прибираємо після перезапуску
 for (const j of jobs) {
   const wd = path.join(P.work, j.id);
@@ -203,7 +207,7 @@ async function streamBody(job, r, t, proxy) {
   const anSignal = AbortSignal.any([r.abort.signal, anAbort.signal]);
   const st = stream.start({ t, ytArgs, url: job.url, workDir: wd, outFile, audioOnly, register: (c) => r.children.add(c),
     onProgress: ({ seconds: s2 }) => { seconds = s2; show(); }, onLine: (l) => log('job', job.id, l) });
-  update(job, { hlsDir: audioOnly ? null : st.hlsDir });
+  update(job, { hlsDir: audioOnly ? null : st.hlsDir, hlsGen: Date.now() });
   let anErr = null;
   const an = clean.analyzeLive({ t, fetcher, key: settings.groqKey, settings, pcm: st.pcm, bps: stream.PCM_BPS, workDir: wd,
     isDone: () => finished, signal: anSignal, register: (c) => r.children.add(c),
@@ -223,11 +227,23 @@ async function streamBody(job, r, t, proxy) {
     anAbort.abort(); await an; cleanupPcm();
     if (res.outFile) { try { fs.rmSync(res.outFile, { force: true }); } catch { } }
     log('job', job.id, 'stream failed after', seconds.toFixed(1), 's', res.error || '', res.truncated ? 'truncated' : '', short ? 'short' : '');
+    const lines = res.ytLines.concat(res.ffLines);
+    // диск заповнено: звичайне скачування теж не вдасться - кажемо прямо
+    if (/No space left on device|Errno 28|not enough space on the disk|ENOSPC/i.test(lines.join('\n'))) {
+      return update(job, { status: 'error', live: false, error: yt.explain(lines, 1), stage: '' });
+    }
     if (seconds < 5 && !res.error) {   // потік навіть не почався - пробуємо звичайне скачування
       update(job, { live: false, hlsDir: null, streamFailed: true, stage: tr('Потокове скачування не вдалося, качаю звичайним способом…') });
       return 'fallback';
     }
-    const why = res.error || (res.truncated || short ? (dur ? tr('Скачування обірвалося на {a} з {b}. Натисніть «Повторити».', { a: fmtT(seconds), b: fmtT(dur) }) : tr('Скачування обірвалося на {a}. Натисніть «Повторити».', { a: fmtT(seconds) })) : yt.explain(res.ytLines.concat(res.ffLines), 1));
+    if (!res.error) {
+      // зв'язок обірвався посеред відео: телефон дивиться вже скачане (HLS лишаємо), решту докачуємо звичайним
+      // способом (його можна продовжити після обриву), а перевірені шматки не перевіряємо вдруге
+      update(job, { live: false, streamFailed: true, streamBroken: true,
+        stage: tr('Зв\'язок обірвався на {a}, докачую звичайним способом…', { a: fmtT(seconds) }) });
+      return 'fallback';
+    }
+    const why = res.error || (res.truncated || short ? (dur ? tr('Скачування обірвалося на {a} з {b}. Натисніть «Повторити».', { a: fmtT(seconds), b: fmtT(dur) }) : tr('Скачування обірвалося на {a}. Натисніть «Повторити».', { a: fmtT(seconds) })) : yt.explain(lines, 1));
     return update(job, { status: 'error', live: false, error: why, stage: '' });
   }
   // файл уже в бібліотеці: прив'язуємо його до завдання одразу, ще до кінця аналізу, щоб синхронізація не створила дубль
@@ -402,6 +418,10 @@ async function downloadBody(job, r) {
     return update(job, { status: 'error', error: msg, stage: '' });
   }
   update(job, { status: 'downloaded', stage: tr('Скачано'), pct: 100 });
+  if (job.streamBroken || job.hlsDir) {
+    try { if (job.hlsDir) fs.rmSync(job.hlsDir, { recursive: true, force: true }); } catch { }
+    update(job, { hlsDir: null, streamBroken: false });
+  }
   syncLibrary();
   if (job.autoClean) {
     if (settings.groqKey) { update(job, { status: 'waiting', stage: tr('Чекає на очищення') }); setImmediate(() => enqueue('clean', job.id, { analyzeOnly: !!job.phone })); }
@@ -427,7 +447,22 @@ async function cleanBody(job, { renderOnly = false, analyzeOnly = false } = {}, 
   let hits;
   if (!renderOnly) {
     update(job, { status: 'analyzing', stage: tr('Готую звук…'), pct: 0, error: null });
-    try {
+    const wdir = workDir(job);
+    if (fs.existsSync(path.join(wdir, 'live_0.json'))) {
+      try {
+        const dur0 = job.duration || 0;
+        const a = await clean.analyzeFileLive({ t, fetcher, key: settings.groqKey, settings, file: job.source, workDir: wdir, signal: r.abort.signal, register,
+          onWait: (s, code) => update(job, { stage: code === 429 ? tr('Ліміт безкоштовного Groq: чекаю {s} с…', { s }) : tr('Groq зайнятий, повтор через {s} с…', { s }) }),
+          onUpdate: ({ hits: h, until }) => update(job, { analyzedUntil: until === Infinity ? -1 : until, hitCount: h.length, mutedWords: h.filter((x) => x.on).length, marks: marksFor(job, h),
+            pct: dur0 && until !== Infinity ? Math.min(99, until / dur0 * 100) : job.pct, stage: until === Infinity ? '' : tr('мати перевірено до {t}', { t: fmtT(until) }) }) });
+        hits = a.hits;
+        update(job, { duration: job.duration || a.duration, hitCount: hits.length, analyzed: true, analyzedUntil: -1 });
+        log('job', job.id, 'analyzed (continued from live chunks)', a.words.length, 'words', hits.length, 'hits');
+      } catch (e) {
+        if (r.stopped) return update(job, { status: 'stopped', stage: tr('Зупинено. Розпізнані частини збережено - повтор продовжить з місця зупинки.') });
+        throw e;
+      }
+    } else try {
       const a = await clean.analyze({
         t, fetcher, key: settings.groqKey, settings, file: job.source, workDir: workDir(job), signal: r.abort.signal, register,
         onProgress: (d, n) => update(job, { pct: (d / n) * 100, stage: tr('Розпізнаю мовлення: {d} з {n} частин', { d, n }) }),
@@ -435,7 +470,7 @@ async function cleanBody(job, { renderOnly = false, analyzeOnly = false } = {}, 
       });
       hits = a.hits;
       log('job', job.id, 'audio start', a.transcript.audioStart, 'gaps', a.transcript.gaps, 'total', a.transcript.gapTotal, 's; language', a.transcript.detected || a.transcript.lang);
-      update(job, { duration: job.duration || a.info.duration, hitCount: hits.length, analyzed: true });
+      update(job, { duration: job.duration || a.info.duration, hitCount: hits.length, analyzed: true, analyzedUntil: -1 });
       log('job', job.id, 'analyzed', a.transcript.words.length, 'words', hits.length, 'hits');
     } catch (e) {
       if (r.stopped) return update(job, { status: 'stopped', stage: tr('Зупинено. Розпізнані частини збережено - повтор продовжить з місця зупинки.') });
@@ -448,7 +483,7 @@ async function cleanBody(job, { renderOnly = false, analyzeOnly = false } = {}, 
   }
   if (analyzeOnly) {
     // для телефона окремий файл не потрібен: приглушує плеєр
-    update(job, { status: 'downloaded', stage: '', pct: 100, mutedWords: hits.length, marks: marksFor(job, hits) });
+    update(job, { status: 'downloaded', stage: '', pct: 100, mutedWords: hits.filter((h) => h.on).length, marks: marksFor(job, hits) });
     send('phone-ready', job.id);
     return;
   }
@@ -859,14 +894,18 @@ function phoneJob(id) {
   return {
     title: j.title, duration: j.duration || 0, status: j.status, stage: j.status === 'error' ? j.error : j.stage, pct: j.pct || 0,
     // неперевірене глушимо лише поки програма справді перевіряє це відео; не перевірене взагалі - звук як є
-    live: !!j.live,
-    analyzedUntil: j.analyzed ? -1 : j.live ? (j.analyzedUntil || 0) : (j.phone && ACTIVE_ST.includes(j.status)) ? 0 : -1,
+    live: !!j.live, active: ACTIVE_ST.includes(j.status), broken: !!j.streamBroken,
+    // перевірено частково (телефон, обрив, зупинка, ліміт Groq) - неперевірене глушимо; не перевірялось зовсім і не для телефона - звук як є
+    analyzedUntil: j.analyzed ? -1 : (j.live || j.phone || j.analyzedUntil > 0) ? Math.max(0, j.analyzedUntil || 0) : -1,
     yt: audioOnly && j.vid ? j.vid : null,
-    // HLS віддаємо, доки він є: телефон, що почав дивитися під час скачування, дограє той самий потік
-    hlsDir: !audioOnly ? hlsDir : null,
+    // HLS віддаємо, доки він є: телефон, що почав дивитися під час скачування, дограє той самий потік.
+    // Але якщо вже є очищений файл - лише його: HLS - це оригінал, а таймкодів тоді не передаємо
+    hlsDir: !audioOnly && !playsClean ? hlsDir : null,
     file: hasSource && !(audioOnly && j.vid) ? (hasClean ? j.clean : j.source) : null,
     // таймкоди не потрібні лише тоді, коли телефон справді грає очищений файл
     clean: playsClean, intervals: playsClean ? [] : iv,
+    // що саме грає телефон: зміниться - сторінка перезавантажиться з того самого місця
+    gen: !audioOnly && hlsDir && !playsClean ? 'hls:' + (j.hlsGen || 0) : audioOnly && j.vid ? 'yt:' + j.vid : hasSource ? 'file:' + (playsClean ? j.clean : j.source) : 'none',
   };
 }
 // сервер стартує лише при першому QR «Через ноутбук»: інакше Windows питала б про брандмауер усіх, навіть хто телефоном не користується
@@ -1047,6 +1086,8 @@ if (gotLock) app.whenReady().then(() => {
   win.webContents.once('did-finish-load', () => {
     if (!tools.status(HOME).core) runSetup();
     else { checkLogin(); warmTools(); }
+    // телефоном уже користувались: сервер одразу, щоб відкриті на телефоні сторінки й старі QR працювали після перезапуску
+    if (settings.lan && settings.phoneToken) startLan();
     syncLibrary();
     setInterval(syncLibrary, 60000);
   });

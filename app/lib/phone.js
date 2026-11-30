@@ -131,7 +131,7 @@ function startServer({ token, getJob, log, port = 8765 }) {
       const e = encodeURIComponent(id), k = encodeURIComponent(token);
       return res.end(JSON.stringify({
         title: job.title, duration: job.duration, clean: job.clean, intervals: job.clean ? [] : job.intervals,
-        status: job.status, stage: job.stage, pct: job.pct, live: job.live, analyzedUntil: job.analyzedUntil,
+        status: job.status, stage: job.stage, pct: job.pct, live: job.live, active: !!job.active, broken: !!job.broken, gen: job.gen || null, analyzedUntil: job.analyzedUntil,
         yt: job.yt || null,
         hls: job.hlsDir ? `/h/${k}/${e}/index.m3u8` : null,
         video: job.file ? `/v/${e}?k=${k}` : null,

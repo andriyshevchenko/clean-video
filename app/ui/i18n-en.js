@@ -399,6 +399,7 @@
     "код {c}": "code {c}",
     "Як у Windows": "Same as Windows",
     "QR-код": "QR code",
+    "Зв'язок обірвався на {a}, докачую звичайним способом…": "Connection lost at {a}, downloading the rest the usual way…",
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = D;
   else root.CV_EN = D;
