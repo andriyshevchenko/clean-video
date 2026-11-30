@@ -305,7 +305,7 @@ async function startLan() {
       if (++fails === 3) note(tr('Немає зв\'язку з ноутбуком. Перевірте, що телефон і ноутбук в одній мережі Wi-Fi і програма відкрита.'), true, 'net');
     }
     // опитуємо, доки щось може змінитися; після кінця - зрідка, щоб помітити зміну джерела чи списку слів
-    setTimeout(poll, !info || info.live || info.active || !started ? 2000 : UNTIL >= 0 ? 4000 : 15000);
+    setTimeout(poll, !info || info.live || info.active || !started ? 2000 : 5000);
   }
   async function tryStart() {
     if (info.yt) { started = true; gen = info.gen; note(''); youtubePlayer(info.yt, Math.floor(loadPos())); player = () => (window.__cvPlayer && window.__cvPlayer.getCurrentTime ? window.__cvPlayer.getCurrentTime() : 0); return; }
@@ -326,13 +326,31 @@ async function startLan() {
     v.controls = true; v.playsInline = true; v.preload = 'auto';
     $('#yt').replaceWith(v);
     player = () => v.currentTime;
-    let hlsObj = null, isHls = hls, seekTo = loadPos(), seq = 0;
-    // restore: місце, куди повернутись; поки свіжий потік його ще не має - чекаємо, а не затираємо
-    let restore = seekTo;
+    let hlsObj = null, isHls = hls, seq = 0;
+    const seekTo = loadPos();
+    // restore: місце, куди повернутись після перемикання джерела чи перезавантаження сторінки.
+    // Поки нове джерело його ще не має (потік щойно почався) - стоїмо на паузі з приміткою, а не граємо початок.
+    let restore = seekTo, wantPlay = false, giveUp = null, ourPlay = false;
+    // докуди нове джерело вже можна перемотати
+    const availEnd = () => (v.seekable && v.seekable.length ? v.seekable.end(v.seekable.length - 1) : isFinite(v.duration) ? v.duration : 0);
+    function endRestore() { clearTimeout(giveUp); giveUp = null; restore = 0; if (noteKind === 'restore') note(''); }
+    function reachRestore(pos) {
+      const play = wantPlay && restore > 1;
+      endRestore();
+      if (pos != null && pos > 0) v.currentTime = pos;
+      if (play) { ourPlay = true; v.play().catch(() => {}).finally(() => { ourPlay = false; }); }
+    }
+    function tryRestore(ended) {
+      if (!(restore > 1)) return;
+      const e = availEnd();
+      if (e > restore + 2) reachRestore(restore);
+      else if (ended && e > 0) reachRestore(Math.min(restore, e - 1));   // джерело закінчилось раніше
+    }
     async function attach(url, asHls, pos, autoplay) {
       const my = ++seq;   // новіший виклик скасовує старіший, що ще чекав на hls.js
+      endRestore();
       if (hlsObj) { try { hlsObj.destroy(); } catch { } hlsObj = null; }
-      isHls = asHls; seekTo = pos; restore = pos;
+      isHls = asHls; restore = pos; wantPlay = autoplay;
       if (asHls && !window.Hls) { try { await loadScript('/static/hls.min.js'); } catch { } }
       if (my !== seq) return;
       if (asHls && window.Hls && Hls.isSupported()) {
@@ -345,31 +363,24 @@ async function startLan() {
           if (restore > 1 && d.details && (d.details.totalduration > restore + 2 || !d.details.live)) reachRestore(Math.min(restore, d.details.totalduration - 1));
         });
         hlsObj = h; window.__cvHls = h;
-        seekTo = 0;
       } else { v.src = url; }
-      // не граємо початок ще раз, поки чекаємо на збережене місце
-      wantPlay = autoplay;
-      if (autoplay && !(restore > 1 && asHls)) v.play().catch(() => {});
-      if (restore > 1 && asHls) { note(tr('Готую відео: ще кілька секунд…'), false, 'restore'); clearTimeout(giveUp); giveUp = setTimeout(() => reachRestore(null), 60000); }
+      if (restore > 1) {
+        note(tr('Готую відео: ще кілька секунд…'), false, 'restore');
+        giveUp = setTimeout(() => reachRestore(null), 60000);   // не дочекались - граємо, що є
+      } else if (autoplay) v.play().catch(() => {});
     }
-    let wantPlay = false, giveUp = null;
-    function reachRestore(pos) {
-      clearTimeout(giveUp);
-      if (pos != null && pos > 0) v.currentTime = pos;
-      restore = 0;
-      if (noteKind === 'restore') note('');
-      if (wantPlay) v.play().catch(() => {});
-    }
-    swap = (url, asHls) => { const pos = Math.max(v.currentTime, restore || 0), playing = !v.paused; savePos(pos); attach(url, asHls, pos, playing); };
+    swap = (url, asHls) => { const pos = Math.max(v.currentTime, restore || 0), playing = !v.paused || wantPlay && restore > 1; savePos(pos); attach(url, asHls, pos, playing); };
     await attach(src, hls, seekTo, false);
     v.addEventListener('loadedmetadata', () => {
       if (isFinite(v.duration)) DUR = DUR || v.duration;
       drawStrip();
-      if (seekTo && v.currentTime < 1 && !(isHls && !hlsObj && isFinite(v.duration) && v.duration < seekTo + 2)) { v.currentTime = seekTo; seekTo = 0; restore = 0; }
+      tryRestore(!isHls);   // файл - цілий: якщо місця в ньому немає, лишаємось у кінці
     });
-    v.addEventListener('seeking', () => { if (restore > 1 && v.currentTime > 1 && Math.abs(v.currentTime - restore) > 1) reachRestore(null); });   // людина перемотала сама
-    // вбудований HLS (iPhone): тривалість росте разом зі скачаним - перескакуємо, щойно вистачає
-    v.addEventListener('durationchange', () => { if (restore > 1 && !hlsObj && isFinite(v.duration) && v.duration > restore + 2) reachRestore(restore); });
+    // вбудований HLS (iPhone): доступне росте разом зі скачаним - перескакуємо, щойно вистачає
+    for (const ev of ['durationchange', 'progress', 'timeupdate']) v.addEventListener(ev, () => { if (!hlsObj) tryRestore(false); });
+    // людина сама натиснула «грати» чи перемотала: її вибір важливіший за збережене місце
+    v.addEventListener('play', () => { if (restore > 1 && !ourPlay) { const r0 = restore; endRestore(); if (availEnd() > r0 + 2) v.currentTime = r0; } });
+    v.addEventListener('seeking', () => { if (restore > 1 && v.currentTime > 1 && Math.abs(v.currentTime - restore) > 1) endRestore(); });
     v.addEventListener('error', () => { if (!isHls) note(tr('Телефон не може відтворити цей файл (кодек). На ноутбуці скачайте відео з якістю 720p чи 1080p.'), true); });
     setInterval(() => { if (!restore) savePos(v.currentTime); }, 2000);
 

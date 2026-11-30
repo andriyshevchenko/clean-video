@@ -251,7 +251,7 @@ async function streamBody(job, r, t, proxy) {
   await an;
   cleanupPcm();
   const ok = !anErr;
-  update(job, { live: false, status: 'downloaded', pct: 100, analyzed: ok, analyzedUntil: ok ? -1 : until,
+  update(job, { live: false, status: 'downloaded', pct: 100, analyzed: ok, analyzedUntil: ok ? -1 : until, hitsRev: (job.hitsRev || 0) + 1,
     stage: ok ? '' : tr('Скачано, але пошук матів не завершився: {e}', { e: anErr.message || anErr }) });
   log('job', job.id, 'stream done', res.outFile, ok ? 'analyzed' : 'analysis failed: ' + (anErr && anErr.message));
   syncLibrary();
@@ -944,7 +944,7 @@ H('phone:qr', async (id, mode) => {
   const analyzed = !!j.analyzed;
   const ips = phone.lanAddresses();
   const canYt = !!j.vid;
-  const hasVideoFile = !!(j.source && fs.existsSync(j.source) && !/\.(m4a|mp3|opus|wav|flac|ogg)$/i.test(j.source));
+  const hasVideoFile = !!(j.source && fs.existsSync(j.source) && !/\.(m4a|mp3|opus|wav|flac|ogg)$/i.test(j.source) && !(/\.webm$/i.test(j.source) && j.quality === 'audio'));
   const canLan = !!settings.lan && ips.length > 0 && ((!!j.source && fs.existsSync(j.source)) || !!j.phone);
   if (mode === 'lan' || (!mode && !(canYt && j.embeddable !== false) && canLan)) await startLan();
   // перевірено не все (обробка йде, зупинена, ліміт Groq): публічне посилання глушило б лише перевірене - тільки Wi-Fi

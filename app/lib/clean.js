@@ -362,8 +362,11 @@ async function analyzeFileLive({ t, fetcher, key, settings, file, workDir, signa
     let size = 0; try { size = fs.statSync(pcm).size; } catch { }
     if (size < 32000 * 0.5) throw new Error(tr('У файлі немає звукової доріжки.'));
     // звук прочитано не весь (пошкоджений файл): не можна вважати решту перевіреною
-    const info = await probe(t, file).catch(() => null);
-    if (info && info.duration && size / 32000 < info.duration - 5) throw new Error(tr('ffmpeg не зміг витягти звук: {e}', { e: `${Math.round(size / 32000)} / ${Math.round(info.duration)} s` }));
+    // тривалість саме звукової доріжки (відео може бути довшим за звук)
+    const ap = run(t.ffprobe, ['-v', 'error', '-select_streams', 'a:0', '-show_entries', 'stream=duration', '-of', 'csv=p=0', file]);
+    const aDur = Number((await ap.done).lines[0]);
+    const info = isFinite(aDur) && aDur > 0 ? { duration: aDur } : null;
+    if (info && size / 32000 < info.duration - 5) throw new Error(tr('ffmpeg не зміг витягти звук: {e}', { e: `${Math.round(size / 32000)} / ${Math.round(info.duration)} s` }));
     return await analyzeLive({ t, fetcher, key, settings, pcm, bps: 32000, workDir, isDone: () => true, signal, onUpdate, onWait, register });
   } finally { fs.rmSync(pcm, { force: true }); }
 }
