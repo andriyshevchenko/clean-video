@@ -147,6 +147,28 @@ function muteSoon(t, rate, who) {
   const look = ((document.hidden ? Math.max(gap, 1000) : gap) / 1000 * 1.3 + 0.05) * Math.max(1, rate || 1);
   return muteRanges(t, look).length ? 'mute' : null;
 }
+// Розклад гучності для Web Audio: [[час звукової карти, 0|1], ...] від now до now+h.
+// Спершу переводимо відрізки в час звукової карти (з усіма зсувами), потім зливаємо ті, що торкаються:
+// тоді «увімкнути звук» ніколи не стане всередині іншої тиші. Наприкінці - «запобіжник»: якщо розклад
+// перестануть оновлювати, після горизонту буде тиша, а не неперевірений звук.
+function gainPlan(t, now, rate, lat, h) {
+  const end = now + h, out = [];
+  const ranges = muteRanges(t, h * rate)
+    .map(([a, b]) => [now + Math.max(0, (a - t) / rate - lat - 0.02), isFinite(b) ? now + (b - t) / rate + 0.02 : Infinity])
+    .sort((x, y) => x[0] - y[0]);
+  const merged = [];
+  for (const [a, b] of ranges) {
+    const last = merged[merged.length - 1];
+    if (last && a <= last[1] + 0.01) last[1] = Math.max(last[1], b); else merged.push([a, b]);
+  }
+  for (const [a, b] of merged) {
+    if (a >= end) break;
+    out.push([a, 0]);
+    if (b < end) out.push([b, 1]);
+  }
+  out.push([end, 0]);
+  return out;
+}
 function drawStrip() {
   const d = DUR || (IV.length ? IV[IV.length - 1][1] : 0);
   if (!d) return;
@@ -318,21 +340,36 @@ async function startLan() {
         const h = new Hls({ startPosition: 0, maxBufferLength: 60, liveDurationInfinity: false });
         h.loadSource(url); h.attachMedia(v);
         h.on(Hls.Events.ERROR, (_e, d) => { if (d.fatal) { if (d.type === Hls.ErrorTypes.NETWORK_ERROR) setTimeout(() => h.startLoad(), 1000); else if (d.type === Hls.ErrorTypes.MEDIA_ERROR) h.recoverMediaError(); } });
-        // перескакуємо на збережене місце, щойно потік до нього доріс
-        h.on(Hls.Events.LEVEL_UPDATED, (_e, d) => { if (restore > 1 && d.details && d.details.totalduration > restore + 2) { v.currentTime = restore; restore = 0; } });
+        // перескакуємо на збережене місце, щойно потік до нього доріс (або закінчився раніше)
+        h.on(Hls.Events.LEVEL_UPDATED, (_e, d) => {
+          if (restore > 1 && d.details && (d.details.totalduration > restore + 2 || !d.details.live)) reachRestore(Math.min(restore, d.details.totalduration - 1));
+        });
         hlsObj = h; window.__cvHls = h;
         seekTo = 0;
       } else { v.src = url; }
-      if (autoplay) v.play().catch(() => {});
+      // не граємо початок ще раз, поки чекаємо на збережене місце
+      wantPlay = autoplay;
+      if (autoplay && !(restore > 1 && asHls)) v.play().catch(() => {});
+      if (restore > 1 && asHls) { note(tr('Готую відео: ще кілька секунд…'), false, 'restore'); clearTimeout(giveUp); giveUp = setTimeout(() => reachRestore(null), 60000); }
+    }
+    let wantPlay = false, giveUp = null;
+    function reachRestore(pos) {
+      clearTimeout(giveUp);
+      if (pos != null && pos > 0) v.currentTime = pos;
+      restore = 0;
+      if (noteKind === 'restore') note('');
+      if (wantPlay) v.play().catch(() => {});
     }
     swap = (url, asHls) => { const pos = Math.max(v.currentTime, restore || 0), playing = !v.paused; savePos(pos); attach(url, asHls, pos, playing); };
     await attach(src, hls, seekTo, false);
     v.addEventListener('loadedmetadata', () => {
       if (isFinite(v.duration)) DUR = DUR || v.duration;
       drawStrip();
-      if (seekTo && v.currentTime < 1) { v.currentTime = seekTo; seekTo = 0; restore = 0; }
+      if (seekTo && v.currentTime < 1 && !(isHls && !hlsObj && isFinite(v.duration) && v.duration < seekTo + 2)) { v.currentTime = seekTo; seekTo = 0; restore = 0; }
     });
-    v.addEventListener('seeking', () => { if (v.currentTime > 1 && Math.abs(v.currentTime - restore) > 1) restore = 0; });   // людина перемотала сама
+    v.addEventListener('seeking', () => { if (restore > 1 && v.currentTime > 1 && Math.abs(v.currentTime - restore) > 1) reachRestore(null); });   // людина перемотала сама
+    // вбудований HLS (iPhone): тривалість росте разом зі скачаним - перескакуємо, щойно вистачає
+    v.addEventListener('durationchange', () => { if (restore > 1 && !hlsObj && isFinite(v.duration) && v.duration > restore + 2) reachRestore(restore); });
     v.addEventListener('error', () => { if (!isHls) note(tr('Телефон не може відтворити цей файл (кодек). На ноутбуці скачайте відео з якістю 720p чи 1080p.'), true); });
     setInterval(() => { if (!restore) savePos(v.currentTime); }, 2000);
 
@@ -383,18 +420,7 @@ async function startLan() {
       if (info.clean) { g.setValueAtTime(1, now); return; }
       g.setValueAtTime(muteState(t) || muteState(t + lat * (rate || 1)) ? 0 : 1, now);
       if (!rate) return;
-      // один впорядкований набір відрізків без накладань: «увімкнути звук» ніколи не стане всередині іншої тиші
-      const merged = [];
-      for (const [a, b] of muteRanges(t, H * rate).sort((x, y) => x[0] - y[0])) {
-        const last = merged[merged.length - 1];
-        if (last && a <= last[1] + 0.05) last[1] = Math.max(last[1], b); else merged.push([a, b]);
-      }
-      for (const [a, b] of merged) {
-        g.setValueAtTime(0, now + Math.max(0, (a - t) / rate - lat - 0.02));
-        if (isFinite(b)) g.setValueAtTime(1, now + Math.max(0, (b - t) / rate + 0.02));
-      }
-      // «запобіжник»: якщо розклад перестануть оновлювати, після горизонту - тиша, а не неперевірений звук
-      g.setValueAtTime(0, now + H);
+      for (const [at, val] of gainPlan(t, now, rate, lat, H)) g.setValueAtTime(val, at);
     }
     replan = () => { plan(); elementMute(); };
     v.addEventListener('play', setupAudio);   // спрацює, лише якщо браузер дозволяє звук без дотику
