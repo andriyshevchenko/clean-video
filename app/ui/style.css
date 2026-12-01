@@ -249,17 +249,11 @@ input[type="range"] { accent-color: var(--amber); width: 100%; }
 .banner.upd { border-style: solid; border-color: rgba(127,220,178,.45); color: var(--text); }
 
 /* ---------- QR для телефона */
-.url-row .phone-btn { white-space: nowrap; }
-.modal-wrap { position: fixed; inset: var(--tb) 0 0 0; background: rgba(8,8,20,.6); z-index: 40; display: grid; place-items: center; }
-.modal { width: min(460px, 92vw); background: var(--ink-2); border: 1px solid var(--line); border-radius: 18px; padding: 18px 22px 20px; display: flex; flex-direction: column; gap: 12px; box-shadow: 0 30px 60px rgba(5,5,15,.5); animation: up .18s ease-out; }
-.modal-head { display: flex; justify-content: space-between; align-items: center; }
-.modal-head h2 { margin: 0; font-family: var(--display); font-weight: 500; font-size: 18px; }
-.qr-name { margin: 0; color: var(--text-2); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.qr-box { background: #fff; border-radius: 14px; aspect-ratio: 1; display: grid; place-items: center; position: relative; overflow: hidden; }
-.qr-box img { width: 100%; height: 100%; object-fit: contain; image-rendering: pixelated; }
-.qr-box img[src=""], .qr-box img:not([src]) { display: none; }
-.qr-msg { position: absolute; inset: 0; margin: 0; display: grid; place-items: center; text-align: center; padding: 28px; color: #2a2b44; font-size: 14px; font-weight: 600; background: #f2f1f8; }
-.qr-msg:empty { display: none; }
+.url-row .watch-btn { white-space: nowrap; }
+.live-body { flex: 1; padding: 20px 24px; overflow-y: auto; }
+.live-body .player-wrap { max-height: 74vh; }
+.live-note { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; padding: 24px; color: var(--text-2); font-size: 15px; background: rgba(0,0,0,.72); }
+.live-note[hidden] { display: none; }
 
 /* ---------- підписки */
 .subs { max-width: 1040px; margin: 8px auto 0; }

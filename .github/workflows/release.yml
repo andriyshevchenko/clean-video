@@ -1,12 +1,12 @@
 # Новий реліз = нова версія в package.json на main (або тег v*).
-# Збирає інсталятор для Windows і програму-плеєр для Android (CleanVideoPlayer.apk), публікує GitHub Release з тегом v<версія>;
+# Збирає інсталятор для Windows і публікує GitHub Release з тегом v<версія>;
 # встановлені програми бачать його і оновлюються самі (electron-updater).
 name: Release
 
 on:
   push:
     branches: [main]
-    paths: ['package.json', '.github/workflows/release.yml', 'android/**']
+    paths: ['package.json', '.github/workflows/release.yml']
     tags: ['v*']
 
 permissions:
@@ -22,7 +22,6 @@ jobs:
     outputs:
       version: ${{ steps.v.outputs.version }}
       publish: ${{ steps.v.outputs.publish }}
-      apk_only: ${{ steps.v.outputs.apk_only }}
     steps:
       - uses: actions/checkout@v5
       - id: v
@@ -34,16 +33,12 @@ jobs:
           if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "v$v" != "${GITHUB_REF_NAME}" ]; then
             echo "package.json $v != tag ${GITHUB_REF_NAME}"; exit 1
           fi
-          echo "apk_only=false" >> "$GITHUB_OUTPUT"
           if gh release view "v$v" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             assets=$(gh release view "v$v" --repo "$GITHUB_REPOSITORY" --json assets -q '.assets[].name')
             draft=$(gh release view "v$v" --repo "$GITHUB_REPOSITORY" --json isDraft -q .isDraft)
-            win=no; echo "$assets" | grep -qx latest.yml && echo "$assets" | grep -qx "CleanVideo-Setup-$v.exe" && win=yes
-            if [ "$draft" != "true" ] && [ "$win" = yes ]; then
+            if [ "$draft" != "true" ]; then
               # опублікований реліз не видаляємо ніколи: на нього оновлюються встановлені програми
-              echo "publish=false" >> "$GITHUB_OUTPUT"
-              if echo "$assets" | grep -qx CleanVideoPlayer.apk; then echo "Release v$v already complete"
-              else echo "Release v$v has no APK, adding it"; echo "apk_only=true" >> "$GITHUB_OUTPUT"; fi
+              echo "Release v$v already published ($assets)"; echo "publish=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi
             echo "Release v$v is an unfinished draft ($assets), recreating"
@@ -51,56 +46,9 @@ jobs:
           fi
           echo "publish=true" >> "$GITHUB_OUTPUT"
 
-  android:
-    needs: check
-    if: needs.check.outputs.publish == 'true' || needs.check.outputs.apk_only == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: 21
-      - uses: gradle/actions/setup-gradle@v5
-        with:
-          gradle-version: 8.14.3
-      - name: Збірка APK
-        working-directory: android
-        run: gradle --no-daemon assembleRelease lintRelease -PappVersion=${{ needs.check.outputs.version }}
-      # Підпис: ключ відтворюється з секрету ANDROID_SIGNING_SEED, тож нові версії стають поверх старих.
-      # Без секрету - тимчасовий ключ (перед оновленням таку програму доведеться видалити).
-      - name: Підпис
-        env:
-          ANDROID_SIGNING_SEED: ${{ secrets.ANDROID_SIGNING_SEED }}
-        run: |
-          python3 -m venv "$RUNNER_TEMP/venv" && "$RUNNER_TEMP/venv/bin/pip" install -q 'cryptography>=44'
-          export ANDROID_KS_PASS=$(openssl rand -hex 16)
-          if [ -z "$ANDROID_SIGNING_SEED" ]; then
-            echo "::warning::Секрету ANDROID_SIGNING_SEED немає - APK підписано тимчасовим ключем"
-            export ANDROID_SIGNING_SEED=$(openssl rand -hex 32)
-          fi
-          "$RUNNER_TEMP/venv/bin/python" android/ci/signing_key.py "$RUNNER_TEMP/ks.p12"
-          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-          "$BT/zipalign" -f -p 4 android/app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/aligned.apk"
-          "$BT/apksigner" sign --ks "$RUNNER_TEMP/ks.p12" --ks-type PKCS12 --ks-pass env:ANDROID_KS_PASS --out CleanVideoPlayer.apk "$RUNNER_TEMP/aligned.apk"
-          "$BT/apksigner" verify --print-certs CleanVideoPlayer.apk
-          rm -f "$RUNNER_TEMP/ks.p12"
-      - uses: actions/upload-artifact@v5
-        with:
-          name: apk
-          path: CleanVideoPlayer.apk
-          retention-days: 3
-      # реліз уже опублікований, бракує лише APK
-      - name: APK у наявний реліз
-        if: needs.check.outputs.apk_only == 'true'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload "v${{ needs.check.outputs.version }}" CleanVideoPlayer.apk --clobber --repo "$GITHUB_REPOSITORY"
-
-  # Windows не залежить від успіху Android: якщо APK не зібрався, реліз виходить без нього (наступний запуск додасть)
   windows:
-    needs: [check, android]
-    if: always() && needs.check.result == 'success' && needs.check.outputs.publish == 'true'
+    needs: check
+    if: needs.check.outputs.publish == 'true'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
@@ -123,25 +71,13 @@ jobs:
         run: |
           v="${{ needs.check.outputs.version }}"
           gh release create "v$v" --draft --target "$GITHUB_SHA" --title "Clean Video $v" \
-            --notes "Інсталятор для Windows: CleanVideo-Setup-$v.exe. Встановлені програми оновляться самі. Плеєр для Android (жива трансляція з ноутбука): CleanVideoPlayer.apk."
+            --notes "Інсталятор для Windows: CleanVideo-Setup-$v.exe. Встановлені програми оновляться самі."
 
 
       - name: Збірка й завантаження файлів
         run: npx electron-builder --win --publish always
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - uses: actions/download-artifact@v5
-        if: needs.android.result == 'success'
-        with:
-          name: apk
-
-      - name: APK у реліз
-        if: needs.android.result == 'success'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload "v${{ needs.check.outputs.version }}" CleanVideoPlayer.apk --clobber
 
       - name: Публікація
         shell: bash

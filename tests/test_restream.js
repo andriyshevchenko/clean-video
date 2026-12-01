@@ -130,6 +130,22 @@ async function runOnce(label, { delay, groq, burst, schedule = [] }) {
 server.listen(0, async () => {
   process.env.CV_GROQ_API = 'http://127.0.0.1:' + server.address().port;
   try {
+    // 0. Звук для пошуку матів: 48 кГц стерео → 16 кГц моно без зсуву часу, лише останні хвилини в пам'яті
+    {
+      const { makeDecimator, pcmRing } = require('../app/lib/restream');
+      const dec = makeDecimator(), N = 96000, b = Buffer.alloc(N * 8);
+      for (let i = 0; i < N; i++) { const v = (i < 48000 ? Math.sin(2 * Math.PI * 440 * i / 48000) : Math.sin(2 * Math.PI * 9000 * i / 48000)) * 0.5; b.writeFloatLE(v, i * 8); b.writeFloatLE(v, i * 8 + 4); }
+      const parts = []; for (let o = 0; o < b.length;) { const n = Math.min(b.length - o, 8 * (1 + ((o * 7919) % 4999))); parts.push(dec(b.subarray(o, o + n))); o += n; }
+      const out = Buffer.concat(parts), y = []; for (let i = 0; i < out.length / 2; i++) y.push(out.readInt16LE(i * 2) / 32767);
+      const rms = (a, z) => Math.sqrt(y.slice(a, z).reduce((q, v) => q + v * v, 0) / (z - a));
+      let bi = 1000; for (let k = 1000; k < 1037; k++) if (y[k] > y[bi]) bi = k;
+      const phase = (bi / 16000 * 440) % 1;
+      console.log('decimator: samples', y.length, 'speech rms', rms(2000, 14000).toFixed(3), 'above 8 kHz', rms(18000, 30000).toFixed(4), 'phase', phase.toFixed(3));
+      assert(Math.abs(y.length - 32000) < 30 && Math.abs(rms(2000, 14000) - 0.3536) < 0.01 && rms(18000, 30000) < 0.01 && Math.abs(phase - 0.25) < 0.03, 'analysis audio is 16 kHz, clean and in time');
+      const ring = pcmRing(1000); for (let i = 0; i < 10; i++) ring.append(Buffer.alloc(300, i + 1));
+      assert(ring.size() === 3000 && ring.read(2650, 4).every((x) => x === 9) && ring.read(0, 4).every((x) => x === 0), 'only the last minutes are kept');
+    }
+
     // 1. Звичайна робота: затримка 25 с, трансляція приходить пачками по 5 с
     const A = await runOnce('normal', { delay: 25, burst: 5 });
     assert(A.r.ok, 'stream completed');

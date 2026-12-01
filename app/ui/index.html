@@ -2,7 +2,7 @@
 <html lang="uk">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' https: data: file:; media-src 'self' file:; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' https: data: file:; media-src 'self' file: blob:; connect-src 'self' cvlive:; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self'">
 <title>Clean Video</title>
 <link rel="stylesheet" href="style.css">
 </head>
@@ -31,7 +31,7 @@
         <button type="button" data-v="720" role="radio" title="До 720p, H.264, файл MP4: удвічі менше місця за 1080p">720p</button>
         <button type="button" data-v="audio" role="radio" title="Лише звукова доріжка, M4A">Лише звук</button>
       </div>
-      <button class="ghost phone-btn" id="phoneAddBtn" type="button" title="Дивитися на телефоні: мати глушить плеєр, окремий файл не створюється. Покаже QR-код">На телефон</button>
+      <button class="ghost watch-btn" id="watchBtn" type="button" title="Жива трансляція без матів: програма показує її із затримкою, поки вирізає мати">Дивитися наживо</button>
       <button class="primary" id="addBtn" type="submit" title="Скачати відео на комп'ютер і створити очищений файл">Скачати</button>
     </form>
     <div class="composer-opts">
@@ -80,10 +80,8 @@
     <h2 id="dTitle"></h2>
     <span class="grow"></span>
     <button class="ghost" id="dStop" hidden>Зупинити</button>
-    <button class="ghost" id="dPhone">На телефон</button>
     <button class="ghost" id="dPlayer">Відкрити в плеєрі</button>
     <button class="ghost" id="dReveal">Показати у папці</button>
-    <button class="ghost" id="dRender" hidden>Створити очищений файл</button>
     <button class="primary" id="dSave" disabled>Створити очищений файл</button>
   </div>
   <div class="detail-body">
@@ -124,7 +122,6 @@
   <div class="tabs drawer-tabs" role="tablist">
     <button role="tab" data-stab="clean" class="on">Очищення</button>
     <button role="tab" data-stab="yt">YouTube</button>
-    <button role="tab" data-stab="phone">Телефон</button>
     <button role="tab" data-stab="store">Сховище</button>
     <button role="tab" data-stab="app">Програма</button>
   </div>
@@ -168,18 +165,10 @@
       <label class="field"><span>Проксі</span><input id="sProxy" type="text" spellcheck="false" placeholder="порожньо: як у Windows; none: напряму">
       </label>
     </section>
-    <section data-stab="phone">
-      <h3>Перегляд на телефоні</h3>
-      <p class="hint">Відео з YouTube грають у плеєрі YouTube прямо з інтернету, з ноутбука нічого не передається. Відео лише для спонсорів, приватні й власні файли телефон бере з ноутбука через Wi-Fi: телефон і ноутбук мають бути в одній мережі.</p>
-      <label class="switch"><input type="checkbox" id="sLan"><span></span>Дозволити перегляд з ноутбука через Wi-Fi</label>
-      <div class="field"><span>Якість, коли відео йде з ноутбука</span>
-        <div class="seg small" id="sPhoneH"><button type="button" data-v="720">720p</button><button type="button" data-v="1080">1080p</button></div>
-        <small>720p скачується вдвічі швидше, тож дивитися можна раніше, і на екрані телефона виглядає майже так само.</small></div>
-      <small class="hint" id="lanInfo"></small>
-      <label class="field"><span>Додатковий запас для плеєра YouTube: <b id="ytPadVal"></b></span>
-        <input type="range" id="sYtPad" min="0" max="300" step="10"><small>Плеєр YouTube повідомляє час із затримкою, тому приглушення починається трохи раніше.</small></label>
-      <label class="field"><span>Затримка живої трансляції: <b id="rsDelayVal"></b></span>
-        <input type="range" id="sRsDelay" min="25" max="60" step="5"><small>Наживо телефон показує трансляцію із затримкою: за цей час ноутбук встигає знайти й вирізати мати. Менша затримка - більше шансів, що через повільну відповідь Groq якийсь шматок пройде без звуку. Нове значення діє з наступної трансляції.</small></label>
+    <section data-stab="yt">
+      <h3>Перегляд наживо</h3>
+      <label class="field"><span>Затримка трансляції: <b id="rsDelayVal"></b></span>
+        <input type="range" id="sRsDelay" min="25" max="60" step="5"><small>Програма показує трансляцію із затримкою: за цей час вона встигає знайти й вирізати мати. Менша затримка - більше шансів, що через повільну відповідь Groq якийсь шматок пройде без звуку. Нове значення діє з наступної трансляції.</small></label>
     </section>
     <section data-stab="store">
       <h3>Сховище</h3>
@@ -206,17 +195,22 @@
   </div>
 </aside>
 
-<!-- QR для телефона -->
-<div class="modal-wrap" id="qrWrap" hidden>
-  <div class="modal" role="dialog" aria-labelledby="qrTitle">
-    <div class="modal-head"><h2 id="qrTitle">Дивитися на телефоні</h2><button class="icon-btn" id="qrClose" aria-label="Закрити">✕</button></div>
-    <p class="qr-name" id="qrName"></p>
-    <div class="seg small" id="qrMode"><button type="button" data-v="yt">Плеєр YouTube</button><button type="button" data-v="lan">Через ноутбук (Wi-Fi)</button></div>
-    <div class="qr-box"><img id="qrImg" alt="QR-код"><p class="qr-msg" id="qrMsg"></p></div>
-    <p class="hint" id="qrHint"></p>
-    <div class="row"><button class="link" id="qrCopy">Скопіювати посилання</button></div>
+<!-- жива трансляція без матів -->
+<section id="live" class="detail" hidden>
+  <div class="detail-head">
+    <button class="back" id="liveBack">Назад</button>
+    <h2 id="liveTitle"></h2>
+    <span class="grow"></span>
+    <button class="ghost" id="liveStop" hidden>Зупинити трансляцію</button>
   </div>
-</div>
+  <div class="live-body">
+    <div class="player-wrap">
+      <video id="liveVideo" controls></video>
+      <div class="live-note" id="liveNote" hidden></div>
+    </div>
+    <p class="hint" id="liveStatus"></p>
+  </div>
+</section>
 
 <div class="drop" id="drop" hidden><p>Відпустіть, щоб додати файли для очищення</p></div>
 <div class="toasts" id="toasts"></div>

@@ -256,7 +256,7 @@ function liveBounds(i) {
 // chunk - однакова довжина шматків (рестрім: перевірка не має відставати); без нього шматки ростуть (20 с, 40 с, 2 хв…)
 // Для рестріму (chunk задано): startChunk/seedWords/lockedLang - продовжити після збою з того самого місця,
 // не перебираючи вже перевірене (за кілька годин трансляції це хвилини тиші)
-async function analyzeLive({ t, fetcher, key, settings, pcm, bps, workDir, isDone, signal, onUpdate, onWait, register, chunk, startChunk = 0, seedWords = [], lockedLang = null }) {
+async function analyzeLive({ t, fetcher, key, settings, pcm, source, bps, workDir, isDone, signal, onUpdate, onWait, register, chunk, startChunk = 0, seedWords = [], lockedLang = null }) {
   // власна «стоп-кнопка»: зупиняє шматки, що ще чекали чи розпізнавались, коли аналіз уже закінчився
   const inner = new AbortController();
   signal = signal ? AbortSignal.any([signal, inner.signal]) : inner.signal;
@@ -265,7 +265,12 @@ async function analyzeLive({ t, fetcher, key, settings, pcm, bps, workDir, isDon
   const model = settings.model || 'whisper-large-v3-turbo';
   const lang = settings.language || 'auto';
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  const size = () => { try { return fs.statSync(pcm).size; } catch { return 0; } };
+  // звідки брати звук: файл, що росте (pcm), або джерело з пам'яті ({ size(), read(start, len) })
+  const src = source || {
+    size: () => { try { return fs.statSync(pcm).size; } catch { return 0; } },
+    read: (start, len) => { const b = Buffer.alloc(len); const fd = fs.openSync(pcm, 'r'); try { fs.readSync(fd, b, 0, len, start); } finally { fs.closeSync(fd); } return b; },
+  };
+  const size = () => src.size();
   const aborted = () => signal && signal.aborted;
   const chunks = [];     // [{ lo, hi, from, last, res }]
   let locked = lockedLang;   // мова відео, щойно її видно по достатній кількості слів
@@ -281,10 +286,7 @@ async function analyzeLive({ t, fetcher, key, settings, pcm, bps, workDir, isDon
     } catch { }
     const start0 = Math.floor(from * bps / 2) * 2;
     const raw = path.join(workDir, `live_${i}.raw`), flac = path.join(workDir, `live_${i}.flac`);
-    const fd = fs.openSync(pcm, 'r');
-    const buf = Buffer.alloc(Math.max(0, Math.floor((endByte - start0) / 2) * 2));
-    fs.readSync(fd, buf, 0, buf.length, start0);
-    fs.closeSync(fd);
+    const buf = src.read(start0, Math.max(0, Math.floor((endByte - start0) / 2) * 2));
     fs.writeFileSync(raw, buf);
     const p = run(t.ffmpeg, ['-y', '-v', 'error', '-f', 's16le', '-ar', '16000', '-ac', '1', '-i', raw, '-c:a', 'flac', flac]);
     register && register(p.child);

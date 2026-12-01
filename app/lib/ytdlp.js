@@ -43,7 +43,7 @@ function checkArgs(t, s, ctx, url, quality) {
     '--print', 'CVCHECK\t%(title)s\t%(availability)s\t%(resolution)s\t%(fps)s\t%(vcodec)s\t%(thumbnail)s\t%(duration)s', '--', url]);
 }
 
-// для «На телефон»: чи покаже відео плеєр YouTube поза youtube.com
+// для «Дивитися наживо»: назва, тривалість і чи це трансляція, що йде зараз (live_status)
 function probeArgs(t, s, ctx, url) {
   return baseArgs(t, s, ctx).concat(['--simulate', '-f', 'ba/b',
     '--print', 'CVPROBE\t%(id)s\t%(title)s\t%(thumbnail)s\t%(duration)s\t%(playable_in_embed)s\t%(availability)s\t%(live_status)s', '--', url]);

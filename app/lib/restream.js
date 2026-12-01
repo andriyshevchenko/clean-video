@@ -1,14 +1,14 @@
 'use strict';
-// Рестрім живої трансляції на телефон із затримкою, де мати вже вирізано на ноутбуці.
+// Жива трансляція із затримкою, де мати вже вирізано: програма показує її у своєму вікні.
 //
 //   yt-dlp (трансляція, MPEG-TS) ─► ffmpeg «запис»
 //        ├─ відео без змін, шматки HLS по ~2 с                  (v_NNNNNN.ts)
-//        ├─ звук 16 кГц для пошуку матів                         (audio.pcm → analyzeLive)
+//        ├─ (з того самого звуку в пам'яті: 16 кГц для пошуку матів, лише останні 10 хв → analyzeLive)
 //        └─ звук 48 кГц f32 у програму (stdout)
 //   програма тримає звук у пам'яті й випускає його на `lag` секунд пізніше, ніж він прийшов:
 //   на матах і там, де перевірка ще не дійшла, гучність 0 (з плавними краями)
 //        └─► ffmpeg «кодер»: AAC, шматки HLS по 2 с           (a_NNNNNN.ts)
-//   Телефон отримує головний плейлист з відео й окремою звуковою доріжкою. Відео віддаємо лише до
+//   Плеєр отримує головний плейлист з відео й окремою звуковою доріжкою. Відео віддаємо лише до
 //   того місця, до якого вже є очищений звук, тож випереджати звук плеєр не може.
 //
 // Якщо Groq не встигає - звук того місця просто тихий: затримка не росте, а мат не проскакує.
@@ -18,9 +18,10 @@ const { run, killTree } = require('./proc');
 const clean = require('./clean');
 const { t: tr } = require('../ui/i18n');
 
-const SR = 48000;              // частота звуку, що йде на телефон
+const SR = 48000;              // частота звуку, що йде в плеєр
 const FRAME = 8;               // байтів на кадр: f32 × 2 канали
 const PCM_BPS = 32000;         // звук для пошуку матів: 16 кГц × 16 біт × моно
+const PCM_KEEP = 600;          // скільки секунд цього звуку тримати в пам'яті (трансляція може йти годинами)
 const SEG = 2;                 // тривалість шматка HLS, с
 const HOLD = 3 * SEG;          // на стільки плеєр стоїть позаду кінця плейлиста
 const GUARD = 1.0;             // запас перед межею перевіреного (слово, що почалося до неї, належить наступному шматку)
@@ -67,11 +68,66 @@ function parseList(file) {
   return out;
 }
 
+// 48 кГц стерео f32 → 16 кГц моно s16 для Groq: фільтр нижніх частот і кожен третій відлік.
+// Відлік k відповідає вхідному 3k, тож час збігається з тим, що чує людина.
+function makeDecimator() {
+  const N = 47, M = (N - 1) / 2, fc = 7000 / SR, h = new Float64Array(N);
+  let sum = 0;
+  for (let i = 0; i < N; i++) {
+    const x = i - M;
+    h[i] = (x === 0 ? 2 * fc : Math.sin(2 * Math.PI * fc * x) / (Math.PI * x)) * (0.54 - 0.46 * Math.cos(2 * Math.PI * i / (N - 1)));
+    sum += h[i];
+  }
+  for (let i = 0; i < N; i++) h[i] /= sum;
+  let hist = new Float64Array(N - 1), g = 0;   // g - номер наступного вхідного відліку
+  return (buf) => {
+    const n = buf.length / FRAME, x = new Float64Array(N - 1 + n);
+    x.set(hist);
+    for (let i = 0; i < n; i++) x[N - 1 + i] = (buf.readFloatLE(i * FRAME) + buf.readFloatLE(i * FRAME + 4)) / 2;
+    const out = [];
+    for (let i = 0; i < n; i++, g++) {
+      const c = g - M;
+      if (c < 0 || c % 3) continue;
+      let acc = 0;
+      for (let k = 0; k < N; k++) acc += h[k] * x[N - 1 + i - k];
+      out.push(Math.max(-32768, Math.min(32767, Math.round(acc * 32767))));
+    }
+    hist = x.slice(n);
+    const b = Buffer.alloc(out.length * 2);
+    for (let i = 0; i < out.length; i++) b.writeInt16LE(out[i], i * 2);
+    return b;
+  };
+}
+// звук для пошуку матів у пам'яті: читання за абсолютним зсувом, старе відкидається
+function pcmRing(keepBytes) {
+  const bufs = [];
+  let base = 0, total = 0;
+  return {
+    size: () => total,
+    append(b) {
+      if (!b.length) return;
+      bufs.push(b); total += b.length;
+      while (bufs.length > 1 && total - base - bufs[0].length >= keepBytes) base += bufs.shift().length;
+    },
+    read(start, len) {
+      const out = Buffer.alloc(Math.max(0, len));   // відкинуте (раніше base) - тиша
+      let off = base;
+      for (const b of bufs) {
+        const s0 = Math.max(start, off), e0 = Math.min(start + len, off + b.length);
+        if (e0 > s0) b.copy(out, s0 - start, s0 - off, e0 - off);
+        off += b.length;
+        if (off >= start + len) break;
+      }
+      return out;
+    },
+  };
+}
+
 function start({ t, ytArgs, url, workDir, delay, settings, fetcher, key, signal, register, onState, onLine }) {
   const dir = path.join(workDir, 'restream');
   fs.rmSync(dir, { recursive: true, force: true });
   fs.mkdirSync(dir, { recursive: true });
-  const pcm = path.join(dir, 'audio.pcm');
+  const pcm = pcmRing(PCM_KEEP * PCM_BPS), decimate = makeDecimator();
   const P = plan(delay);
   const ALIGN = clean.ALIGN;
   const kids = [];
@@ -81,7 +137,6 @@ function start({ t, ytArgs, url, workDir, delay, settings, fetcher, key, signal,
   const rArgs = ['-y', '-v', 'error', '-nostats', '-fflags', '+genpts', '-i', 'pipe:0',
     '-map', '0:v:0', '-c:v', 'copy', '-f', 'hls', '-hls_time', String(SEG), '-hls_list_size', '0',
     '-hls_flags', 'independent_segments+temp_file', '-hls_segment_filename', path.join(dir, 'v_%06d.ts'), path.join(dir, 'v.m3u8'),
-    '-map', '0:a:0', '-af', ALIGN, '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', '-flush_packets', '1', '-f', 's16le', pcm,
     '-map', '0:a:0', '-af', ALIGN, '-ac', '2', '-ar', String(SR), '-c:a', 'pcm_f32le', '-flush_packets', '1', '-f', 'f32le', 'pipe:1'];
   const yt = run(t.ytdlp, ytArgs.concat(['--', url]), { rawStdout: true, onLine });
   const rec = run(t.ffmpeg, rArgs, { rawStdout: true, onLine: (l) => onLine && onLine('ffmpeg rec: ' + l) });
@@ -112,7 +167,11 @@ function start({ t, ytArgs, url, workDir, delay, settings, fetcher, key, signal,
     if (carry.length) { b = Buffer.concat([carry, b]); carry = Buffer.alloc(0); }
     const whole = b.length - (b.length % FRAME);
     if (whole < b.length) carry = Buffer.from(b.subarray(whole));
-    if (whole) { chunks.push(Buffer.from(b.subarray(0, whole))); inFrames += whole / FRAME; }
+    if (whole) {
+      const frames = Buffer.from(b.subarray(0, whole));
+      chunks.push(frames); inFrames += whole / FRAME;
+      pcm.append(decimate(frames));
+    }
   });
   let recEnded = false;
   const recDone = Promise.all([yt.done, rec.done]).then(([a, b]) => { recEnded = true; return { a, b }; });
@@ -127,10 +186,11 @@ function start({ t, ytArgs, url, workDir, delay, settings, fetcher, key, signal,
   const an = (async () => {
     for (;;) {
       // продовжуємо з шматка, де зупинились; слова до нього - як були
-      const startChunk = until === Infinity ? 0 : Math.floor(until / P.chunk);
+      // звук, який уже пішов у плеєр (неперевірене - тихим), перевіряти пізно: починаємо не раніше нього
+      const startChunk = until === Infinity ? 0 : Math.floor(Math.max(until, outFrames / SR) / P.chunk);
       const seedWords = words.filter((w) => (w.s + w.e) / 2 < startChunk * P.chunk);
       try {
-        const r = await clean.analyzeLive({ t, fetcher, key, settings, pcm, bps: PCM_BPS, workDir: dir, chunk: P.chunk,
+        const r = await clean.analyzeLive({ t, fetcher, key, settings, source: pcm, bps: PCM_BPS, workDir: dir, chunk: P.chunk,
           startChunk, seedWords, lockedLang,
           isDone: () => recEnded, signal, register: reg,
           onUpdate: ({ hits: h, until: u, words: w, lang }) => { setHits(h); words = w; lockedLang = lang || lockedLang; until = u === Infinity ? Infinity : Math.max(until, u); waiting = null; },
@@ -225,7 +285,7 @@ function start({ t, ytArgs, url, workDir, delay, settings, fetcher, key, signal,
       truncated: /Stream ends prematurely|Error during demuxing/i.test(all), seconds: inFrames / SR, analysisError: anErr && anErr.message, state: state() };
   })();
 
-  // ---------------- плейлисти для телефона
+  // ---------------- плейлисти для плеєра
   function playlist(name) {
     const v = readList(path.join(dir, 'v.m3u8')), au = readList(path.join(dir, 'a.m3u8'));
     const ended = encClosed;
@@ -264,4 +324,4 @@ function start({ t, ytArgs, url, workDir, delay, settings, fetcher, key, signal,
   return { done, dir, playlist, plan: P, state, children: kids };
 }
 
-module.exports = { MIN_DELAY, start, args, plan, readList, SEG, HOLD };
+module.exports = { MIN_DELAY, start, args, plan, readList, makeDecimator, pcmRing, SEG, HOLD };
