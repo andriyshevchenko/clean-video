@@ -42,7 +42,7 @@ function start({ t, ytArgs, url, workDir, outFile, audioOnly, onProgress, onLine
   } else {
     ffArgs.push('-map', '0:a:0', '-c', 'copy', '-movflags', '+faststart', tmpOut);
   }
-  ffArgs.push('-map', '0:a:0', '-af', 'aresample=async=1:min_hard_comp=0.01:first_pts=0', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', '-f', 's16le', pcm);
+  ffArgs.push('-map', '0:a:0', '-af', 'aresample=async=1:min_hard_comp=0.01:first_pts=0', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', '-flush_packets', '1', '-f', 's16le', pcm);   // інакше ffmpeg пише шматками по ~8 с
 
   const yt = run(t.ytdlp, ytArgs.concat(['--', url]), { rawStdout: true, onLine });
   const ff = run(t.ffmpeg, ffArgs, {

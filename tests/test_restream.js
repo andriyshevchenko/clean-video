@@ -1,0 +1,206 @@
+// Рестрім: «трансляція» (файл, що віддається в реальному часі вдвічі швидше) → очищений HLS із затримкою.
+// Перевіряємо: кожен мат (1 кГц) у вихідному звуці заглушено, звичайний звук (440 Гц) - ні;
+// звук і відео синхронні (спалах на відео = клацання 2.5 кГц на звуці); затримка як задано;
+// відео в плейлисті не випереджає звук; невдача Groq - тиша, а не мат.
+process.env.CV_TOOLS = 'system';
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+const assert = require('assert');
+const { execFileSync } = require('child_process');
+const LIB = path.join(__dirname, '..', 'app', 'lib');
+const FIX = fs.mkdtempSync(path.join(os.tmpdir(), 'cvrs-'));
+const SRC_DIR = path.join(FIX, 'src');
+fs.mkdirSync(SRC_DIR);
+
+// ---------------- джерело: 90 с, тон 440 Гц, «мати» 1 кГц, спалахи + клацання 2.5 кГц для синхронності
+const SR = 48000, DUR = 90;
+const BEEPS = []; for (let x = 3.3; x < DUR - 3; x += 3.1) BEEPS.push(+x.toFixed(3));
+const FLASH = []; for (let k = 0; k < 8; k++) FLASH.push(k * 10 + 5.5);
+{
+  const a = new Int16Array(DUR * SR);
+  for (let i = 0; i < a.length; i++) a[i] = Math.round(0.08 * 32767 * Math.sin(2 * Math.PI * 440 * i / SR));
+  const add = (t0, len, f, amp) => { for (let i = 0; i < len * SR; i++) { const j = Math.floor(t0 * SR) + i; a[j] = Math.max(-32767, Math.min(32767, a[j] + Math.round(amp * 32767 * Math.sin(2 * Math.PI * f * i / SR)))); } };
+  for (const b of BEEPS) add(b, 0.25, 1000, 0.4);
+  for (const f of FLASH) add(f, 0.05, 2500, 0.4);
+  fs.writeFileSync(path.join(SRC_DIR, 's.raw'), Buffer.from(a.buffer));
+  const en = FLASH.map((f) => `between(t,${f},${f + 0.2})`).join('+');
+  const ff = (args) => execFileSync('ffmpeg', ['-v', 'error', '-y', ...args]);
+  ff(['-f', 'lavfi', '-i', `color=c=black:size=320x180:rate=25:duration=${DUR + 1}`, '-vf', `drawbox=x=0:y=0:w=iw:h=ih:color=white:t=fill:enable='${en}'`,
+    '-c:v', 'libx264', '-preset', 'ultrafast', '-g', '50', '-pix_fmt', 'yuv420p', path.join(SRC_DIR, 'v.mp4')]);
+  ff(['-f', 's16le', '-ar', String(SR), '-ac', '1', '-i', path.join(SRC_DIR, 's.raw'), '-c:a', 'aac', '-b:a', '96k', '-ac', '2', path.join(SRC_DIR, 'a.m4a')]);
+  ff(['-i', path.join(SRC_DIR, 'v.mp4'), '-i', path.join(SRC_DIR, 'a.m4a'), '-map', '0:v', '-map', '1:a', '-c', 'copy', '-shortest', path.join(SRC_DIR, 'S.mp4')]);
+}
+// «yt-dlp»: віддає файл як MPEG-TS у реальному часі (×2)
+const MOCK = path.join(FIX, 'yt-dlp');
+fs.writeFileSync(MOCK, `#!/bin/sh\nexec ffmpeg -v error -readrate ${process.env.RS_RATE || 1} -i "${path.join(SRC_DIR, 'S.mp4')}" -c copy -f mpegts -\n`);
+fs.chmodSync(MOCK, 0o755);
+
+// ---------------- «Groq»: чує 1 кГц
+let groqMode = 'ok', calls = 0;
+// асинхронно: тест і «Groq» в одному процесі, синхронний ffmpeg пригальмовував би сам рестрім
+const { execFile } = require('child_process');
+const ffAsync = (args) => new Promise((ok, bad) => execFile('ffmpeg', args, { encoding: 'buffer', maxBuffer: 1e9 }, (e, out) => (e ? bad(e) : ok(out))));
+async function detect1k(flac) {
+  const pcm = await ffAsync(['-v', 'error', '-i', flac, '-f', 's16le', '-ac', '1', '-ar', '16000', 'pipe:1']);
+  const x = new Int16Array(pcm.buffer, pcm.byteOffset, pcm.length / 2);
+  const N = 160, k = 2 * Math.cos(2 * Math.PI * 1000 / 16000), words = [];
+  let on = -1;
+  for (let i = 0; i + N <= x.length; i += N) {
+    let s1 = 0, s2 = 0; for (let j = i; j < i + N; j++) { const s0 = x[j] / 32768 + k * s1 - s2; s2 = s1; s1 = s0; }
+    const loud = Math.sqrt(Math.max(0, s1 * s1 + s2 * s2 - k * s1 * s2)) / N > 0.05;
+    if (loud && on < 0) on = i;
+    if (!loud && on >= 0) { words.push({ word: 'сука', start: on / 16000, end: i / 16000 }); on = -1; }
+  }
+  if (on >= 0) words.push({ word: 'сука', start: on / 16000, end: x.length / 16000 });
+  return words;
+}
+const server = http.createServer((req, res) => {
+  const ch = []; req.on('data', (c) => ch.push(c)); req.on('end', async () => {
+    calls++;
+    if (groqMode === 'down') { res.writeHead(500); return res.end('{}'); }
+    const body = Buffer.concat(ch), i = body.indexOf('fLaC'), end = body.lastIndexOf(Buffer.from('\r\n--'));
+    const f = path.join(FIX, `req${calls}.flac`); fs.writeFileSync(f, body.subarray(i, end));
+    const words = await detect1k(f); fs.rmSync(f, { force: true });
+    setTimeout(() => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ words, language: 'russian', segments: [] })); }, Number(process.env.GROQ_DELAY || 1500));
+  });
+});
+
+// ---------------- аналіз виходу
+const decode = (file, extra = []) => {
+  const b = execFileSync('ffmpeg', ['-v', 'error', ...extra, '-i', file, '-ac', '1', '-ar', '8000', '-f', 'f32le', 'pipe:1'], { maxBuffer: 1e9 });
+  return new Float32Array(b.buffer, b.byteOffset, b.length / 4);
+};
+const gz = (p, t0, t1, f) => {
+  const a = Math.max(0, Math.floor(t0 * 8000)), z = Math.min(p.length, Math.floor(t1 * 8000)), k = 2 * Math.cos(2 * Math.PI * f / 8000);
+  let s1 = 0, s2 = 0; for (let i = a; i < z; i++) { const s0 = p[i] + k * s1 - s2; s2 = s1; s1 = s0; }
+  return Math.sqrt(Math.max(0, s1 * s1 + s2 * s2 - k * s1 * s2)) / Math.max(1, z - a);
+};
+const firstPts = (file, sel) => Number(execFileSync('ffprobe', ['-v', 'error', '-select_streams', sel, '-show_entries', 'packet=pts_time', '-read_intervals', '%+#1', '-of', 'csv=p=0', file]).toString().trim().split('\n')[0].replace(/,+$/, ''));
+
+async function runOnce(label, { delay, groq }) {
+  const restream = require(path.join(LIB, 'restream.js'));
+  const { toolPaths } = require(path.join(LIB, 'tools.js'));
+  const t = { ...toolPaths('/tmp/cvhome'), ytdlp: MOCK };
+  groqMode = groq || 'ok';
+  const wd = path.join(FIX, label); fs.mkdirSync(wd);
+  const ac = new AbortController();
+  const states = [], seen = [];
+  const settings = { padBefore: 60, padAfter: 60, language: 'auto' };
+  const rs = restream.start({ t, ytArgs: [], url: 'x', workDir: wd, delay, settings, fetcher: fetch, key: 'k', signal: ac.signal,
+    onState: (s) => { if (s.ingest !== undefined) states.push(s); }, onLine: () => {} });
+  // «телефон»: раз на 0.5 с бере плейлисти, як плеєр; відео ніколи не має випереджати звук
+  let videoAhead = 0;
+  const poll = setInterval(() => {
+    const a = rs.playlist('audio.m3u8'), v = rs.playlist('video.m3u8');
+    const end = (txt) => txt.split('\n').filter((l) => l.startsWith('#EXTINF')).reduce((x, l) => x + Number(l.slice(8).split(',')[0]), 0);
+    const seqStart = (txt) => 0;
+    const ae = end(a), ve = end(v);
+    if (ve > ae + 2.5 + seqStart(v)) { videoAhead++; }
+    seen.push({ ae, ve, s: states.length ? states[states.length - 1] : null });
+  }, 500);
+  const r = await rs.done;
+  clearInterval(poll);
+  const st = r.state;
+  console.log(label, 'done', JSON.stringify({ ok: r.ok, seconds: +r.seconds.toFixed(1), ...st }));
+
+  // плейлисти на диск, щоб ffmpeg прочитав їх, як плеєр
+  for (const n of ['master.m3u8', 'video.m3u8', 'audio.m3u8']) fs.writeFileSync(path.join(rs.dir, n), rs.playlist(n));
+  const audioFile = path.join(rs.dir, 'audio.m3u8'), videoFile = path.join(rs.dir, 'video.m3u8');
+  const pa = decode(audioFile);
+  // начало шкали: перший пакет першого шматка (з тими самими зсувами, що бачить плеєр)
+  const firstSeg = (pl) => path.join(rs.dir, rs.playlist(pl).split('\n').find((l) => /\.ts$/.test(l)));
+  const aStart = firstPts(firstSeg('audio.m3u8'), 'a:0'), vStart = firstPts(firstSeg('video.m3u8'), 'v:0');
+  return { rs, r, st, states, seen, videoAhead, pa, aStart, vStart };
+}
+
+server.listen(0, async () => {
+  process.env.CV_GROQ_API = 'http://127.0.0.1:' + server.address().port;
+  try {
+    // 1. Звичайна робота, затримка 20 с
+    const A = await runOnce('normal', { delay: 20 });
+    assert(A.r.ok, 'stream completed');
+    assert(A.st.ended && A.st.until === -1, 'fully checked at the end');
+    // кожен мат заглушено
+    const heard = BEEPS.filter((b) => gz(A.pa, b + 0.06, b + 0.19, 1000) > 0.01);
+    console.log('beeps heard in output:', heard.length, 'of', BEEPS.length, heard);
+    assert.strictEqual(heard.length, 0, 'every swear word muted');
+    // звичайний звук не глушиться (поза ±0.5 с від матів)
+    let ok = 0, tot = 0;
+    for (let x = 1; x < DUR - 1; x += 0.25) {
+      if (BEEPS.some((b) => x > b - 0.5 && x < b + 0.75)) continue;
+      tot++; if (gz(A.pa, x, x + 0.2, 440) > 0.02) ok++;
+    }
+    console.log('normal sound audible', ok, '/', tot);
+    if (ok / tot <= 0.97) {
+      const hs = JSON.parse(fs.readFileSync(path.join(A.rs.dir, 'hits.json'), 'utf8'));
+      console.log('hits', hs.map((h) => `${h.s.toFixed(2)}-${h.e.toFixed(2)}`).join(' '));
+      const rms = (t0) => { let q = 0; for (let i = Math.floor(t0 * 8000); i < (t0 + 0.2) * 8000; i++) q += A.pa[i] ** 2; return Math.sqrt(q / 1600).toFixed(4); };
+      console.log('rms at', [1, 1.5, 2.5, 3, 10, 35.5, 36, 42, 60].map((x) => x + ':' + rms(x)).join(' '), 'aStart', A.aStart, 'len', (A.pa.length / 8000).toFixed(2));
+    }
+    if (ok / tot <= 0.97) { let last = -1; for (const st of A.states) { if (Math.floor(st.ingest) !== last && st.ingest < 60) { last = Math.floor(st.ingest); process.stdout.write(`[in ${st.ingest.toFixed(1)} rel ${st.released.toFixed(1)} until ${st.until}] `); } } console.log(); }
+    if (ok / tot <= 0.97) { const bad = []; for (let x = 1; x < DUR - 1; x += 0.25) { if (BEEPS.some((b) => x > b - 0.5 && x < b + 0.75)) continue; if (gz(A.pa, x, x + 0.2, 440) <= 0.02) bad.push(x); } console.log('silent at', bad.join(' ')); }
+    assert(ok / tot > 0.97, 'normal sound kept');
+    // синхронність: спалах на відео й клацання на звуці в одній точці шкали плеєра (PTS)
+    const lum = execFileSync('ffmpeg', ['-v', 'error', '-copyts', '-i', path.join(A.rs.dir, 'video.m3u8'), '-vf', 'signalstats,metadata=print:key=lavfi.signalstats.YAVG', '-f', 'null', '-'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    const frames = [];
+    // metadata друкує в stderr; читаємо обидва потоки
+    const out = execFileSync('sh', ['-c', `ffmpeg -v info -copyts -i "${path.join(A.rs.dir, 'video.m3u8')}" -vf signalstats,metadata=print:key=lavfi.signalstats.YAVG -f null - 2>&1`], { encoding: 'utf8', maxBuffer: 1e8 });
+    let pts = null;
+    for (const l of out.split('\n')) {
+      const m = /pts_time:([\d.]+)/.exec(l); if (m) pts = Number(m[1]);
+      const y = /YAVG=([\d.]+)/.exec(l); if (y && pts !== null) frames.push([pts, Number(y[1])]);
+    }
+    const flashV = []; for (let i = 1; i < frames.length; i++) if (frames[i][1] > 100 && frames[i - 1][1] <= 100) flashV.push(frames[i][0]);
+    const flashA = [];
+    for (let i = 0; i < A.pa.length - 80; i += 40) if (gz(A.pa, i / 8000, i / 8000 + 0.01, 2500) > 0.05 && (!flashA.length || i / 8000 - flashA[flashA.length - 1] > 1)) flashA.push(i / 8000);
+    // клік може потрапити під заглушене слово - порівнюємо з найближчим
+    const offs = flashA.map((x) => A.aStart + x).map((c) => flashV.reduce((b, v) => Math.abs(v - c) < Math.abs(b) ? v - c : b, Infinity)).map((x) => +x.toFixed(3));
+    console.log('video flashes (pts)', flashV.map((x) => x.toFixed(2)).join(' '), '| audio clicks (pts)', flashA.map((x) => (A.aStart + x).toFixed(2)).join(' '), '| A/V offset', offs.join(' '));
+    assert(flashV.length >= 6 && flashA.length >= 6, 'markers found');
+    assert(offs.every((o) => Math.abs(o) < 0.06), 'audio and video in sync');
+    // затримка: звук випускається на lag секунд позаду надходження
+    const mid = A.states.filter((s) => s.ingest > 30 && s.ingest < 80);
+    const lags = mid.map((s) => s.ingest - s.released);
+    const lagMin = Math.min(...lags), lagMax = Math.max(...lags);
+    console.log('release lag', lagMin.toFixed(2), '..', lagMax.toFixed(2), 'expected', A.rs.plan.lag);
+    assert(lagMin > A.rs.plan.lag - 0.5 && lagMax < A.rs.plan.lag + 1.5, 'constant delay');
+    // перевірка встигала: у середині трансляції неперевіреного у випущеному немає
+    const behind = mid.filter((s) => s.until !== -1 && s.until - 1.0 < s.released).length;
+    console.log('ticks where checking lagged behind release:', behind, 'of', mid.length);
+    assert(behind === 0, 'checking keeps up with chunk ' + A.rs.plan.chunk);
+    assert.strictEqual(A.videoAhead, 0, 'video never ahead of clean audio in playlists');
+    const master = A.rs.playlist('master.m3u8');
+    assert(/TYPE=AUDIO/.test(master) && /audio\.m3u8/.test(master), 'master playlist with audio rendition');
+
+    // 2. Groq не працює: мати не звучать (тиша), затримка не росте
+    const B = await runOnce('groqdown', { delay: 20, groq: 'down' });
+    const heardB = BEEPS.filter((b) => gz(B.pa, b + 0.06, b + 0.19, 1000) > 0.01);
+    let loud = 0; for (let x = 1; x < DUR - 1; x += 0.5) if (gz(B.pa, x, x + 0.2, 440) > 0.02) loud++;
+    console.log('groq down: beeps heard', heardB.length, '| any sound', loud);
+    assert.strictEqual(heardB.length, 0, 'no swear words when Groq is down');
+    assert.strictEqual(loud, 0, 'unchecked audio is silent');
+    const lagsB = B.states.filter((s) => s.ingest > 30 && s.ingest < 80).map((s) => s.ingest - s.released);
+    assert(Math.max(...lagsB) < B.rs.plan.lag + 1.5, 'delay does not grow when Groq is down');
+    assert(B.states.some((s) => s.waiting), 'UI can see that Groq is not answering');
+
+    // 3. Зупинка посеред трансляції: усе закривається, процесів не лишається
+    const restream = require(path.join(LIB, 'restream.js'));
+    const { toolPaths } = require(path.join(LIB, 'tools.js'));
+    groqMode = 'ok';
+    const wd = path.join(FIX, 'stop'); fs.mkdirSync(wd);
+    const ac = new AbortController(); const kids = [];
+    const rs = restream.start({ t: { ...toolPaths('/tmp/cvhome'), ytdlp: MOCK }, ytArgs: [], url: 'x', workDir: wd, delay: 20, settings: { padBefore: 60, padAfter: 60 },
+      fetcher: fetch, key: 'k', signal: ac.signal, register: (c) => kids.push(c) });
+    await new Promise((r) => setTimeout(r, 8000));
+    ac.abort(); for (const c of kids) { try { process.kill(c.pid, 'SIGKILL'); } catch { } }
+    const rr = await rs.done;
+    assert(rr.stopped && !rr.ok, 'stopped');
+    assert(/#EXT-X-ENDLIST/.test(rs.playlist('audio.m3u8')), 'playlists closed after stop');
+    console.log('plan for delays:', [15, 20, 30, 45, 60].map((d) => JSON.stringify(restream.plan(d))).join(' '));
+    console.log('ALL OK');
+  } catch (e) { console.error(e); process.exitCode = 1; }
+  server.close();
+  fs.rmSync(FIX, { recursive: true, force: true });
+});

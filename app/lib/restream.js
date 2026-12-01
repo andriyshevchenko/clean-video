@@ -1,0 +1,236 @@
+'use strict';
+// Рестрім живої трансляції на телефон із затримкою, де мати вже вирізано на ноутбуці.
+//
+//   yt-dlp (трансляція, MPEG-TS) ─► ffmpeg «запис»
+//        ├─ відео без змін, шматки HLS по ~2 с                  (v_NNNNNN.ts)
+//        ├─ звук 16 кГц для пошуку матів                         (audio.pcm → analyzeLive)
+//        └─ звук 48 кГц f32 у програму (stdout)
+//   програма тримає звук у пам'яті й випускає його на `lag` секунд пізніше, ніж він прийшов:
+//   на матах і там, де перевірка ще не дійшла, гучність 0 (з плавними краями)
+//        └─► ffmpeg «кодер»: AAC, шматки HLS по 2 с           (a_NNNNNN.ts)
+//   Телефон отримує головний плейлист з відео й окремою звуковою доріжкою. Відео віддаємо лише до
+//   того місця, до якого вже є очищений звук, тож випереджати звук плеєр не може.
+//
+// Якщо Groq не встигає - звук того місця просто тихий: затримка не росте, а мат не проскакує.
+const fs = require('fs');
+const path = require('path');
+const { run, killTree } = require('./proc');
+const clean = require('./clean');
+const { t: tr } = require('../ui/i18n');
+
+const SR = 48000;              // частота звуку, що йде на телефон
+const FRAME = 8;               // байтів на кадр: f32 × 2 канали
+const PCM_BPS = 32000;         // звук для пошуку матів: 16 кГц × 16 біт × моно
+const SEG = 2;                 // тривалість шматка HLS, с
+const HOLD = 3 * SEG;          // на стільки плеєр стоїть позаду кінця плейлиста
+const GUARD = 1.0;             // запас перед межею перевіреного (слово, що почалося до неї, належить наступному шматку)
+const RAMP = 0.015;            // плавне вимикання/вмикання звуку, с
+const WINDOW = 600;            // скільки секунд тримаємо в плейлисті (можна трохи перемотати назад)
+
+// Затримка, яку бачить людина ≈ lag + HOLD. Шматок перевірки має вкластися в lag разом з очікуванням Groq.
+function plan(delay) {
+  const d = Math.max(15, Math.min(60, Number(delay) || 30));
+  const lag = d - HOLD;
+  // шматок + 2 с перекриття + ~1.5 с на Groq + запас GUARD має вкладатися в lag, і ще трохи - на повтор запиту
+  const chunk = Math.max(4, Math.min(12, Math.floor(lag - 7)));
+  return { delay: d, lag, chunk };
+}
+
+function args(baseArgs, { height }) {
+  return baseArgs.concat(['-f', 'bv*+ba/b', '-S', `res:${height || 720},vcodec:h264,acodec:m4a`, '--downloader', 'ffmpeg',
+    '--downloader-args', 'ffmpeg_i:-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 10 -rw_timeout 20000000',
+    '--downloader-args', 'ffmpeg_o:-f mpegts', '-o', '-']);
+}
+
+// розбір плейлиста, який пише ffmpeg: [{ name, dur, start }]
+function readList(file) {
+  let txt = '';
+  try { txt = fs.readFileSync(file, 'utf8'); } catch { return []; }
+  const out = []; let dur = null, start = 0;
+  for (const line of txt.split(/\r?\n/)) {
+    const m = /^#EXTINF:([\d.]+)/.exec(line);
+    if (m) { dur = Number(m[1]); continue; }
+    if (dur !== null && line && !line.startsWith('#')) { out.push({ name: path.basename(line.trim()), dur, start }); start += dur; dur = null; }
+  }
+  return out;
+}
+
+function start({ t, ytArgs, url, workDir, delay, settings, fetcher, key, signal, register, onState, onLine }) {
+  const dir = path.join(workDir, 'restream');
+  fs.rmSync(dir, { recursive: true, force: true });
+  fs.mkdirSync(dir, { recursive: true });
+  const pcm = path.join(dir, 'audio.pcm');
+  const P = plan(delay);
+  const ALIGN = clean.ALIGN;
+  const kids = [];
+  const reg = (c) => { kids.push(c); register && register(c); };
+
+  // ---------------- запис
+  const rArgs = ['-y', '-v', 'error', '-nostats', '-fflags', '+genpts', '-i', 'pipe:0',
+    '-map', '0:v:0', '-c:v', 'copy', '-f', 'hls', '-hls_time', String(SEG), '-hls_list_size', '0',
+    '-hls_flags', 'independent_segments+temp_file', '-hls_segment_filename', path.join(dir, 'v_%06d.ts'), path.join(dir, 'v.m3u8'),
+    '-map', '0:a:0', '-af', ALIGN, '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', '-flush_packets', '1', '-f', 's16le', pcm,
+    '-map', '0:a:0', '-af', ALIGN, '-ac', '2', '-ar', String(SR), '-c:a', 'pcm_f32le', '-flush_packets', '1', '-f', 'f32le', 'pipe:1'];
+  const yt = run(t.ytdlp, ytArgs.concat(['--', url]), { rawStdout: true, onLine });
+  const rec = run(t.ffmpeg, rArgs, { rawStdout: true, onLine: (l) => onLine && onLine('ffmpeg rec: ' + l) });
+  reg(yt.child); reg(rec.child);
+  yt.child.stdout.pipe(rec.child.stdin);
+  rec.child.stdin.on('error', () => killTree(yt.child));
+  rec.child.on('exit', () => { if (yt.child.exitCode === null) killTree(yt.child); });
+
+  // ---------------- кодер очищеного звуку
+  const enc = run(t.ffmpeg, ['-y', '-v', 'error', '-f', 'f32le', '-ar', String(SR), '-ac', '2', '-i', 'pipe:0',
+    '-c:a', 'aac', '-b:a', '128k', '-f', 'hls', '-hls_time', String(SEG), '-hls_list_size', '0',
+    '-hls_flags', 'independent_segments+temp_file', '-hls_segment_filename', path.join(dir, 'a_%06d.ts'), path.join(dir, 'a.m3u8')],
+  { onLine: (l) => onLine && onLine('ffmpeg enc: ' + l) });
+  reg(enc.child);
+  enc.child.stdin.on('error', () => {});
+
+  // ---------------- звук у пам'яті
+  const chunks = [];            // Buffer-и з кадрами [outFrames, inFrames)
+  let inFrames = 0, outFrames = 0, carry = Buffer.alloc(0);
+  rec.child.stdout.on('data', (b) => {
+    if (carry.length) { b = Buffer.concat([carry, b]); carry = Buffer.alloc(0); }
+    const whole = b.length - (b.length % FRAME);
+    if (whole < b.length) carry = Buffer.from(b.subarray(whole));
+    if (whole) { chunks.push(Buffer.from(b.subarray(0, whole))); inFrames += whole / FRAME; }
+  });
+  let recEnded = false;
+  const recDone = Promise.all([yt.done, rec.done]).then(([a, b]) => { recEnded = true; return { a, b }; });
+
+  // ---------------- пошук матів (шматки однакової довжини, щоб перевірка не відставала)
+  let until = 0, iv = [], hits = [], anErr = null, anDone = false, waiting = null;
+  const setHits = (h) => { hits = h; iv = clean.intervals(h, settings); };
+  // Якщо Groq збоїть (ліміт, мережа, ключ) - звук неперевіреного тихий, а перевірка перезапускається:
+  // уже розпізнані шматки беруться з кешу, тож вона швидко наздоганяє
+  const aborted = () => signal && signal.aborted;
+  const an = (async () => {
+    for (;;) {
+      try {
+        const r = await clean.analyzeLive({ t, fetcher, key, settings, pcm, bps: PCM_BPS, workDir: dir, chunk: P.chunk,
+          isDone: () => recEnded, signal, register: reg,
+          onUpdate: ({ hits: h, until: u }) => { setHits(h); until = u === Infinity ? Infinity : u; waiting = null; },
+          onWait: (s, code) => { waiting = { s, code, at: Date.now() }; onState && onState({ wait: waiting }); } });
+        setHits(r.hits); until = Infinity; anErr = null;
+        return;
+      } catch (e) {
+        if (aborted()) return;
+        anErr = e;
+        onLine && onLine('restream analysis: ' + e.message);
+        if (recEnded) return;   // трансляція скінчилась - неперевірений хвіст лишиться тихим
+        await new Promise((r) => setTimeout(r, 5000));
+      }
+    }
+  })().finally(() => { anDone = true; });
+
+  // гучність у момент x (с): 0 на матах і за межею перевіреного, плавні краї
+  let ivIdx = 0;
+  function gainAt(x) {
+    const edge = until === Infinity ? Infinity : until - GUARD;
+    let g = x >= edge ? 0 : x >= edge - RAMP ? 0.5 * (1 + Math.cos(Math.PI * (x - (edge - RAMP)) / RAMP)) : 1;
+    while (ivIdx < iv.length && iv[ivIdx][1] + RAMP < x) ivIdx++;
+    for (let j = ivIdx; j < iv.length && iv[j][0] - RAMP <= x; j++) {
+      const [a, b] = iv[j];
+      let gi;
+      if (x >= a && x <= b) gi = 0;
+      else if (x < a) gi = 0.5 * (1 + Math.cos(Math.PI * (a - x) / RAMP + Math.PI));   // a-RAMP..a: 1 → 0
+      else gi = 0.5 * (1 - Math.cos(Math.PI * (x - b) / RAMP));                          // b..b+RAMP: 0 → 1
+      g = Math.min(g, gi);
+    }
+    return g;
+  }
+
+  // випускаємо звук у кодер: на lag секунд позаду того, що надійшло; наприкінці - усе
+  let finishing = false, encEnded = false, encClosed = false, mutedFrames = 0;
+  function release(all) {
+    const target = all ? inFrames : Math.floor(inFrames - P.lag * SR);
+    let n = target - outFrames;
+    if (n <= 0) return;
+    const parts = [];
+    while (n > 0 && chunks.length) {
+      const c = chunks[0];
+      const take = Math.min(n, c.length / FRAME);
+      const piece = Buffer.from(c.subarray(0, take * FRAME));   // копія: змінюємо гучність на місці
+      if (take * FRAME === c.length) chunks.shift(); else chunks[0] = c.subarray(take * FRAME);
+      const f = new Float32Array(piece.buffer, piece.byteOffset, take * 2);
+      ivIdx = 0;
+      for (let i = 0; i < take; i++) {
+        const g = gainAt((outFrames + i) / SR);
+        if (g < 1) { f[2 * i] *= g; f[2 * i + 1] *= g; if (g === 0) mutedFrames++; }
+      }
+      outFrames += take; n -= take;
+      parts.push(piece);
+    }
+    if (parts.length && !encEnded) enc.child.stdin.write(Buffer.concat(parts));
+  }
+  const timer = setInterval(() => {
+    if (signal && signal.aborted) return;
+    release(false);
+    onState && onState(state());
+  }, 100);
+
+  function state() {
+    return { ingest: inFrames / SR, released: outFrames / SR, until: until === Infinity ? -1 : until, hits: hits.length,
+      muted: hits.filter((h) => h.on).length, delay: P.delay, chunk: P.chunk, ended: encClosed, analysisError: anErr && anErr.message, waiting };
+  }
+
+  // ---------------- кінець: запис скінчився → дочекались перевірки (не довше lag) → випустили решту → кодер закрито
+  const done = (async () => {
+    const { a, b } = await recDone;
+    const stopped = signal && signal.aborted;
+    if (!stopped) {
+      finishing = true;
+      const t0 = Date.now();
+      while (!anDone && Date.now() - t0 < Math.max(P.lag, 10) * 1000 && !(signal && signal.aborted)) await new Promise((r) => setTimeout(r, 200));
+      release(true);
+    }
+    clearInterval(timer);
+    encEnded = true;
+    try { enc.child.stdin.end(); } catch { }
+    // кодер закриваємо м'яко, щоб дописав останній шматок; якщо завис - вбиваємо
+    const hard = setTimeout(() => killTree(enc.child), 5000);
+    const e = await enc.done;
+    clearTimeout(hard);
+    encClosed = true;   // ENDLIST лише коли кодер дописав останній шматок
+    const all = a.lines.concat(b.lines).join('\n');
+    return { ok: !stopped && a.code === 0 && b.code === 0, stopped, ytLines: a.lines, ffLines: b.lines.concat(e.lines),
+      truncated: /Stream ends prematurely|Error during demuxing/i.test(all), seconds: inFrames / SR, analysisError: anErr && anErr.message, state: state() };
+  })();
+
+  // ---------------- плейлисти для телефона
+  function playlist(name) {
+    const v = readList(path.join(dir, 'v.m3u8')), au = readList(path.join(dir, 'a.m3u8'));
+    const ended = encClosed;
+    const target = Math.max(SEG, Math.ceil(Math.max(0, ...v.map((s) => s.dur), ...au.map((s) => s.dur))));
+    if (name === 'master.m3u8') {
+      return ['#EXTM3U', '#EXT-X-VERSION:6', '#EXT-X-INDEPENDENT-SEGMENTS',
+        '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="clean",DEFAULT=YES,AUTOSELECT=YES,URI="audio.m3u8"',
+        '#EXT-X-STREAM-INF:BANDWIDTH=3500000,AUDIO="aud"', 'video.m3u8', ''].join('\n');
+    }
+    const aEnd = au.length ? au[au.length - 1].start + au[au.length - 1].dur : 0;
+    // відео - лише туди, де вже є очищений звук
+    let list = name === 'audio.m3u8' ? au : v.filter((s) => s.start + s.dur <= aEnd + 0.5 || ended);
+    const lastEnd = list.length ? list[list.length - 1].start + list[list.length - 1].dur : 0;
+    list = list.filter((s) => s.start + s.dur >= lastEnd - WINDOW);
+    const seq = list.length ? Number(/(\d+)\.ts$/.exec(list[0].name)[1]) : 0;
+    const lines = ['#EXTM3U', '#EXT-X-VERSION:6', `#EXT-X-TARGETDURATION:${target}`, `#EXT-X-MEDIA-SEQUENCE:${seq}`,
+      '#EXT-X-INDEPENDENT-SEGMENTS', `#EXT-X-SERVER-CONTROL:HOLD-BACK=${(HOLD + 0.5).toFixed(1)}`];
+    for (const s of list) lines.push(`#EXTINF:${s.dur.toFixed(6)},`, s.name);
+    if (ended) lines.push('#EXT-X-ENDLIST');
+    return lines.join('\n') + '\n';
+  }
+  // старі шматки, що випали з плейлиста, прибираємо (за хвилину після того)
+  const sweep = setInterval(() => {
+    for (const kind of ['v', 'a']) {
+      const list = readList(path.join(dir, kind + '.m3u8'));
+      if (!list.length) continue;
+      const lastEnd = list[list.length - 1].start + list[list.length - 1].dur;
+      for (const s of list) if (s.start + s.dur < lastEnd - WINDOW - 60) fs.rm(path.join(dir, s.name), { force: true }, () => {});
+    }
+  }, 30000);
+  done.finally(() => clearInterval(sweep));
+
+  return { done, dir, playlist, plan: P, state, children: kids };
+}
+
+module.exports = { start, args, plan, readList, SEG, HOLD };

@@ -253,7 +253,11 @@ function liveBounds(i) {
 }
 
 // isDone() - скачування завершилось; onUpdate({ words, hits, until, final })
-async function analyzeLive({ t, fetcher, key, settings, pcm, bps, workDir, isDone, signal, onUpdate, onWait, register }) {
+// chunk - однакова довжина шматків (рестрім: перевірка не має відставати); без нього шматки ростуть (20 с, 40 с, 2 хв…)
+async function analyzeLive({ t, fetcher, key, settings, pcm, bps, workDir, isDone, signal, onUpdate, onWait, register, chunk }) {
+  // власна «стоп-кнопка»: зупиняє шматки, що ще чекали чи розпізнавались, коли аналіз уже закінчився
+  const inner = new AbortController();
+  signal = signal ? AbortSignal.any([signal, inner.signal]) : inner.signal;
   if (!key) throw new Error(tr('Додайте ключ Groq у налаштуваннях.'));
   fs.mkdirSync(workDir, { recursive: true });
   const model = settings.model || 'whisper-large-v3-turbo';
@@ -315,34 +319,53 @@ async function analyzeLive({ t, fetcher, key, settings, pcm, bps, workDir, isDon
     return { words, hits };
   };
 
-  for (let i = 0; ; i++) {
-    const [lo, hi] = liveBounds(i);
+  // Шматок i: чекаємо звук, розпізнаємо. Два шматки можуть розпізнаватись одночасно: якщо Groq відповідає
+  // довше, ніж триває шматок, перевірка однаково не відстає. Результати обробляємо строго по черзі.
+  const fetchChunk = async (i) => {
+    const [lo, hi] = chunk ? [i * chunk, (i + 1) * chunk] : liveBounds(i);
     const from = Math.max(0, lo - PRE), to = hi + OVERLAP;
     // чекаємо, доки звуку вистачить на шматок (або скачування закінчиться)
     while (size() < to * bps && !isDone()) {
       if (aborted()) throw new groq.GroqError(tr('Зупинено'), 'abort');
-      await sleep(700);
+      await sleep(chunk ? 250 : 700);
     }
     const have = size();
     const last = isDone() && have < to * bps;
-    if (have <= lo * bps + bps / 2) break;   // звук закінчився
+    if (have <= lo * bps + bps / 2) return null;   // звук закінчився
     const end = Math.min(have, to * bps);
-    const c = { lo, hi, from, last, end, res: await transcribe(i, from, end, locked) };
-    chunks.push(c);
-    // «Авто»: щойно мову видно по ~40 словах - фіксуємо її; попередні шматки іншою мовою - ще раз
-    if (lang === 'auto' && !locked) {
-      const total = chunks.reduce((a, x) => a + (x.res.words || []).length, 0);
-      const d = L.dominant(chunks.map((x) => x.res));
-      if (d && (total >= 40 || last)) {   // коротке відео: вирішуємо в кінці з тим, що є
-        locked = d;
-        for (let j = 0; j < chunks.length; j++) {
-          const cj = chunks[j];
-          if (L.code(cj.res.language) && L.code(cj.res.language) !== locked) cj.res = await transcribe(j, cj.from, cj.end, locked);
+    return { lo, hi, from, last, end, res: await transcribe(i, from, end, locked) };
+  };
+  const pending = new Map();
+  let launched = 0;
+  const launch = () => { const i = launched++; const p = fetchChunk(i); p.catch(() => {}); pending.set(i, p); };
+  try {
+    for (let i = 0; ; i++) {
+      while (launched <= i + 1) launch();
+      const c = await pending.get(i);
+      pending.delete(i);
+      if (!c) break;
+      // розпізнано до того, як мову зафіксували, а мова інша - ще раз уже з нею
+      if (locked && L.code(c.res.language) && L.code(c.res.language) !== locked) c.res = await transcribe(i, c.from, c.end, locked);
+      chunks.push(c);
+      // «Авто»: щойно мову видно по ~40 словах - фіксуємо її; попередні шматки іншою мовою - ще раз
+      if (lang === 'auto' && !locked) {
+        const total = chunks.reduce((a, x) => a + (x.res.words || []).length, 0);
+        const d = L.dominant(chunks.map((x) => x.res));
+        if (d && (total >= 40 || c.last)) {   // коротке відео: вирішуємо в кінці з тим, що є
+          locked = d;
+          for (let j = 0; j < chunks.length; j++) {
+            const cj = chunks[j];
+            if (L.code(cj.res.language) && L.code(cj.res.language) !== locked) cj.res = await transcribe(j, cj.from, cj.end, locked);
+          }
         }
       }
+      publish(c.last, c.last ? Infinity : c.hi, c.last ? c.end / bps : null);
+      if (c.last) break;
     }
-    publish(last, last ? Infinity : hi, last ? end / bps : null);
-    if (last) break;
+  } finally {
+    // шматки, які вже не потрібні (кінець або помилка), не мають висіти
+    for (const p of pending.values()) p.catch(() => {});
+    inner.abort();
   }
   const dur = size() / bps;
   const { words, hits } = publish(true, Infinity, dur);
