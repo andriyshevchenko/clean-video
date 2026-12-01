@@ -210,6 +210,7 @@ function updateRow(el, j) {
   if (!strip.hidden) strip.innerHTML = j.marks.map(([a, b]) => `<i style="left:${(a * 100).toFixed(3)}%;width:${Math.max(0, (b - a) * 100).toFixed(3)}%"></i>`).join('');
 
   const acts = [];
+  if (j.restream && j.live) acts.push(`<button class="primary" data-a="phone">${tr('На телефон')}</button>`);
   if (ACTIVE.includes(j.status)) acts.push(`<button class="ghost" data-a="stop">${['queued', 'waiting'].includes(j.status) ? tr('Скасувати') : tr('Зупинити')}</button>`);
   else {
     if (j.phone && j.analyzed && j.source) acts.push(`<button class="primary" data-a="phone">${tr('На телефон')}</button>`);
@@ -276,7 +277,7 @@ async function onRowClick(e) {
     const m = document.createElement('div');
     m.className = 'menu';
     const items = [];
-    if (j.source && (j.vid || j.analyzed)) items.push(['phone', tr('На телефон')]);
+    if ((j.source && (j.vid || j.analyzed)) || (j.restream && j.live)) items.push(['phone', tr('На телефон')]);
     if (j.phone && j.source) items.push(['open', tr('Переглянути знайдені слова')]);
     if (j.source) items.push(['player', tr('Відкрити в плеєрі')]);
     if (j.clean || j.source) items.push(['reveal', tr('Показати у папці')]);
@@ -675,6 +676,10 @@ async function openQr(id, mode) {
   if (r.mode === 'yt') {
     lines.push(tr('Наведіть камеру телефона на код: відео відкриється в плеєрі YouTube, а програма глушитиме мати. З ноутбука нічого не передається, ноутбук можна навіть вимкнути.'));
     if (r.embeddable === false || /subscriber_only|needs_auth|private/.test(r.availability || '')) lines.push(tr('Схоже, YouTube не дасть показати це відео поза своїм сайтом. Якщо не запрацює, виберіть «Через ноутбук».'));
+  } else if (r.restream) {
+    lines.push(tr('Жива трансляція: ноутбук записує її, вирізає мати і передає на телефон із затримкою {d} с. Затримку можна змінити в налаштуваннях (вкладка «Телефон»).', { d: r.restream.delay }));
+    lines.push(tr('Телефон має бути в тій самій мережі Wi-Fi, що й ноутбук, а програма відкрита. Інтернет-трафік з ноутбука на телефон не витрачається.'));
+    lines.push(tr('На Android краще дивитися в програмі Clean Video Player: вона грає у фоні та з вимкненим екраном. Сторінка на телефоні дасть посилання на неї.'));
   } else {
     if (r.live) lines.push(tr('Можна сканувати вже зараз: відео почне грати за кілька секунд, поки воно ще качається. Місця, які програма ще не перевірила, йдуть без звуку.'));
     lines.push(tr('Телефон має бути в тій самій мережі Wi-Fi, що й ноутбук, а програма відкрита. Інтернет-трафік з ноутбука на телефон не витрачається.'));
@@ -684,7 +689,8 @@ async function openQr(id, mode) {
     else if (r.audioOnly) lines.push(tr('Відео гратиме з YouTube, а ноутбук передаватиме лише таймкоди матів.'));
     if (r.ips && r.ips.length > 1) lines.push(tr('Якщо не відкривається, можливо, ноутбук у кількох мережах: адреси {ips}.', { ips: r.ips.join(', ') }));
   }
-  if (!r.analyzed && !r.live) lines.push(tr('Відео ще не очищено, тож мати не глушитимуться.'));
+  if (r.restream) { /* мати вирізає ноутбук на льоту */ }
+  else if (!r.analyzed && !r.live) lines.push(tr('Відео ще не очищено, тож мати не глушитимуться.'));
   else if (!r.analyzed) { /* перевіряється на льоту */ }
   else lines.push(r.hits ? tr('Приглушиться місць: {n}.', { n: r.hits }) : tr('Матів не знайдено.'));
   $('#qrHint').textContent = lines.join(' ');
@@ -714,6 +720,7 @@ function fillDrawer() {
   $('#sCareful').checked = !!s.careful; $('#sPot').checked = !!s.pot; $('#sProxy').value = s.proxy || '';
   $('#sLan').checked = s.lan !== false;
   segPhoneH.set(String(s.phoneHeight || 720));
+  $('#sRsDelay').value = s.restreamDelay ?? 30; $('#rsDelayVal').textContent = (s.restreamDelay ?? 30) + ' ' + tr('с');
   $('#sYtPad').value = s.ytPad ?? 120; $('#ytPadVal').textContent = (s.ytPad ?? 120) + ' ' + tr('мс');
   fillLanInfo(); renderUpdate();
   const t = S.tools || {};
@@ -737,6 +744,8 @@ function initDrawer() {
   $('#sLan').addEventListener('change', (e) => saveSetting({ lan: e.target.checked }).then(fillLanInfo));
   $('#sYtPad').addEventListener('input', (e) => { $('#ytPadVal').textContent = e.target.value + ' ' + tr('мс'); });
   $('#sYtPad').addEventListener('change', (e) => saveSetting({ ytPad: Number(e.target.value) }));
+  $('#sRsDelay').addEventListener('input', (e) => { $('#rsDelayVal').textContent = e.target.value + ' ' + tr('с'); });
+  $('#sRsDelay').addEventListener('change', (e) => saveSetting({ restreamDelay: Number(e.target.value) }));
   segReplace = seg($('#sReplace'), 'silence', (v) => saveSetting({ replaceWith: v }));
   segFormat = seg($('#sFormat'), 'mp4', (v) => saveSetting({ cleanFormat: v }));
   segPhoneH = seg($('#sPhoneH'), '720', (v) => saveSetting({ phoneHeight: Number(v) }));

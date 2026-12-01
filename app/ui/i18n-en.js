@@ -398,6 +398,20 @@
     "Як у Windows": "Same as Windows",
     "QR-код": "QR code",
     "Зв'язок обірвався на {a}, докачую звичайним способом…": "Connection lost at {a}, downloading the rest the usual way…",
+    "Затримка живої трансляції:": "Live stream delay:",
+    "Наживо телефон показує трансляцію із затримкою: за цей час ноутбук встигає знайти й вирізати мати. Менша затримка - більше шансів, що через повільну відповідь Groq якийсь шматок пройде без звуку. Нове значення діє з наступної трансляції.": "The phone shows a live stream with a delay: in that time the laptop finds and removes swearing. A shorter delay makes it more likely that a slow Groq reply leaves a piece without sound. A new value applies from the next stream.",
+    "Підключаюсь до трансляції…": "Connecting to the stream…",
+    "Трансляція: затримка {d} с, записано {a}": "Stream: {d} s delay, recorded {a}",
+    "ліміт Groq, неперевірене йде без звуку": "Groq limit, unchecked parts play without sound",
+    "Groq не відповідає, неперевірене йде без звуку": "Groq is not answering, unchecked parts play without sound",
+    "пошук матів перезапускається": "swear search is restarting",
+    "приглушено слів: {n}": "words muted: {n}",
+    "Трансляція закінчилась (записано {a}).": "The stream has ended (recorded {a}).",
+    "Трансляція ще не почалася. Натисніть «Повторити», коли вона почнеться.": "The stream has not started yet. Click “Retry” when it starts.",
+    "Для живої трансляції потрібен перегляд через Wi-Fi: увімкніть його в налаштуваннях (вкладка «Телефон»).": "Live streams need watching over Wi-Fi: turn it on in settings (Phone tab).",
+    "Жива трансляція: ноутбук записує її, вирізає мати і передає на телефон із затримкою {d} с. Затримку можна змінити в налаштуваннях (вкладка «Телефон»).": "Live stream: the laptop records it, removes swearing and sends it to the phone with a {d} s delay. You can change the delay in settings (Phone tab).",
+    "На Android краще дивитися в програмі Clean Video Player: вона грає у фоні та з вимкненим екраном. Сторінка на телефоні дасть посилання на неї.": "On Android it is better to watch in the Clean Video Player app: it plays in the background and with the screen off. The page on the phone links to it.",
+    "с": "s",
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = D;
   else root.CV_EN = D;

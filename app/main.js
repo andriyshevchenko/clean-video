@@ -13,6 +13,7 @@ const tr = I18N.t;
 const updater = require('./lib/updater');
 const phone = require('./lib/phone');
 const stream = require('./lib/stream');
+const restream = require('./lib/restream');
 
 // ---------------------------------------------------------------- папки: спільна папка даних для всіх копій програми
 const os = require('os');
@@ -61,7 +62,7 @@ const DEFAULTS = {
   account: 'firefox', cookiesFile: '', quality: 'max', outDir: path.join(app.getPath('videos'), 'YouTube'),
   careful: true, pot: true, proxy: '', autoClean: true,
   mild: false, customWords: '', padBefore: 60, padAfter: 60, replaceWith: 'silence', cleanFormat: 'mp4', phoneCompat: false,
-  lan: true, ytPad: 120, channels: [], phoneToken: '', lanPort: 0, phoneHeight: 720,
+  lan: true, ytPad: 120, restreamDelay: 30, channels: [], phoneToken: '', lanPort: 0, phoneHeight: 720,
   uiLang: '',   // порожньо: за мовою Windows
 };
 let settings = { ...DEFAULTS };
@@ -98,7 +99,7 @@ for (const j of jobs) {
 // шматки HLS і сирий звук потрібні лише під час потокового перегляду: прибираємо після перезапуску
 for (const j of jobs) {
   const wd = path.join(P.work, j.id);
-  try { fs.rmSync(path.join(wd, 'hls'), { recursive: true, force: true }); fs.rmSync(path.join(wd, 'audio.pcm'), { force: true }); } catch { }
+  try { fs.rmSync(path.join(wd, 'hls'), { recursive: true, force: true }); fs.rmSync(path.join(wd, 'audio.pcm'), { force: true }); fs.rmSync(path.join(wd, 'restream'), { recursive: true, force: true }); } catch { }
   if (j.hlsDir) delete j.hlsDir;
   if (j.partFile) { try { fs.rmSync(j.partFile, { force: true }); } catch { } delete j.partFile; }   // недописаний файл після закриття програми
   j.streaming = false;
@@ -314,6 +315,48 @@ async function rescueMerge(job, files, target, r) {
   return { file: target };
 }
 
+// ---------------------------------------------------------------- жива трансляція на телефон
+// Ноутбук записує трансляцію, шукає мати і віддає телефону вже очищений потік із затримкою (restream.js)
+const restreams = new Map();   // id -> { dir, playlist, plan }
+async function runRestream(job, t, proxy) {
+  const r = track(job.id);
+  try { await restreamBody(job, r, t, proxy); }
+  catch (e) { log('job', job.id, 'restream crash', e.stack || e); update(job, { status: 'error', live: false, error: String(e.message || e), stage: '' }); }
+  finally { untrack(job.id, r); }
+}
+async function restreamBody(job, r, t, proxy) {
+  const wd = workDir(job);
+  fs.mkdirSync(wd, { recursive: true });
+  const height = Number(settings.phoneHeight) || 720;
+  const ytArgs = restream.args(yt.baseArgs(t, settings, { proxy, profile: P.profile }), { height });
+  log('job', job.id, 'restream >', ytArgs.join(' ').replace(t.bin, '<bin>'), job.url);
+  const rs = restream.start({ t, ytArgs, url: job.url, workDir: wd, delay: settings.restreamDelay, settings, fetcher, key: settings.groqKey,
+    signal: r.abort.signal, register: (c) => r.children.add(c), onLine: (l) => log('job', job.id, l) });
+  restreams.set(job.id, rs);
+  update(job, { status: 'downloading', live: true, error: null, pct: 0, rsGen: Date.now(), rsDelay: rs.plan.delay, mutedWords: 0, marks: [],
+    stage: tr('Підключаюсь до трансляції…') });
+  const show = () => {
+    const s = rs.state();
+    if (!s.ingest) return;
+    const parts = [tr('Трансляція: затримка {d} с, записано {a}', { d: rs.plan.delay, a: fmtT(s.ingest) })];
+    if (s.waiting && Date.now() - s.waiting.at < 15000) parts.push(s.waiting.code === 429 ? tr('ліміт Groq, неперевірене йде без звуку') : tr('Groq не відповідає, неперевірене йде без звуку'));
+    else if (s.analysisError) parts.push(tr('пошук матів перезапускається'));
+    parts.push(tr('приглушено слів: {n}', { n: s.muted }));
+    update(job, { stage: parts.join(', '), mutedWords: s.muted });
+  };
+  const timer = setInterval(show, 1000);
+  let res;
+  try { res = await rs.done; } finally { clearInterval(timer); }
+  log('job', job.id, 'restream end', JSON.stringify({ ok: res.ok, stopped: res.stopped, seconds: res.seconds, analysisError: res.analysisError }));
+  try { fs.rmSync(path.join(rs.dir, 'audio.pcm'), { force: true }); } catch { }
+  if (r.stopped) return update(job, { status: 'stopped', live: false, stage: tr('Зупинено.') });
+  if (res.seconds < 1) {
+    const lines = res.ytLines.concat(res.ffLines);
+    return update(job, { status: 'error', live: false, error: yt.explain(lines, 1), stage: '' });
+  }
+  update(job, { status: 'stopped', live: false, stage: tr('Трансляція закінчилась (записано {a}).', { a: fmtT(res.seconds) }) });
+}
+
 async function doDownload(job) {
   const r = track(job.id);
   try { return await downloadBody(job, r); } finally { untrack(job.id, r); }
@@ -324,7 +367,7 @@ async function downloadBody(job, r) {
   fs.mkdirSync(settings.outDir, { recursive: true });
   const proxy = await proxyFor();
   if (r.stopped) return update(job, { status: 'stopped', stage: tr('Зупинено.') });
-  if (job.phone && !job.phoneChecked) {
+  if (job.phone && (!job.phoneChecked || job.restream)) {
     // для плеєра YouTube досить звуку; якщо YouTube не дає вбудовувати (спонсори, приватне) - потрібне відео для Wi-Fi
     update(job, { status: 'downloading', stage: tr('Перевіряю, чи покаже його плеєр YouTube…'), pct: 0 });
     const pr = run(t.ytdlp, yt.probeArgs(t, settings, { proxy, profile: P.profile }, job.url), { cwd: HOME });
@@ -333,11 +376,19 @@ async function downloadBody(job, r) {
     if (r.stopped) return update(job, { status: 'stopped', stage: tr('Зупинено.') });
     const line = res0.lines.find((x) => x.startsWith('CVPROBE\t'));
     if (res0.code || !line) return update(job, { status: 'error', error: yt.explain(res0.lines, res0.code), stage: '' });
-    const [, vid, title, thumb, dur, embed, avail] = line.split('\t');
+    const [, vid, title, thumb, dur, embed, avail, liveSt] = line.split('\t');
     const embeddable = isEmbeddable(embed, avail);
     update(job, { vid, title, thumb: thumb !== 'NA' ? thumb : null, duration: Number(dur) || 0, embeddable, availability: avail,
-      quality: embeddable ? 'audio' : 'phone', phoneChecked: true });
-    log('job', job.id, 'phone probe', embed, avail, '->', job.quality);
+      quality: embeddable ? 'audio' : 'phone', phoneChecked: true, restream: liveSt === 'is_live', liveStatus: liveSt });
+    log('job', job.id, 'phone probe', embed, avail, liveSt, '->', job.restream ? 'restream' : job.quality);
+    if (liveSt === 'is_upcoming') return update(job, { status: 'error', error: tr('Трансляція ще не почалася. Натисніть «Повторити», коли вона почнеться.'), stage: '' });
+  }
+  if (job.phone && job.restream) {
+    if (!settings.lan) return update(job, { status: 'error', error: tr('Для живої трансляції потрібен перегляд через Wi-Fi: увімкніть його в налаштуваннях (вкладка «Телефон»).'), stage: '' });
+    if (!settings.groqKey) return update(job, { status: 'error', error: tr('Щоб глушити мати на телефоні, спершу додайте ключ Groq.'), stage: '' });
+    // трансляція може йти годинами: окремо від черги, щоб інші скачування не чекали
+    runRestream(job, t, proxy);
+    return;
   }
   if (job.phone && settings.lan && !job.streamFailed && settings.groqKey) {
     const res = await streamBody(job, r, t, proxy);
@@ -801,6 +852,7 @@ H('job:remove', (id) => {
   if (running.has(id)) return { ok: false, message: tr('Спершу зупиніть завдання.') };
   unqueue(id);
   jobs = jobs.filter((j) => j.id !== id); saveJobs();
+  restreams.delete(id);
   fs.rm(path.join(P.work, id), { recursive: true, force: true }, () => {});
   send('removed', id);
   return { ok: true };
@@ -882,9 +934,17 @@ H('update:install', (force) => {
 });
 // ---- телефон
 let lan = { server: null, port: 0 };
+const APK_URL = 'https://github.com/andriyshevchenko/clean-video/releases/latest/download/CleanVideoPlayer.apk';
 function phoneJob(id) {
   const j = jobs.find((x) => x.id === id);
   if (!j) return null;
+  if (j.restream) {
+    // жива трансляція: телефон грає вже очищений потік, таймкоди не потрібні
+    const rs = restreams.get(j.id) || null;
+    return { title: j.title, duration: 0, status: j.status, stage: j.status === 'error' ? j.error : j.stage, pct: 0, live: !!j.live, active: ACTIVE_ST.includes(j.status),
+      broken: false, analyzedUntil: -1, yt: null, hlsDir: null, file: null, clean: true, intervals: [], rs, restream: rs ? { delay: j.rsDelay || rs.plan.delay } : null,
+      gen: rs ? 'rs:' + (j.rsGen || 0) : 'none' };
+  }
   const hasSource = !!(j.source && fs.existsSync(j.source));
   if (!hasSource && !j.phone) return null;
   const mt = (f) => { try { return fs.statSync(f).mtimeMs; } catch { return 0; } };
@@ -943,7 +1003,7 @@ H('phone:qr', async (id, mode) => {
   const hits = readHits(j);
   const analyzed = !!j.analyzed;
   const ips = phone.lanAddresses();
-  const canYt = !!j.vid;
+  const canYt = !!j.vid && !j.restream;
   const hasVideoFile = !!(j.source && fs.existsSync(j.source) && !/\.(m4a|mp3|opus|wav|flac|ogg)$/i.test(j.source) && !(/\.webm$/i.test(j.source) && j.quality === 'audio'));
   const canLan = !!settings.lan && ips.length > 0 && ((!!j.source && fs.existsSync(j.source)) || !!j.phone);
   if (mode === 'lan' || (!mode && !(canYt && j.embeddable !== false) && canLan)) await startLan();
@@ -973,6 +1033,7 @@ H('phone:qr', async (id, mode) => {
     catch (e) { message = tr('Забагато місць для приглушення, щоб вмістити їх у QR-код. Скористайтеся режимом «Через ноутбук».'); url = null; }
   }
   return { ok: !!url, mode, url, qr, message, canYt, canLan: !!settings.lan, analyzed, hits: hits.filter((h) => h.on).length, live: !!j.live || ACTIVE_ST.includes(j.status),
+    restream: j.restream ? { delay: j.rsDelay || Number(settings.restreamDelay) || 30, on: restreams.has(j.id) && !!j.live } : null, apk: APK_URL,
     audioOnly: !hasVideoFile, embeddable: j.embeddable, availability: j.availability, ips };
 });
 // ---- стрічка підписок і відео каналу

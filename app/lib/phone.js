@@ -117,6 +117,21 @@ function startServer({ token, getJob, log, port = 8765 }) {
       }
       return sendFile(req, res, f, 'video/mp2t');
     }
+    // жива трансляція: плейлисти складає програма (restream.playlist), шматки - файли в папці трансляції
+    if (parts[1] === 'r') {
+      const [, , k, rid, name] = parts;
+      if (!okToken(k)) { res.writeHead(403); return res.end(); }
+      if (!/^((master|video|audio)\.m3u8|[av]_\d{6}\.ts)$/.test(name || '')) { res.writeHead(404); return res.end(); }
+      let jid = ''; try { jid = decodeURIComponent(rid || ''); } catch { res.writeHead(400); return res.end(); }
+      const job = getJob(jid);
+      const rs = job && job.rs;
+      if (!rs) { res.writeHead(404); return res.end(); }
+      if (name.endsWith('.m3u8')) {
+        res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl', 'Cache-Control': 'no-store' });
+        return res.end(rs.playlist(name));
+      }
+      return sendFile(req, res, path.join(rs.dir, name), 'video/mp2t');
+    }
     const [, kind, rawId] = parts;
     let id = '';
     try { id = decodeURIComponent(rawId || ''); } catch { res.writeHead(400); return res.end(); }
@@ -133,7 +148,8 @@ function startServer({ token, getJob, log, port = 8765 }) {
         title: job.title, duration: job.duration, clean: job.clean, intervals: job.clean ? [] : job.intervals,
         status: job.status, stage: job.stage, pct: job.pct, live: job.live, active: !!job.active, broken: !!job.broken, gen: job.gen || null, analyzedUntil: job.analyzedUntil,
         yt: job.yt || null,
-        hls: job.hlsDir ? `/h/${k}/${e}/index.m3u8` : null,
+        hls: job.rs ? `/r/${k}/${e}/master.m3u8` : job.hlsDir ? `/h/${k}/${e}/index.m3u8` : null,
+        restream: job.restream || null,
         video: job.file ? `/v/${e}?k=${k}` : null,
       }));
     }

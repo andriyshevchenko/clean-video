@@ -26,6 +26,8 @@
   .msg.bad { border-color: rgba(255,138,128,.5); color: var(--red); }
   .muted-flag { position: absolute; left: 10px; top: 10px; background: rgba(22,23,42,.85); color: var(--amber); font-size: 12px; font-weight: 700; padding: 3px 9px; border-radius: 999px; opacity: 0; transition: opacity .12s; pointer-events: none; z-index: 3; }
   .muted-flag.show { opacity: 1; }
+  #appLink { margin: 18px 0 0; }
+  #appLink a { color: var(--amber); font-weight: 600; }
   @media (orientation: landscape) and (max-height: 500px) {
     .player { height: 100vh; aspect-ratio: auto; }
     main { display: none; }
@@ -38,8 +40,9 @@
   <h1 id="title">Clean Video</h1>
   <div class="meta"><span id="count"></span><span id="mode"></span></div>
   <div class="strip" id="strip" aria-label="Де приглушено"><b id="head"></b></div>
-  <p class="hint">Бурштинові позначки: місця, де звук приглушено. Пунктир: ще не перевірено, там поки тиша.</p>
+  <p class="hint" id="stripHint">Бурштинові позначки: місця, де звук приглушено. Пунктир: ще не перевірено, там поки тиша.</p>
   <div id="note"></div>
+  <p id="appLink" hidden><a id="appHref" href="#">Відкрити в програмі Clean Video Player</a><br><span class="hint">Грає з вимкненим екраном і у фоні. Якщо програми ще немає, посилання її скачає.</span></p>
 </main>
 <script>
 'use strict';
@@ -65,9 +68,19 @@ const TR = {
     'Цього відео більше немає в програмі на ноутбуці.': 'Этого видео больше нет в программе на ноутбуке.',
     'Обробку зупинено на ноутбуці. Неперевірене йде без звуку.': 'Обработка остановлена на ноутбуке. Непроверенное идёт без звука.',
     'Зв\'язок обірвався, програма докачує решту. Неперевірене йде без звуку.': 'Связь оборвалась, программа докачивает остальное. Непроверенное идёт без звука.',
+    'Відкрити в програмі Clean Video Player': 'Открыть в приложении Clean Video Player',
+    'Грає з вимкненим екраном і у фоні. Якщо програми ще немає, посилання її скачає.': 'Играет с выключенным экраном и в фоне. Если приложения ещё нет, ссылка его скачает.',
+    'Трансляція з затримкою {d} с: мати вирізає ноутбук.': 'Трансляция с задержкой {d} с: мат вырезает ноутбук.',
+    'Трансляція з\'явиться приблизно за {d} с: ноутбук спершу перевіряє звук.': 'Трансляция появится примерно через {d} с: ноутбук сначала проверяет звук.',
+    'Трансляцію зупинено на ноутбуці.': 'Трансляция остановлена на ноутбуке.',
   },
   en: {
     'приглушено': 'muted', 'Де приглушено': 'Where it is muted',
+    'Відкрити в програмі Clean Video Player': 'Open in the Clean Video Player app',
+    'Грає з вимкненим екраном і у фоні. Якщо програми ще немає, посилання її скачає.': 'Plays with the screen off and in the background. If the app is not installed yet, the link downloads it.',
+    'Трансляція з затримкою {d} с: мати вирізає ноутбук.': 'Stream delayed by {d} s: the laptop removes swearing.',
+    'Трансляція з\'явиться приблизно за {d} с: ноутбук спершу перевіряє звук.': 'The stream will appear in about {d} s: the laptop checks the sound first.',
+    'Трансляцію зупинено на ноутбуці.': 'The stream was stopped on the laptop.',
     'Бурштинові позначки: місця, де звук приглушено. Пунктир: ще не перевірено, там поки тиша.': 'Amber marks show where the sound is muted. Dashed: not checked yet, silent for now.',
     'Приглушено місць: {n}': 'Muted spots: {n}', 'Шукаю мати…': 'Looking for swear words…', 'Матів не знайдено': 'No swear words found', 'перевіряю звук…': 'checking the sound…',
     'YouTube не дозволяє показувати це відео поза своїм сайтом (лише для спонсорів чи вимкнене вбудовування). Відкрийте його з ноутбука: у програмі виберіть «Через ноутбук (Wi-Fi)».': 'YouTube does not allow this video outside its site (members only or embedding turned off). Open it from the laptop: in the app choose “From the laptop (Wi-Fi)”.',
@@ -263,6 +276,15 @@ const posKey = () => 'cv-pos:' + location.pathname + ':' + (new URLSearchParams(
 function savePos(t) { try { if (t > 1) sessionStorage.setItem(posKey(), String(t)); } catch { } }
 function loadPos() { try { return Number(sessionStorage.getItem(posKey())) || 0; } catch { return 0; } }
 
+// Android: та сама адреса в програмі-плеєрі (грає у фоні); немає програми - браузер скачає її
+const APK = 'https://github.com/andriyshevchenko/clean-video/releases/latest/download/CleanVideoPlayer.apk';
+function showAppLink() {
+  if (!/Android/i.test(navigator.userAgent) || /CleanVideoPlayer/.test(navigator.userAgent)) return;
+  const u = encodeURIComponent(location.href);
+  $('#appHref').href = `intent://open?u=${u}#Intent;scheme=cleanvideo;package=com.cleanvideo.player;S.browser_fallback_url=${encodeURIComponent(APK)};end`;
+  $('#appLink').hidden = false;
+}
+
 async function startLan() {
   const id = location.pathname.split('/').pop();
   const k = new URLSearchParams(location.search).get('k');
@@ -283,7 +305,19 @@ async function startLan() {
       if (swap && nsrc) { gen = x.gen; swap(nsrc, !!x.hls); }
       else if (nsrc || x.yt) { if (player) savePos(player()); location.reload(); return; }
     }
+    if (x.restream) {
+      // жива трансляція: смуги з позначками немає, звук уже чистий
+      $('#strip').hidden = true; $('#stripHint').hidden = true;
+      $('#count').textContent = tr('Трансляція з затримкою {d} с: мати вирізає ноутбук.', { d: x.restream.delay });
+      showAppLink();
+    }
     if (!started) return;
+    if (x.restream) {
+      if (x.status === 'error') statusNote(tr('Помилка на ноутбуці: {e}', { e: esc(x.stage || '') }), true);
+      else if (!x.live && !x.active) statusNote(esc(x.stage || tr('Трансляцію зупинено на ноутбуці.')));
+      else statusNote('');
+      return;
+    }
     if (!x.live && UNTIL >= 0 && !x.active && x.status === 'stopped') statusNote(tr('Обробку зупинено на ноутбуці. Неперевірене йде без звуку.'), true);
     else if (!x.live && UNTIL >= 0 && !x.active && x.status !== 'error') statusNote(tr('Пошук матів зупинився: {e} Неперевірене йде без звуку.', { e: esc(x.stage || '') }), true);
     else if (x.status === 'error') statusNote(tr('Помилка на ноутбуці: {e}', { e: esc(x.stage || '') }), true);
@@ -309,6 +343,14 @@ async function startLan() {
   }
   async function tryStart() {
     if (info.yt) { started = true; gen = info.gen; note(''); youtubePlayer(info.yt, Math.floor(loadPos())); player = () => (window.__cvPlayer && window.__cvPlayer.getCurrentTime ? window.__cvPlayer.getCurrentTime() : 0); return; }
+    if (info.hls && info.restream) {
+      // головний плейлист порожнім не буває - дивимось, чи вже є очищені шматки
+      const r = await fetch(info.hls.replace(/master\.m3u8$/, 'video.m3u8'), { cache: 'no-store' }).catch(() => null);
+      const txt = r && r.ok ? await r.text() : '';
+      if ((txt.match(/#EXTINF/g) || []).length < 4 && !/#EXT-X-ENDLIST/.test(txt)) { note(tr('Трансляція з\'явиться приблизно за {d} с: ноутбук спершу перевіряє звук.', { d: info.restream.delay })); return; }
+      started = true; gen = info.gen; note('');
+      return playVideo(info.hls, true);
+    }
     if (info.hls) {
       const r = await fetch(info.hls, { cache: 'no-store' }).catch(() => null);
       const txt = r && r.ok ? await r.text() : '';
@@ -327,7 +369,7 @@ async function startLan() {
     $('#yt').replaceWith(v);
     player = () => v.currentTime;
     let hlsObj = null, isHls = hls, seq = 0;
-    const seekTo = loadPos();
+    const seekTo = info.restream ? 0 : loadPos();   // трансляцію - з «живого» краю
     // restore: місце, куди повернутись після перемикання джерела чи перезавантаження сторінки.
     // Поки нове джерело його ще не має (потік щойно почався) - стоїмо на паузі з приміткою, а не граємо початок.
     let restore = seekTo, wantPlay = false, giveUp = null, ourPlay = false;
@@ -355,7 +397,7 @@ async function startLan() {
       if (my !== seq) return;
       if (asHls && window.Hls && Hls.isSupported()) {
         // відео ще дописується (плейлист типу EVENT): починаємо з початку, а не з «живого» краю
-        const h = new Hls({ startPosition: 0, maxBufferLength: 60, liveDurationInfinity: false });
+        const h = new Hls(info.restream ? { maxBufferLength: 30 } : { startPosition: 0, maxBufferLength: 60, liveDurationInfinity: false });
         h.loadSource(url); h.attachMedia(v);
         h.on(Hls.Events.ERROR, (_e, d) => { if (d.fatal) { if (d.type === Hls.ErrorTypes.NETWORK_ERROR) setTimeout(() => h.startLoad(), 1000); else if (d.type === Hls.ErrorTypes.MEDIA_ERROR) h.recoverMediaError(); } });
         // перескакуємо на збережене місце, щойно потік до нього доріс (або закінчився раніше)
@@ -369,7 +411,9 @@ async function startLan() {
         giveUp = setTimeout(() => reachRestore(null), 60000);   // не дочекались - граємо, що є
       } else if (autoplay) v.play().catch(() => {});
     }
-    swap = (url, asHls) => { const pos = Math.max(v.currentTime, restore || 0), playing = !v.paused || wantPlay && restore > 1; savePos(pos); attach(url, asHls, pos, playing); };
+    swap = (url, asHls) => {
+      if (info.restream) { attach(url, asHls, 0, !v.paused); return; }   // нова трансляція: знову з «живого» краю
+      const pos = Math.max(v.currentTime, restore || 0), playing = !v.paused || wantPlay && restore > 1; savePos(pos); attach(url, asHls, pos, playing); };
     await attach(src, hls, seekTo, false);
     v.addEventListener('loadedmetadata', () => {
       if (isFinite(v.duration)) DUR = DUR || v.duration;
