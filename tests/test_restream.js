@@ -32,9 +32,17 @@ const FLASH = []; for (let k = 0; k < 8; k++) FLASH.push(k * 10 + 5.5);
   ff(['-f', 's16le', '-ar', String(SR), '-ac', '1', '-i', path.join(SRC_DIR, 's.raw'), '-c:a', 'aac', '-b:a', '96k', '-ac', '2', path.join(SRC_DIR, 'a.m4a')]);
   ff(['-i', path.join(SRC_DIR, 'v.mp4'), '-i', path.join(SRC_DIR, 'a.m4a'), '-map', '0:v', '-map', '1:a', '-c', 'copy', '-shortest', path.join(SRC_DIR, 'S.mp4')]);
 }
-// «yt-dlp»: віддає файл як MPEG-TS у реальному часі (×2)
-const MOCK = path.join(FIX, 'yt-dlp');
-fs.writeFileSync(MOCK, `#!/bin/sh\nexec ffmpeg -v error -readrate ${process.env.RS_RATE || 1} -i "${path.join(SRC_DIR, 'S.mp4')}" -c copy -f mpegts -\n`);
+// «yt-dlp»: віддає файл як MPEG-TS у реальному часі. RS_BURST=5: пачками по 5 с, як справжня трансляція YouTube
+const MOCK = path.join(FIX, 'yt-dlp'), BURSTER = path.join(FIX, 'burst.js');
+fs.writeFileSync(BURSTER, `const S = Number(process.env.RS_BURST) * 1000; let buf = [];
+process.stdin.on('data', (d) => buf.push(d));
+const t = setInterval(() => { if (buf.length) { process.stdout.write(Buffer.concat(buf)); buf = []; } }, S);
+process.stdin.on('end', () => { clearInterval(t); process.stdout.write(Buffer.concat(buf)); });`);
+fs.writeFileSync(MOCK, `#!/bin/sh
+SRC='${path.join(SRC_DIR, 'S.mp4')}'
+if [ -n "$RS_BURST" ]; then ffmpeg -v error -readrate 1 -i "$SRC" -c copy -f mpegts - | "${process.execPath}" '${BURSTER}'
+else exec ffmpeg -v error -readrate 1 -i "$SRC" -c copy -f mpegts -; fi
+`);
 fs.chmodSync(MOCK, 0o755);
 
 // ---------------- «Groq»: чує 1 кГц
@@ -60,6 +68,8 @@ const server = http.createServer((req, res) => {
   const ch = []; req.on('data', (c) => ch.push(c)); req.on('end', async () => {
     calls++;
     if (groqMode === 'down') { res.writeHead(500); return res.end('{}'); }
+    if (groqMode === 'drop') return req.socket.destroy();   // мережа зникла: помилка з'єднання
+    if (groqMode === 'auth') { res.writeHead(401, { 'content-type': 'application/json' }); return res.end('{"error":{"message":"bad key"}}'); }
     const body = Buffer.concat(ch), i = body.indexOf('fLaC'), end = body.lastIndexOf(Buffer.from('\r\n--'));
     const f = path.join(FIX, `req${calls}.flac`); fs.writeFileSync(f, body.subarray(i, end));
     const words = await detect1k(f); fs.rmSync(f, { force: true });
@@ -79,7 +89,9 @@ const gz = (p, t0, t1, f) => {
 };
 const firstPts = (file, sel) => Number(execFileSync('ffprobe', ['-v', 'error', '-select_streams', sel, '-show_entries', 'packet=pts_time', '-read_intervals', '%+#1', '-of', 'csv=p=0', file]).toString().trim().split('\n')[0].replace(/,+$/, ''));
 
-async function runOnce(label, { delay, groq }) {
+async function runOnce(label, { delay, groq, burst, schedule = [] }) {
+  if (burst) process.env.RS_BURST = String(burst); else delete process.env.RS_BURST;
+  const timers = schedule.map(([ms, mode]) => setTimeout(() => { groqMode = mode; }, ms));
   const restream = require(path.join(LIB, 'restream.js'));
   const { toolPaths } = require(path.join(LIB, 'tools.js'));
   const t = { ...toolPaths('/tmp/cvhome'), ytdlp: MOCK };
@@ -101,7 +113,7 @@ async function runOnce(label, { delay, groq }) {
     seen.push({ ae, ve, s: states.length ? states[states.length - 1] : null });
   }, 500);
   const r = await rs.done;
-  clearInterval(poll);
+  clearInterval(poll); timers.forEach(clearTimeout);
   const st = r.state;
   console.log(label, 'done', JSON.stringify({ ok: r.ok, seconds: +r.seconds.toFixed(1), ...st }));
 
@@ -118,8 +130,8 @@ async function runOnce(label, { delay, groq }) {
 server.listen(0, async () => {
   process.env.CV_GROQ_API = 'http://127.0.0.1:' + server.address().port;
   try {
-    // 1. Звичайна робота, затримка 20 с
-    const A = await runOnce('normal', { delay: 20 });
+    // 1. Звичайна робота: затримка 25 с, трансляція приходить пачками по 5 с
+    const A = await runOnce('normal', { delay: 25, burst: 5 });
     assert(A.r.ok, 'stream completed');
     assert(A.st.ended && A.st.until === -1, 'fully checked at the end');
     // кожен мат заглушено
@@ -175,7 +187,7 @@ server.listen(0, async () => {
     assert(/TYPE=AUDIO/.test(master) && /audio\.m3u8/.test(master), 'master playlist with audio rendition');
 
     // 2. Groq не працює: мати не звучать (тиша), затримка не росте
-    const B = await runOnce('groqdown', { delay: 20, groq: 'down' });
+    const B = await runOnce('groqdown', { delay: 25, groq: 'down' });
     const heardB = BEEPS.filter((b) => gz(B.pa, b + 0.06, b + 0.19, 1000) > 0.01);
     let loud = 0; for (let x = 1; x < DUR - 1; x += 0.5) if (gz(B.pa, x, x + 0.2, 440) > 0.02) loud++;
     console.log('groq down: beeps heard', heardB.length, '| any sound', loud);
@@ -185,20 +197,37 @@ server.listen(0, async () => {
     assert(Math.max(...lagsB) < B.rs.plan.lag + 1.5, 'delay does not grow when Groq is down');
     assert(B.states.some((s) => s.waiting), 'UI can see that Groq is not answering');
 
-    // 3. Зупинка посеред трансляції: усе закривається, процесів не лишається
+    // 3. Мережа до Groq зникла на 25-45 с: перевірка продовжується з того місця, а не з початку
+    const calls0 = calls;
+    const C = await runOnce('drop', { delay: 25, schedule: [[25000, 'drop'], [45000, 'ok']] });
+    const heardC = BEEPS.filter((b) => gz(C.pa, b + 0.06, b + 0.19, 1000) > 0.01);
+    let okC = 0, totC = 0;
+    for (let x = 65; x < DUR - 1; x += 0.25) { if (BEEPS.some((b) => x > b - 0.5 && x < b + 0.75)) continue; totC++; if (gz(C.pa, x, x + 0.2, 440) > 0.02) okC++; }
+    const chunksC = Math.ceil(DUR / C.rs.plan.chunk);
+    console.log('network drop: beeps heard', heardC.length, '| sound after recovery', okC, '/', totC, '| Groq calls', calls - calls0, 'for', chunksC, 'chunks');
+    assert(C.r.ok && heardC.length === 0, 'no swear words around a network drop');
+    assert(okC / totC > 0.97, 'sound comes back after the network returns');
+    assert(calls - calls0 < chunksC + 25, 'resumes where it stopped');
+
+    // 4. Ключ Groq не приймають: трансляція зупиняється з поясненням, а не мовчить годинами
+    const D = await runOnce('auth', { delay: 25, groq: 'auth' });
+    console.log('bad key:', D.r.error, 'after', D.r.seconds.toFixed(1), 's');
+    assert(!D.r.ok && /401/.test(D.r.error || '') && D.r.seconds < 20, 'bad Groq key stops the stream with an error');
+
+    // 5. Зупинка посеред трансляції: усе закривається, процесів не лишається
     const restream = require(path.join(LIB, 'restream.js'));
     const { toolPaths } = require(path.join(LIB, 'tools.js'));
     groqMode = 'ok';
     const wd = path.join(FIX, 'stop'); fs.mkdirSync(wd);
     const ac = new AbortController(); const kids = [];
-    const rs = restream.start({ t: { ...toolPaths('/tmp/cvhome'), ytdlp: MOCK }, ytArgs: [], url: 'x', workDir: wd, delay: 20, settings: { padBefore: 60, padAfter: 60 },
+    const rs = restream.start({ t: { ...toolPaths('/tmp/cvhome'), ytdlp: MOCK }, ytArgs: [], url: 'x', workDir: wd, delay: 25, settings: { padBefore: 60, padAfter: 60 },
       fetcher: fetch, key: 'k', signal: ac.signal, register: (c) => kids.push(c) });
     await new Promise((r) => setTimeout(r, 8000));
     ac.abort(); for (const c of kids) { try { process.kill(c.pid, 'SIGKILL'); } catch { } }
     const rr = await rs.done;
     assert(rr.stopped && !rr.ok, 'stopped');
     assert(/#EXT-X-ENDLIST/.test(rs.playlist('audio.m3u8')), 'playlists closed after stop');
-    console.log('plan for delays:', [15, 20, 30, 45, 60].map((d) => JSON.stringify(restream.plan(d))).join(' '));
+    console.log('plan for delays:', [15, 25, 30, 45, 60].map((d) => JSON.stringify(restream.plan(d))).join(' '));
     console.log('ALL OK');
   } catch (e) { console.error(e); process.exitCode = 1; }
   server.close();

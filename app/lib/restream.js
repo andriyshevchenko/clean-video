@@ -27,12 +27,13 @@ const GUARD = 1.0;             // запас перед межею переві�
 const RAMP = 0.015;            // плавне вимикання/вмикання звуку, с
 const WINDOW = 600;            // скільки секунд тримаємо в плейлисті (можна трохи перемотати назад)
 
-// Затримка, яку бачить людина ≈ lag + HOLD. Шматок перевірки має вкластися в lag разом з очікуванням Groq.
+// Затримка, яку бачить людина ≈ lag + HOLD. У lag мають вкластися: шматок перевірки, 2 с перекриття,
+// запас GUARD, нерівномірність надходження (YouTube віддає трансляцію пачками по 2-5 с) і відповідь Groq.
+const MIN_DELAY = 25, BURST = 5, GROQ = 3;
 function plan(delay) {
-  const d = Math.max(15, Math.min(60, Number(delay) || 30));
+  const d = Math.max(MIN_DELAY, Math.min(60, Number(delay) || 30));
   const lag = d - HOLD;
-  // шматок + 2 с перекриття + ~1.5 с на Groq + запас GUARD має вкладатися в lag, і ще трохи - на повтор запиту
-  const chunk = Math.max(4, Math.min(12, Math.floor(lag - 7)));
+  const chunk = Math.max(4, Math.min(12, Math.floor(lag - 2 - GUARD - BURST - GROQ)));
   return { delay: d, lag, chunk };
 }
 
@@ -43,7 +44,18 @@ function args(baseArgs, { height }) {
 }
 
 // розбір плейлиста, який пише ffmpeg: [{ name, dur, start }]
+// плейлист ffmpeg тільки дописується: перечитуємо, лише коли змінився розмір
+const listCache = new Map();
 function readList(file) {
+  let size = -1;
+  try { size = fs.statSync(file).size; } catch { listCache.delete(file); return []; }
+  const c = listCache.get(file);
+  if (c && c.size === size) return c.list;
+  const list = parseList(file);
+  listCache.set(file, { size, list });
+  return list;
+}
+function parseList(file) {
   let txt = '';
   try { txt = fs.readFileSync(file, 'utf8'); } catch { return []; }
   const out = []; let dur = null, start = 0;
@@ -78,13 +90,20 @@ function start({ t, ytArgs, url, workDir, delay, settings, fetcher, key, signal,
   rec.child.stdin.on('error', () => killTree(yt.child));
   rec.child.on('exit', () => { if (yt.child.exitCode === null) killTree(yt.child); });
 
-  // ---------------- кодер очищеного звуку
+  // ---------------- кодер очищеного звуку (якщо впав посеред трансляції - зупиняємо все й кажемо чому)
   const enc = run(t.ffmpeg, ['-y', '-v', 'error', '-f', 'f32le', '-ar', String(SR), '-ac', '2', '-i', 'pipe:0',
     '-c:a', 'aac', '-b:a', '128k', '-f', 'hls', '-hls_time', String(SEG), '-hls_list_size', '0',
     '-hls_flags', 'independent_segments+temp_file', '-hls_segment_filename', path.join(dir, 'a_%06d.ts'), path.join(dir, 'a.m3u8')],
   { onLine: (l) => onLine && onLine('ffmpeg enc: ' + l) });
   reg(enc.child);
   enc.child.stdin.on('error', () => {});
+  let encFailed = null;
+  enc.done.then((e) => {
+    if (encEnded || (signal && signal.aborted)) return;
+    encFailed = new Error(tr('Кодер звуку зупинився: {e}', { e: e.lines.slice(-2).join(' ') || tr('код {c}', { c: e.code }) }));
+    onLine && onLine('restream encoder died: ' + encFailed.message);
+    killTree(yt.child); killTree(rec.child);
+  });
 
   // ---------------- звук у пам'яті
   const chunks = [];            // Buffer-и з кадрами [outFrames, inFrames)
@@ -99,17 +118,22 @@ function start({ t, ytArgs, url, workDir, delay, settings, fetcher, key, signal,
   const recDone = Promise.all([yt.done, rec.done]).then(([a, b]) => { recEnded = true; return { a, b }; });
 
   // ---------------- пошук матів (шматки однакової довжини, щоб перевірка не відставала)
-  let until = 0, iv = [], hits = [], anErr = null, anDone = false, waiting = null;
+  let until = 0, iv = [], hits = [], anErr = null, anDone = false, waiting = null, fatal = null;
+  let words = [], lockedLang = null;   // що вже перевірено: після збою продовжуємо звідси
   const setHits = (h) => { hits = h; iv = clean.intervals(h, settings); };
   // Якщо Groq збоїть (ліміт, мережа, ключ) - звук неперевіреного тихий, а перевірка перезапускається:
   // уже розпізнані шматки беруться з кешу, тож вона швидко наздоганяє
   const aborted = () => signal && signal.aborted;
   const an = (async () => {
     for (;;) {
+      // продовжуємо з шматка, де зупинились; слова до нього - як були
+      const startChunk = until === Infinity ? 0 : Math.floor(until / P.chunk);
+      const seedWords = words.filter((w) => (w.s + w.e) / 2 < startChunk * P.chunk);
       try {
         const r = await clean.analyzeLive({ t, fetcher, key, settings, pcm, bps: PCM_BPS, workDir: dir, chunk: P.chunk,
+          startChunk, seedWords, lockedLang,
           isDone: () => recEnded, signal, register: reg,
-          onUpdate: ({ hits: h, until: u }) => { setHits(h); until = u === Infinity ? Infinity : u; waiting = null; },
+          onUpdate: ({ hits: h, until: u, words: w, lang }) => { setHits(h); words = w; lockedLang = lang || lockedLang; until = u === Infinity ? Infinity : Math.max(until, u); waiting = null; },
           onWait: (s, code) => { waiting = { s, code, at: Date.now() }; onState && onState({ wait: waiting }); } });
         setHits(r.hits); until = Infinity; anErr = null;
         return;
@@ -117,6 +141,8 @@ function start({ t, ytArgs, url, workDir, delay, settings, fetcher, key, signal,
         if (aborted()) return;
         anErr = e;
         onLine && onLine('restream analysis: ' + e.message);
+        // ключ не приймають чи денний ліміт вичерпано - чекати марно: зупиняємо трансляцію з поясненням
+        if (['auth', 'quota'].includes(e.kind)) { fatal = e; killTree(yt.child); killTree(rec.child); return; }
         if (recEnded) return;   // трансляція скінчилась - неперевірений хвіст лишиться тихим
         await new Promise((r) => setTimeout(r, 5000));
       }
@@ -191,9 +217,11 @@ function start({ t, ytArgs, url, workDir, delay, settings, fetcher, key, signal,
     const hard = setTimeout(() => killTree(enc.child), 5000);
     const e = await enc.done;
     clearTimeout(hard);
+    chunks.length = 0;   // звук у пам'яті більше не потрібен
     encClosed = true;   // ENDLIST лише коли кодер дописав останній шматок
     const all = a.lines.concat(b.lines).join('\n');
-    return { ok: !stopped && a.code === 0 && b.code === 0, stopped, ytLines: a.lines, ffLines: b.lines.concat(e.lines),
+    const failure = fatal || encFailed;
+    return { ok: !stopped && !failure && a.code === 0 && b.code === 0, stopped, error: failure ? failure.message : null, ytLines: a.lines, ffLines: b.lines.concat(e.lines),
       truncated: /Stream ends prematurely|Error during demuxing/i.test(all), seconds: inFrames / SR, analysisError: anErr && anErr.message, state: state() };
   })();
 
@@ -201,7 +229,10 @@ function start({ t, ytArgs, url, workDir, delay, settings, fetcher, key, signal,
   function playlist(name) {
     const v = readList(path.join(dir, 'v.m3u8')), au = readList(path.join(dir, 'a.m3u8'));
     const ended = encClosed;
-    const target = Math.max(SEG, Math.ceil(Math.max(0, ...v.map((s) => s.dur), ...au.map((s) => s.dur))));
+    let longest = 0;
+    for (const s of v) if (s.dur > longest) longest = s.dur;
+    for (const s of au) if (s.dur > longest) longest = s.dur;
+    const target = Math.max(SEG, Math.ceil(longest));
     if (name === 'master.m3u8') {
       return ['#EXTM3U', '#EXT-X-VERSION:6', '#EXT-X-INDEPENDENT-SEGMENTS',
         '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="clean",DEFAULT=YES,AUTOSELECT=YES,URI="audio.m3u8"',
@@ -225,7 +256,7 @@ function start({ t, ytArgs, url, workDir, delay, settings, fetcher, key, signal,
       const list = readList(path.join(dir, kind + '.m3u8'));
       if (!list.length) continue;
       const lastEnd = list[list.length - 1].start + list[list.length - 1].dur;
-      for (const s of list) if (s.start + s.dur < lastEnd - WINDOW - 60) fs.rm(path.join(dir, s.name), { force: true }, () => {});
+      for (const s of list) if (s.start + s.dur < lastEnd - WINDOW - P.lag - 120) fs.rm(path.join(dir, s.name), { force: true }, () => {});
     }
   }, 30000);
   done.finally(() => clearInterval(sweep));
@@ -233,4 +264,4 @@ function start({ t, ytArgs, url, workDir, delay, settings, fetcher, key, signal,
   return { done, dir, playlist, plan: P, state, children: kids };
 }
 
-module.exports = { start, args, plan, readList, SEG, HOLD };
+module.exports = { MIN_DELAY, start, args, plan, readList, SEG, HOLD };

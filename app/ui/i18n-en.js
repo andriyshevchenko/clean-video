@@ -412,6 +412,7 @@
     "Жива трансляція: ноутбук записує її, вирізає мати і передає на телефон із затримкою {d} с. Затримку можна змінити в налаштуваннях (вкладка «Телефон»).": "Live stream: the laptop records it, removes swearing and sends it to the phone with a {d} s delay. You can change the delay in settings (Phone tab).",
     "На Android краще дивитися в програмі Clean Video Player: вона грає у фоні та з вимкненим екраном. Сторінка на телефоні дасть посилання на неї.": "On Android it is better to watch in the Clean Video Player app: it plays in the background and with the screen off. The page on the phone links to it.",
     "с": "s",
+    "Кодер звуку зупинився: {e}": "The audio encoder stopped: {e}",
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = D;
   else root.CV_EN = D;

@@ -46,20 +46,14 @@ class PlayerActivity : Activity() {
     private var started = false
     private var offline = 0
     private var blocking: String? = null      // примітка поверх відео, поки грати нічого
+    private var pip = false                    // у маленькому вікні; закрили його - зупиняємо
     private lateinit var view: PlayerView
     private lateinit var note: TextView
     private lateinit var title: TextView
 
     private val listener = object : Player.Listener {
-        override fun onPlayerError(error: PlaybackException) {
-            // Wi-Fi пропав, ноутбук перезапустив трансляцію, плеєр відстав від «живого» вікна - підключаємось знову
-            showNote(getString(R.string.reconnecting))
-            main.postDelayed({
-                val c = controller ?: return@postDelayed
-                if (info?.restream == true) c.seekToDefaultPosition()
-                c.prepare(); c.play()
-            }, 2000)
-        }
+        // перепідключається сам сервіс (і у фоні теж); тут лише підказка
+        override fun onPlayerError(error: PlaybackException) { showNote(getString(R.string.reconnecting)) }
         override fun onIsPlayingChanged(isPlaying: Boolean) { if (isPlaying) showNote(null) }
         override fun onPlaybackStateChanged(state: Int) { if (state == Player.STATE_ENDED) updateLine() }
     }
@@ -108,14 +102,16 @@ class PlayerActivity : Activity() {
         main.removeCallbacksAndMessages(null)
         controller?.let {
             it.removeListener(listener)
-            // «Назад» - людина закінчила дивитися; кнопка «Додому» чи вимкнений екран - грає далі у фоні
-            if (isFinishing) { it.stop(); it.clearMediaItems() }
+            // «Назад» чи закрите маленьке вікно - людина закінчила дивитися; «Додому» чи вимкнений екран - грає далі
+            if (isFinishing || pip) { it.stop(); it.clearMediaItems() }
         }
         view.player = null
         future?.let { MediaController.releaseFuture(it) }
         future = null; controller = null
         super.onStop()
     }
+
+    override fun onResume() { super.onResume(); pip = false }   // з маленького вікна повернулись на весь екран
 
     override fun onDestroy() { io.shutdownNow(); super.onDestroy() }
 
@@ -129,6 +125,7 @@ class PlayerActivity : Activity() {
     }
     override fun onPictureInPictureModeChanged(pip: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(pip, newConfig)
+        if (pip) this.pip = true
         view.useController = !pip
         title.visibility = if (pip) View.GONE else View.VISIBLE
         if (pip) note.visibility = View.GONE else showNote(blocking)
@@ -140,9 +137,14 @@ class PlayerActivity : Activity() {
         if (!started) return
         main.removeCallbacksAndMessages(POLL)
         io.execute {
-            val a = Laptop.info(l)
-            val ready = a is Answer.Ok && a.info.restream && a.info.hls != null && genOf(l, a.info) != loadedGen && Laptop.streamReady(l, a.info)
-            main.post { if (started && l === link) apply(l, a, ready) }
+            val (a, ready) = try {
+                val a = Laptop.info(l)
+                a to (a is Answer.Ok && a.info.restream && a.info.hls != null && genOf(l, a.info) != loadedGen && Laptop.streamReady(l, a.info))
+            } catch (_: Throwable) { Answer.Offline to false }
+            main.post {
+                if (!started || l !== link) return@post
+                try { apply(l, a, ready) } finally { next() }   // опитування не зупиняється, хоч би що сталося
+            }
         }
     }
     private val POLL = Any()
@@ -151,7 +153,6 @@ class PlayerActivity : Activity() {
     private fun genOf(l: Link, i: Info) = l.id + "|" + i.gen
 
     private fun apply(l: Link, a: Answer, ready: Boolean) {
-        next()
         val playing = controller?.isPlaying == true
         when (a) {
             is Answer.Offline -> { if (++offline >= 2 && !playing) showNote(getString(R.string.no_laptop)); return }

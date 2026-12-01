@@ -3,7 +3,6 @@ package com.cleanvideo.player
 import android.content.Context
 import android.net.Uri
 import org.json.JSONObject
-import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -83,15 +82,16 @@ object Laptop {
         when (code) {
             200 -> {
                 val o = JSONObject(body)
+                val str = { k: String -> if (o.isNull(k)) "" else o.optString(k, "") }   // null у JSON - порожньо, а не "null"
                 val rs = o.optJSONObject("restream")
                 Answer.Ok(Info(
-                    title = o.optString("title", ""),
-                    status = o.optString("status", ""),
-                    stage = o.optString("stage", ""),
+                    title = str("title"),
+                    status = str("status"),
+                    stage = str("stage"),
                     live = o.optBoolean("live"), active = o.optBoolean("active"), clean = o.optBoolean("clean"),
-                    hls = o.optString("hls").takeIf { !o.isNull("hls") && it.isNotEmpty() },
-                    video = o.optString("video").takeIf { !o.isNull("video") && it.isNotEmpty() },
-                    gen = o.optString("gen", ""),
+                    hls = str("hls").ifEmpty { null },
+                    video = str("video").ifEmpty { null },
+                    gen = str("gen"),
                     delay = rs?.optInt("delay", 30),
                 ))
             }
@@ -99,11 +99,11 @@ object Laptop {
             404 -> Answer.Gone
             else -> Answer.Offline
         }
-    } catch (_: IOException) { Answer.Offline } catch (_: org.json.JSONException) { Answer.Offline }
+    } catch (_: Exception) { Answer.Offline }
 
     /** чи вже є очищені шматки трансляції (інакше плеєру нічого грати) */
     fun streamReady(link: Link, info: Info): Boolean = try {
         val (code, body) = get(link.abs(info.hls!!.replace("master.m3u8", "video.m3u8")))
         code == 200 && (Regex("#EXTINF").findAll(body).count() >= 4 || body.contains("#EXT-X-ENDLIST"))
-    } catch (_: IOException) { false }
+    } catch (_: Exception) { false }
 }

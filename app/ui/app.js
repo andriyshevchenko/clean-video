@@ -720,7 +720,7 @@ function fillDrawer() {
   $('#sCareful').checked = !!s.careful; $('#sPot').checked = !!s.pot; $('#sProxy').value = s.proxy || '';
   $('#sLan').checked = s.lan !== false;
   segPhoneH.set(String(s.phoneHeight || 720));
-  $('#sRsDelay').value = s.restreamDelay ?? 30; $('#rsDelayVal').textContent = (s.restreamDelay ?? 30) + ' ' + tr('с');
+  const rsd = Math.max(25, Math.min(60, s.restreamDelay ?? 30)); $('#sRsDelay').value = rsd; $('#rsDelayVal').textContent = rsd + ' ' + tr('с');
   $('#sYtPad').value = s.ytPad ?? 120; $('#ytPadVal').textContent = (s.ytPad ?? 120) + ' ' + tr('мс');
   fillLanInfo(); renderUpdate();
   const t = S.tools || {};

@@ -254,7 +254,9 @@ function liveBounds(i) {
 
 // isDone() - скачування завершилось; onUpdate({ words, hits, until, final })
 // chunk - однакова довжина шматків (рестрім: перевірка не має відставати); без нього шматки ростуть (20 с, 40 с, 2 хв…)
-async function analyzeLive({ t, fetcher, key, settings, pcm, bps, workDir, isDone, signal, onUpdate, onWait, register, chunk }) {
+// Для рестріму (chunk задано): startChunk/seedWords/lockedLang - продовжити після збою з того самого місця,
+// не перебираючи вже перевірене (за кілька годин трансляції це хвилини тиші)
+async function analyzeLive({ t, fetcher, key, settings, pcm, bps, workDir, isDone, signal, onUpdate, onWait, register, chunk, startChunk = 0, seedWords = [], lockedLang = null }) {
   // власна «стоп-кнопка»: зупиняє шматки, що ще чекали чи розпізнавались, коли аналіз уже закінчився
   const inner = new AbortController();
   signal = signal ? AbortSignal.any([signal, inner.signal]) : inner.signal;
@@ -266,7 +268,7 @@ async function analyzeLive({ t, fetcher, key, settings, pcm, bps, workDir, isDon
   const size = () => { try { return fs.statSync(pcm).size; } catch { return 0; } };
   const aborted = () => signal && signal.aborted;
   const chunks = [];     // [{ lo, hi, from, last, res }]
-  let locked = null;     // мова відео, щойно її видно по достатній кількості слів
+  let locked = lockedLang;   // мова відео, щойно її видно по достатній кількості слів
 
   // розпізнати шматок i з уже наявного звуку (from..endByte)
   const transcribe = async (i, from, endByte, force) => {
@@ -296,26 +298,41 @@ async function analyzeLive({ t, fetcher, key, settings, pcm, bps, workDir, isDon
       return res;
     } finally { fs.rmSync(flac, { force: true }); }
   };
-  const collect = () => {
-    const words = [];
-    for (const c of chunks) {
-      const ownHi = c.last ? Infinity : c.hi;
-      for (const wd of L.dropHallucinations(c.res.words, c.res.segments)) {
-        const s = c.from + Number(wd.start), e = c.from + Number(wd.end);
-        if (!isFinite(s) || !isFinite(e)) continue;
-        const mid = (s + Math.max(e, s)) / 2;
-        if (!(mid >= c.lo && mid < ownHi)) continue;
-        words.push({ w: String(wd.word || '').trim(), s: round(s), e: round(Math.max(e, s + 0.05)) });
-      }
+  // слова шматка запам'ятовуємо: інакше за години трансляції кожне оновлення перебирало б усе спочатку
+  const own = (c) => {
+    if (c.words && c.wordsOf === c.res) return c.words;
+    const ownHi = c.last ? Infinity : c.hi, out = [];
+    for (const wd of L.dropHallucinations(c.res.words, c.res.segments)) {
+      const s = c.from + Number(wd.start), e = c.from + Number(wd.end);
+      if (!isFinite(s) || !isFinite(e)) continue;
+      const mid = (s + Math.max(e, s)) / 2;
+      if (!(mid >= c.lo && mid < ownHi)) continue;
+      out.push({ w: String(wd.word || '').trim(), s: round(s), e: round(Math.max(e, s + 0.05)) });
     }
+    c.words = out; c.wordsOf = c.res;
+    return out;
+  };
+  const collect = () => {
+    const words = seedWords.slice();
+    for (const c of chunks) for (const w of own(c)) words.push(w);
     return words.sort((x, y) => x.s - y.s);
+  };
+  // межа перевіреного після шматка c: слово, що почалося до hi, а серединою вже в наступному шматку,
+  // належить наступному - тож перевіреним вважаємо лише те, що до його початку
+  const edgeOf = (c) => {
+    let edge = c.hi;
+    for (const wd of (c.res.words || [])) {
+      const s = c.from + Number(wd.start), e = c.from + Number(wd.end);
+      if (isFinite(s) && isFinite(e) && s < edge && (s + Math.max(e, s)) / 2 >= c.hi) edge = s;
+    }
+    return Math.max(c.lo, edge);
   };
   const publish = (final, until, dur) => {
     const words = collect();
     const hits = detect(words, settings);
-    fs.writeFileSync(path.join(workDir, 'transcript.json'), JSON.stringify({ duration: dur, model, lang, detected: locked, words, partial: !final, tl: 2 }));
+    if (!chunk || final) fs.writeFileSync(path.join(workDir, 'transcript.json'), JSON.stringify({ duration: dur, model, lang, detected: locked, words, partial: !final, tl: 2 }));
     fs.writeFileSync(path.join(workDir, 'hits.json'), JSON.stringify(hits));
-    onUpdate && onUpdate({ words, hits, until, final });
+    onUpdate && onUpdate({ words, hits, until, final, lang: locked });
     return { words, hits };
   };
 
@@ -336,10 +353,10 @@ async function analyzeLive({ t, fetcher, key, settings, pcm, bps, workDir, isDon
     return { lo, hi, from, last, end, res: await transcribe(i, from, end, locked) };
   };
   const pending = new Map();
-  let launched = 0;
+  let launched = startChunk;
   const launch = () => { const i = launched++; const p = fetchChunk(i); p.catch(() => {}); pending.set(i, p); };
   try {
-    for (let i = 0; ; i++) {
+    for (let i = startChunk; ; i++) {
       while (launched <= i + 1) launch();
       const c = await pending.get(i);
       pending.delete(i);
@@ -359,7 +376,7 @@ async function analyzeLive({ t, fetcher, key, settings, pcm, bps, workDir, isDon
           }
         }
       }
-      publish(c.last, c.last ? Infinity : c.hi, c.last ? c.end / bps : null);
+      publish(c.last, c.last ? Infinity : edgeOf(c), c.last ? c.end / bps : null);
       if (c.last) break;
     }
   } finally {

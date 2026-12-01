@@ -350,6 +350,7 @@ async function restreamBody(job, r, t, proxy) {
   log('job', job.id, 'restream end', JSON.stringify({ ok: res.ok, stopped: res.stopped, seconds: res.seconds, analysisError: res.analysisError }));
   try { fs.rmSync(path.join(rs.dir, 'audio.pcm'), { force: true }); } catch { }
   if (r.stopped) return update(job, { status: 'stopped', live: false, stage: tr('Зупинено.') });
+  if (res.error) return update(job, { status: 'error', live: false, error: res.error, stage: '' });   // ключ Groq, денний ліміт, кодер
   if (res.seconds < 1) {
     const lines = res.ytLines.concat(res.ffLines);
     return update(job, { status: 'error', live: false, error: yt.explain(lines, 1), stage: '' });
@@ -942,7 +943,9 @@ function phoneJob(id) {
     // жива трансляція: телефон грає вже очищений потік, таймкоди не потрібні
     const rs = restreams.get(j.id) || null;
     return { title: j.title, duration: 0, status: j.status, stage: j.status === 'error' ? j.error : j.stage, pct: 0, live: !!j.live, active: ACTIVE_ST.includes(j.status),
-      broken: false, analyzedUntil: -1, yt: null, hlsDir: null, file: null, clean: true, intervals: [], rs, restream: rs ? { delay: j.rsDelay || rs.plan.delay } : null,
+      broken: false, analyzedUntil: -1, yt: null, hlsDir: null, file: null, clean: true, intervals: [], rs,
+      // трансляція навіть тоді, коли потоку ще немає (черга, перевірка посилання): телефон чекає, а не йде в браузер
+      restream: { delay: j.rsDelay || restream.plan(settings.restreamDelay).delay },
       gen: rs ? 'rs:' + (j.rsGen || 0) : 'none' };
   }
   const hasSource = !!(j.source && fs.existsSync(j.source));
@@ -1033,7 +1036,7 @@ H('phone:qr', async (id, mode) => {
     catch (e) { message = tr('Забагато місць для приглушення, щоб вмістити їх у QR-код. Скористайтеся режимом «Через ноутбук».'); url = null; }
   }
   return { ok: !!url, mode, url, qr, message, canYt, canLan: !!settings.lan, analyzed, hits: hits.filter((h) => h.on).length, live: !!j.live || ACTIVE_ST.includes(j.status),
-    restream: j.restream ? { delay: j.rsDelay || Number(settings.restreamDelay) || 30, on: restreams.has(j.id) && !!j.live } : null, apk: APK_URL,
+    restream: j.restream ? { delay: j.rsDelay || restream.plan(settings.restreamDelay).delay, on: restreams.has(j.id) && !!j.live } : null, apk: APK_URL,
     audioOnly: !hasVideoFile, embeddable: j.embeddable, availability: j.availability, ips };
 });
 // ---- стрічка підписок і відео каналу
