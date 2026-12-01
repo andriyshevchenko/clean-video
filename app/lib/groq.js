@@ -77,7 +77,8 @@ async function transcribe(fetcher, key, file, { model, language, prompt, signal,
     }
     const errText = await r.text().catch(() => '');
     if (r.status === 401) throw new GroqError(tr('Groq не прийняв ключ (401). Перевірте ключ у налаштуваннях.'), 'auth');
-    if (r.status === 413) throw new GroqError(tr('Шматок аудіо завеликий для Groq (413).'), 'size');
+    // у повідомленні - розмір і що відповів сервер (Groq чи проксі мережі): так видно, хто обмежує
+    if (r.status === 413) throw new GroqError(tr('Шматок аудіо завеликий для Groq (413, {mb} МБ): {e}', { mb: (body.length / 1048576).toFixed(1), e: errText.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 160) || '-' }), 'size');
     if (r.status === 429 || r.status >= 500) {
       if (++busy > 30) throw new GroqError(tr('Groq не відповідає після багатьох спроб.'), 'retry');
       let wait = Number(r.headers.get('retry-after'));

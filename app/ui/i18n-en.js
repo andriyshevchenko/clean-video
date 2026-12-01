@@ -300,7 +300,6 @@
     "Немає зв'язку з Groq: {e}": "Cannot reach Groq: {e}",
     "Groq повернув незрозумілу відповідь (не JSON). Можливо, її підмінює проксі мережі.": "Groq returned an unexpected response (not JSON). A network proxy may be replacing it.",
     "Groq не прийняв ключ (401). Перевірте ключ у налаштуваннях.": "Groq rejected the key (401). Check the key in Settings.",
-    "Шматок аудіо завеликий для Groq (413).": "The audio chunk is too large for Groq (413).",
     "Groq не відповідає після багатьох спроб.": "Groq does not respond after many attempts.",
     "Вичерпано денний ліміт Groq. Продовжте завтра або перейдіть на платний тариф.": "The daily Groq limit is used up. Continue tomorrow or switch to a paid plan.",
     "Groq відповів помилкою {code}: {text}": "Groq returned error {code}: {text}",
@@ -358,6 +357,7 @@
     "Набираю затримку: картинка на {s} с зупиниться.": "Building up the delay: the picture will pause for {s} s.",
     "Програма показує трансляцію із затримкою: за цей час вона встигає знайти й вирізати мати. Менша затримка - більше шансів, що через повільну відповідь Groq якийсь шматок пройде без звуку. Під час перегляду затримку можна міняти просто у вікні трансляції.": "The program shows the stream with a delay: in that time it finds and removes swearing. A shorter delay makes it more likely that a slow Groq reply leaves a piece without sound. While watching, you can change the delay right in the stream window.",
     "Діє одразу. Менша затримка - частіше тиша там, де Groq не встиг перевірити, і більше запитів до Groq.": "Applies right away. A shorter delay means more silence where Groq has not checked in time, and more requests to Groq.",
+    "Шматок аудіо завеликий для Groq (413, {mb} МБ): {e}": "The audio piece is too large for Groq (413, {mb} MB): {e}",
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = D;
   else root.CV_EN = D;

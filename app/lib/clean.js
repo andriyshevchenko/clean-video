@@ -136,6 +136,59 @@ async function measureDuration(t, file, register) {
 }
 
 // ---------------------------------------------------------------- аналіз
+// Groq приймає до 25 МБ (безкоштовний тариф), а проксі в корпоративній мережі буває суворіший.
+// Завеликий шматок (чи відповідь 413) ділимо навпіл з перекриттям і розпізнаємо частинами; слова зшиваємо.
+const MAX_UPLOAD = Number(process.env.CV_MAX_UPLOAD) || 24e6;
+const MIN_PIECE = 10;          // дрібніше не ділимо: на стиках забагато обрізаних слів
+let learnedMax = Infinity;     // що вже раз не пройшло (проксі) - наступні шматки ділимо одразу, без зайвих 413
+async function transcribeFit({ t, fetcher, key, flac, opts, register, signal }, depth = 0) {
+  const size = fs.statSync(flac).size;
+  let dur = null;
+  const needDur = async () => { if (dur == null) { try { dur = (await probe(t, flac)).duration || 0; } catch { dur = 0; } } return dur; };
+  if (size <= Math.min(MAX_UPLOAD, learnedMax) || (await needDur()) < 2 * MIN_PIECE || depth > 8) {
+    try { return await groq.transcribe(fetcher, key, flac, opts); }
+    catch (e) {
+      if (e.kind !== 'size') throw e;
+      learnedMax = Math.min(learnedMax, size - 1);
+      if ((await needDur()) < 2 * MIN_PIECE || depth > 8) throw e;   // ділити далі нема куди - кажемо, хто відмовив
+    }
+  }
+  const half = dur / 2, OV = 2;
+  const out = { text: '', words: [], segments: [], language: null };
+  for (let p = 0; p < 2; p++) {
+    const from = p === 0 ? 0 : half - OV;
+    const part = flac.replace(/\.flac$/, `.${depth}${p}.flac`);
+    // друга половина - до самого кінця: тривалість з ffprobe могла бути трохи меншою
+    const args = ['-y', '-v', 'error', '-ss', String(from)];
+    if (p === 0) args.push('-t', String(half + OV));
+    args.push('-i', flac, '-c:a', 'flac', part);
+    const r = run(t.ffmpeg, args);
+    register && register(r.child);
+    const x = await r.done;
+    if ((signal && signal.aborted) || x.code) {
+      fs.rmSync(part, { force: true });
+      if (x.code && !(signal && signal.aborted)) throw new Error(tr('ffmpeg не зміг витягти звук: {e}', { e: x.lines.slice(-2).join(' ') }));
+      throw new groq.GroqError(tr('Зупинено'), 'abort');
+    }
+    let res;
+    try { res = await transcribeFit({ t, fetcher, key, flac: part, opts, register, signal }, depth + 1); }
+    finally { fs.rmSync(part, { force: true }); }
+    // слово - тій половині, де його середина (Whisper інколи тягне останнє слово до кінця звуку: беремо не далі 1 с від початку)
+    const mid = (w) => from + (Number(w.start) + Math.min(Number(w.end), Number(w.start) + 1)) / 2;
+    const own = (m) => (p === 0 ? m < half : m >= half);
+    for (const w of res.words || []) if (own(mid(w))) out.words.push({ ...w, start: Number(w.start) + from, end: Number(w.end) + from });
+    // відрізки (для відсіву «галюцинацій») - обрізані до своєї половини, нічого не губиться на стику
+    for (const sg of res.segments || []) {
+      let a = Number(sg.start) + from, b = Number(sg.end) + from;
+      if (p === 0) b = Math.min(b, half); else a = Math.max(a, half);
+      if (b > a) out.segments.push({ ...sg, start: a, end: b });
+    }
+    out.text += (out.text ? ' ' : '') + (res.text || '');
+    out.language = out.language || res.language;
+  }
+  return out;
+}
+
 const PRE = 1;   // кожен шматок починається на 1 с раніше: слово на межі є в обох сусідніх шматках
 async function analyze({ t, fetcher, key, settings, file, workDir, signal, onProgress, onWait, register }) {
   if (!key) throw new Error(tr('Додайте ключ Groq у налаштуваннях.'));
@@ -179,7 +232,7 @@ async function analyze({ t, fetcher, key, settings, file, workDir, signal, onPro
     if (sig.aborted) { fs.rmSync(flac, { force: true }); throw new groq.GroqError(tr('Зупинено'), 'abort'); }
     if (r.code) throw new Error(tr('ffmpeg не зміг витягти звук: {e}', { e: r.lines.slice(-2).join(' ') }));
     try {
-      const res = await groq.transcribe(fetcher, key, flac, { model, language: force || lang, prompt: settings.prompt, signal: sig, onWait });
+      const res = await transcribeFit({ t, fetcher, key, flac, register, signal: sig, opts: { model, language: force || lang, prompt: settings.prompt, signal: sig, onWait } });
       const out = { ...meta, ...res };
       fs.writeFileSync(cache, JSON.stringify(out));
       return out;
@@ -297,7 +350,7 @@ async function analyzeLive({ t, fetcher, key, settings, pcm, source, bps, workDi
     if (aborted()) { fs.rmSync(flac, { force: true }); throw new groq.GroqError(tr('Зупинено'), 'abort'); }
     if (r.code) throw new Error(tr('ffmpeg не зміг підготувати звук: {e}', { e: r.lines.slice(-2).join(' ') }));
     try {
-      const res = { ...meta, ...(await groq.transcribe(fetcher, key, flac, { model, language, prompt: settings.prompt, signal, onWait, maxWait: chunk ? 10 : 60 })) };
+      const res = { ...meta, ...(await transcribeFit({ t, fetcher, key, flac, register, signal, opts: { model, language, prompt: settings.prompt, signal, onWait, maxWait: chunk ? 10 : 60 } })) };
       fs.writeFileSync(cache, JSON.stringify(res));
       return res;
     } finally { fs.rmSync(flac, { force: true }); }

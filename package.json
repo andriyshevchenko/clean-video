@@ -1,7 +1,7 @@
 {
   "name": "clean-video",
   "productName": "Clean Video",
-  "version": "0.7.1",
+  "version": "0.7.2",
   "description": "Скачування відео з YouTube і приглушення матів (Windows)",
   "main": "app/main.js",
   "homepage": "https://github.com/andriyshevchenko/clean-video",
@@ -14,7 +14,7 @@
   "private": true,
   "scripts": {
     "start": "electron .",
-    "test": "node tests/i18n_keys.js && node app/lib/profanity.js && node app/lib/lang.js && node tests/test_clean.js && node tests/test_timeline.js && node tests/test_lang.js && node tests/test_restream.js",
+    "test": "node tests/i18n_keys.js && node app/lib/profanity.js && node app/lib/lang.js && node tests/test_clean.js && node tests/test_timeline.js && node tests/test_lang.js && node tests/test_split.js && node tests/test_restream.js",
     "dist": "electron-builder --win --publish never",
     "release": "electron-builder --win --publish always"
   },

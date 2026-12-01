@@ -213,7 +213,7 @@ function start({ t, ytArgs, url, workDir, delay, settings, fetcher, key, signal,
         anErr = e;
         onLine && onLine('restream analysis: ' + e.message);
         // ключ не приймають чи денний ліміт вичерпано - чекати марно: зупиняємо трансляцію з поясненням
-        if (['auth', 'quota'].includes(e.kind)) { fatal = e; killTree(yt.child); killTree(rec.child); return; }
+        if (['auth', 'quota', 'size'].includes(e.kind)) { fatal = e; killTree(yt.child); killTree(rec.child); return; }
         if (recEnded) return;   // трансляція скінчилась - неперевірений хвіст лишиться тихим
         await new Promise((r) => setTimeout(r, 5000));
       }
