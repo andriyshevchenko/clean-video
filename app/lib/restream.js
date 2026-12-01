@@ -104,6 +104,7 @@ function pcmRing(keepBytes) {
   let base = 0, total = 0;
   return {
     size: () => total,
+    clear() { bufs.length = 0; base = total; },
     append(b) {
       if (!b.length) return;
       bufs.push(b); total += b.length;
@@ -187,11 +188,12 @@ function start({ t, ytArgs, url, workDir, delay, settings, fetcher, key, signal,
     for (;;) {
       // продовжуємо з шматка, де зупинились; слова до нього - як були
       // звук, який уже пішов у плеєр (неперевірене - тихим), перевіряти пізно: починаємо не раніше нього
-      const startChunk = until === Infinity ? 0 : Math.floor(Math.max(until, outFrames / SR) / P.chunk);
+      // (із запасом 3 с: слово, що почалося перед уже відданим місцем, має потрапити в перевірку цілим)
+      const startChunk = until === Infinity ? 0 : Math.floor(Math.max(until, outFrames / SR - 3) / P.chunk);
       const seedWords = words.filter((w) => (w.s + w.e) / 2 < startChunk * P.chunk);
       try {
         const r = await clean.analyzeLive({ t, fetcher, key, settings, source: pcm, bps: PCM_BPS, workDir: dir, chunk: P.chunk,
-          startChunk, seedWords, lockedLang,
+          startChunk, seedWords, lockedLang, isStale: (sec) => sec < outFrames / SR,
           isDone: () => recEnded, signal, register: reg,
           onUpdate: ({ hits: h, until: u, words: w, lang }) => { setHits(h); words = w; lockedLang = lang || lockedLang; until = u === Infinity ? Infinity : Math.max(until, u); waiting = null; },
           onWait: (s, code) => { waiting = { s, code, at: Date.now() }; onState && onState({ wait: waiting }); } });
@@ -277,7 +279,7 @@ function start({ t, ytArgs, url, workDir, delay, settings, fetcher, key, signal,
     const hard = setTimeout(() => killTree(enc.child), 5000);
     const e = await enc.done;
     clearTimeout(hard);
-    chunks.length = 0;   // звук у пам'яті більше не потрібен
+    chunks.length = 0; pcm.clear();   // звук у пам'яті більше не потрібен
     encClosed = true;   // ENDLIST лише коли кодер дописав останній шматок
     const all = a.lines.concat(b.lines).join('\n');
     const failure = fatal || encFailed;

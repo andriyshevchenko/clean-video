@@ -256,7 +256,7 @@ function liveBounds(i) {
 // chunk - однакова довжина шматків (рестрім: перевірка не має відставати); без нього шматки ростуть (20 с, 40 с, 2 хв…)
 // Для рестріму (chunk задано): startChunk/seedWords/lockedLang - продовжити після збою з того самого місця,
 // не перебираючи вже перевірене (за кілька годин трансляції це хвилини тиші)
-async function analyzeLive({ t, fetcher, key, settings, pcm, source, bps, workDir, isDone, signal, onUpdate, onWait, register, chunk, startChunk = 0, seedWords = [], lockedLang = null }) {
+async function analyzeLive({ t, fetcher, key, settings, pcm, source, bps, workDir, isDone, signal, onUpdate, onWait, register, chunk, startChunk = 0, seedWords = [], lockedLang = null, isStale = null }) {
   // власна «стоп-кнопка»: зупиняє шматки, що ще чекали чи розпізнавались, коли аналіз уже закінчився
   const inner = new AbortController();
   signal = signal ? AbortSignal.any([signal, inner.signal]) : inner.signal;
@@ -352,7 +352,7 @@ async function analyzeLive({ t, fetcher, key, settings, pcm, source, bps, workDi
     const last = isDone() && have < to * bps;
     if (have <= lo * bps + bps / 2) return null;   // звук закінчився
     const end = Math.min(have, to * bps);
-    return { lo, hi, from, last, end, res: await transcribe(i, from, end, locked) };
+    return { i, lo, hi, from, last, end, res: await transcribe(i, from, end, locked) };
   };
   const pending = new Map();
   let launched = startChunk;
@@ -372,9 +372,10 @@ async function analyzeLive({ t, fetcher, key, settings, pcm, source, bps, workDi
         const d = L.dominant(chunks.map((x) => x.res));
         if (d && (total >= 40 || c.last)) {   // коротке відео: вирішуємо в кінці з тим, що є
           locked = d;
-          for (let j = 0; j < chunks.length; j++) {
-            const cj = chunks[j];
-            if (L.code(cj.res.language) && L.code(cj.res.language) !== locked) cj.res = await transcribe(j, cj.from, cj.end, locked);
+          for (const cj of chunks) {
+            // трансляція: те, що вже пішло в плеєр, перевіряти пізно (і того звуку може вже не бути в пам'яті)
+            if (isStale && isStale(cj.end / bps)) continue;
+            if (L.code(cj.res.language) && L.code(cj.res.language) !== locked) cj.res = await transcribe(cj.i, cj.from, cj.end, locked);
           }
         }
       }

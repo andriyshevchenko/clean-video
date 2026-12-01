@@ -121,7 +121,7 @@ function pub(j) {
   return { ...j, sourceUrl: j.source && fs.existsSync(j.source) ? pathToFileURL(j.source).href : null,
     cleanUrl: j.clean && fs.existsSync(j.clean) ? pathToFileURL(j.clean).href : null,
     // нова трансляція (повтор) - нова адреса, плеєр почне з «живого» краю
-    liveUrl: restreams.has(j.id) ? `cvlive://s/${encodeURIComponent(j.id)}/master.m3u8?g=${j.rsGen || 0}` : null };
+    liveUrl: restreams.has(j.id) ? `cvlive://s/${encodeURIComponent(j.id)}/${j.rsGen || 0}/master.m3u8` : null };
 }
 const send = (ch, data) => { if (win && !win.isDestroyed()) win.webContents.send(ch, data); };
 const toast = (text, kind = 'info') => send('toast', { text, kind });
@@ -230,6 +230,16 @@ async function rescueMerge(job, files, target, r) {
 
 // ---------------------------------------------------------------- жива трансляція
 // Програма записує трансляцію, шукає мати і показує вже очищений потік із затримкою (restream.js)
+// закінчена трансляція: шматки (сотні МБ) лежать ще 15 хв - можна додивитися кінець; потім прибираємо
+function forgetLive(id) {
+  const rs = restreams.get(id);
+  if (!rs) return;
+  restreams.delete(id);
+  clearTimeout(rs.forget);
+  try { fs.rmSync(rs.dir, { recursive: true, force: true }); } catch { }   // одразу: нова спроба пише в ту саму папку
+  const job = jobs.find((x) => x.id === id);
+  if (job) update(job, {});   // плеєр бачить, що адреси більше немає
+}
 async function runRestream(job, t, proxy) {
   const r = track(job.id);
   try { await restreamBody(job, r, t, proxy); }
@@ -258,7 +268,10 @@ async function restreamBody(job, r, t, proxy) {
   };
   const timer = setInterval(show, 1000);
   let res;
-  try { res = await rs.done; } finally { clearInterval(timer); }
+  try { res = await rs.done; } finally {
+    clearInterval(timer);
+    rs.forget = setTimeout(() => { if (restreams.get(job.id) === rs) forgetLive(job.id); }, 15 * 60000);
+  }
   log('job', job.id, 'restream end', JSON.stringify({ ok: res.ok, stopped: res.stopped, seconds: res.seconds, analysisError: res.analysisError }));
   if (r.stopped) return update(job, { status: 'stopped', live: false, stage: tr('Зупинено.') });
   if (res.error) return update(job, { status: 'error', live: false, error: res.error, stage: '' });   // ключ Groq, денний ліміт, кодер
@@ -655,6 +668,12 @@ H('settings:set', (patch) => {
   return settings;
 });
 H('setup:run', () => { runSetup(); return { ok: true }; });
+// трансляцію перевіряємо й запускаємо одразу, не чекаючи черги скачувань; попередня спроба забувається
+function startWatch(job) {
+  forgetLive(job.id);
+  update(job, { status: 'queued', stage: tr('У черзі'), error: null, live: false });
+  doDownload(job).catch((e) => { log('job', job.id, 'crash', e.stack || e); update(job, { status: 'error', error: String(e.message || e) }); });
+}
 H('job:add-url', ({ url, quality, autoClean, liveFromStart, waitLive, watch }) => {
   url = String(url || '').trim();
   if (!/^https?:\/\//i.test(url)) return { ok: false, message: tr('Вставте посилання на відео (починається з https://).') };
@@ -664,6 +683,13 @@ H('job:add-url', ({ url, quality, autoClean, liveFromStart, waitLive, watch }) =
   const busyOne = same.find((j) => ACTIVE_ST.includes(j.status) && !!j.watch === !!watch);
   // ця трансляція вже йде - просто відкриваємо її
   if (busyOne && watch) return { ok: true, id: busyOne.id, existing: true };
+  // ця трансляція вже була в списку (зупинена, закінчилась, помилка) - запускаємо її ж знову
+  const oldWatch = watch && same.find((j) => j.watch && !running.has(j.id));
+  if (oldWatch) {
+    if (!settings.groqKey) return { ok: false, message: tr('Спершу додайте ключ Groq у налаштуваннях.') };
+    startWatch(oldWatch);
+    return { ok: true, id: oldWatch.id };
+  }
   if (busyOne) return { ok: false, message: tr('Це відео вже в черзі.') };
   if (watch && !settings.groqKey) return { ok: false, message: tr('Спершу додайте ключ Groq у налаштуваннях.') };
   const job = watch
@@ -671,8 +697,7 @@ H('job:add-url', ({ url, quality, autoClean, liveFromStart, waitLive, watch }) =
     : { id: newId(), kind: 'yt', url, title: url, quality: quality || settings.quality, autoClean: !!autoClean,
       liveFromStart: !!liveFromStart, waitLive: !!waitLive, status: 'queued', stage: tr('У черзі'), pct: 0, createdAt: Date.now() };
   jobs.unshift(job); update(job, {});
-  // трансляцію перевіряємо одразу, не чекаючи черги скачувань
-  if (watch) doDownload(job).catch((e) => { log('job', job.id, 'crash', e.stack || e); update(job, { status: 'error', error: String(e.message || e) }); });
+  if (watch) startWatch(job);
   else enqueue('dl', job.id);
   return { ok: true, id: job.id };
 });
@@ -709,10 +734,7 @@ H('job:retry', (id) => {
   const job = jobs.find((j) => j.id === id);
   if (!job) return { ok: false };
   if (running.has(id)) return { ok: false, message: tr('Зачекайте завершення поточної обробки.') };
-  if (job.watch) {
-    update(job, { status: 'queued', stage: tr('У черзі'), error: null });
-    doDownload(job).catch((e) => { log('job', job.id, 'crash', e.stack || e); update(job, { status: 'error', error: String(e.message || e) }); });
-  }
+  if (job.watch) startWatch(job);
   else if (job.kind === 'yt' && !(job.source && fs.existsSync(job.source))) { update(job, { status: 'queued', stage: tr('У черзі'), error: null }); enqueue('dl', id); }
   else {
     if (!settings.groqKey) return { ok: false, message: tr('Спершу додайте ключ Groq у налаштуваннях.') };
@@ -743,7 +765,7 @@ H('job:remove', (id) => {
   if (running.has(id)) return { ok: false, message: tr('Спершу зупиніть завдання.') };
   unqueue(id);
   jobs = jobs.filter((j) => j.id !== id); saveJobs();
-  restreams.delete(id);
+  const rsOld = restreams.get(id); if (rsOld) { clearTimeout(rsOld.forget); restreams.delete(id); }
   fs.rm(path.join(P.work, id), { recursive: true, force: true }, () => {});
   send('removed', id);
   return { ok: true };
@@ -818,12 +840,14 @@ H('update:install', (force) => {
   const r = upd.install(!!force);
   return { ok: r === true, busy: r === 'busy' };
 });
-// ---- жива трансляція у вікні програми: cvlive://s/<id>/master.m3u8 (плейлисти складає restream.playlist)
+// ---- жива трансляція у вікні програми: cvlive://s/<id>/<спроба>/master.m3u8 (плейлисти складає restream.playlist).
+// Номер спроби в шляху: плеєр, що ще грає попередню спробу, не отримає шматків нової
 function serveLive(req) {
   let u; try { u = new URL(req.url); } catch { return new Response(null, { status: 400 }); }
-  const [, rawId, name] = u.pathname.split('/');
+  const [, rawId, gen, name] = u.pathname.split('/');
   let id = ''; try { id = decodeURIComponent(rawId || ''); } catch { return new Response(null, { status: 400 }); }
-  const rs = u.hostname === 's' ? restreams.get(id) : null;
+  const job = jobs.find((x) => x.id === id);
+  const rs = u.hostname === 's' && job && String(job.rsGen || 0) === gen ? restreams.get(id) : null;
   if (!rs || !/^((master|video|audio)\.m3u8|[av]_\d{6}\.ts)$/.test(name || '')) return new Response(null, { status: 404 });
   if (name.endsWith('.m3u8')) return new Response(rs.playlist(name), { headers: { 'content-type': 'application/vnd.apple.mpegurl', 'cache-control': 'no-store' } });
   return fs.promises.readFile(path.join(rs.dir, name))

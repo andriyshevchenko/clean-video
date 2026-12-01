@@ -522,7 +522,7 @@ document.addEventListener('keydown', (e) => {
   if ($('#detail').hidden || /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) return;
   const v = $('#video');
   if (e.key === ' ' && document.activeElement !== v) { e.preventDefault(); v.paused ? v.play() : v.pause(); }
-  if (e.key === 'Escape' && $('#qrWrap').hidden) closeDetail();
+  if (e.key === 'Escape' && !$('#detail').hidden && $('#live').hidden) closeDetail();
 });
 
 // ---------------------------------------------------------------- нове з підписок
@@ -684,13 +684,21 @@ async function renderLive() {
   const delay = j.rsDelay || S.settings.restreamDelay || 30;
   $('#liveStatus').textContent = j.status === 'error' ? (j.error || tr('Помилка'))
     : j.live ? j.stage || '' : ACTIVE.includes(j.status) ? (j.stage || tr('Підключаюсь до трансляції…')) : (j.stage || '');
-  if (j.status === 'error' && !LV.url) return liveNote(j.error || tr('Помилка'));
-  if (!j.liveUrl) { if (!LV.url) liveNote(ACTIVE.includes(j.status) ? tr('Підключаюсь до трансляції…') : (j.stage || '')); return; }
+  // попередньої спроби більше немає (повтор чи прибрано): не тримаємо застиглий кадр
+  if (!j.liveUrl) {
+    if (LV.url) detachLive();
+    liveNote(j.status === 'error' ? (j.error || tr('Помилка')) : ACTIVE.includes(j.status) ? tr('Підключаюсь до трансляції…') : (j.stage || ''));
+    return;
+  }
   if (j.liveUrl === LV.url || liveBusy) return;
   // нова трансляція (або перший показ): чекаємо, поки з'являться очищені шматки
   liveBusy = true;
   try {
-    if (!(await liveReady(j.liveUrl))) { if (!LV.url) liveNote(tr('Трансляція з\'явиться приблизно за {d} с: програма спершу перевіряє звук.', { d: delay })); return; }
+    if (!(await liveReady(j.liveUrl))) {
+      if (LV.url) detachLive();
+      liveNote(tr('Трансляція з\'явиться приблизно за {d} с: програма спершу перевіряє звук.', { d: delay }));
+      return;
+    }
     if (LV.id !== j.id) return;
     detachLive();
     LV.url = j.liveUrl;

@@ -248,7 +248,7 @@ input[type="range"] { accent-color: var(--amber); width: 100%; }
 .drawer section:not(.first) { border-top: 1px solid var(--line); }
 .banner.upd { border-style: solid; border-color: rgba(127,220,178,.45); color: var(--text); }
 
-/* ---------- QR для телефона */
+/* ---------- жива трансляція */
 .url-row .watch-btn { white-space: nowrap; }
 .live-body { flex: 1; padding: 20px 24px; overflow-y: auto; }
 .live-body .player-wrap { max-height: 74vh; }
