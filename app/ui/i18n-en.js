@@ -348,7 +348,6 @@
     "Дивитися наживо": "Watch live",
     "Перегляд наживо": "Watching live",
     "Затримка трансляції:": "Stream delay:",
-    "Програма показує трансляцію із затримкою: за цей час вона встигає знайти й вирізати мати. Менша затримка - більше шансів, що через повільну відповідь Groq якийсь шматок пройде без звуку. Нове значення діє з наступної трансляції.": "The program shows the stream with a delay: in that time it finds and removes swearing. A shorter delay makes it more likely that a slow Groq reply leaves a piece without sound. A new value applies from the next stream.",
     "Зупинити трансляцію": "Stop the stream",
     "Перевіряю трансляцію…": "Checking the stream…",
     "Це не жива трансляція. Щоб подивитися відео без матів, натисніть «Скачати».": "This is not a live stream. To watch the video without swearing, click “Download”.",
@@ -356,8 +355,9 @@
     "Не вдалося завантажити плеєр трансляції.": "Could not load the stream player.",
     "Трансляція з'явиться приблизно за {d} с: програма спершу перевіряє звук.": "The stream will appear in about {d} s: the program checks the sound first.",
     "Затримка:": "Delay:",
-    "Діє одразу. Менша затримка - частіше тиша там, де Groq не встиг перевірити.": "Applies right away. A shorter delay means more silence where Groq has not checked in time.",
     "Набираю затримку: картинка на {s} с зупиниться.": "Building up the delay: the picture will pause for {s} s.",
+    "Програма показує трансляцію із затримкою: за цей час вона встигає знайти й вирізати мати. Менша затримка - більше шансів, що через повільну відповідь Groq якийсь шматок пройде без звуку. Під час перегляду затримку можна міняти просто у вікні трансляції.": "The program shows the stream with a delay: in that time it finds and removes swearing. A shorter delay makes it more likely that a slow Groq reply leaves a piece without sound. While watching, you can change the delay right in the stream window.",
+    "Діє одразу. Менша затримка - частіше тиша там, де Groq не встиг перевірити, і більше запитів до Groq.": "Applies right away. A shorter delay means more silence where Groq has not checked in time, and more requests to Groq.",
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = D;
   else root.CV_EN = D;

@@ -278,14 +278,16 @@ async function analyzeLive({ t, fetcher, key, settings, pcm, source, bps, workDi
   // розпізнати шматок i з уже наявного звуку (from..endByte)
   const transcribe = async (i, from, endByte, force) => {
     const language = force || lang;
-    const cache = path.join(workDir, force ? `live_${i}.${force}.json` : `live_${i}.json`);
+    // трансляція: у назві й розмір шматка - після зміни затримки шматки інші, файли не перетинаються
+    const tag = chunk ? `live${chunk}_${i}` : `live_${i}`;
+    const cache = path.join(workDir, force ? `${tag}.${force}.json` : `${tag}.json`);
     const meta = { model, lang: language, prompt: settings.prompt || '', from, to: endByte / bps, tl: 2 };
     try {
       const c = JSON.parse(fs.readFileSync(cache, 'utf8'));
       if (['model', 'lang', 'prompt', 'from', 'tl'].every((x) => c[x] === meta[x]) && c.to >= meta.to) return c;
     } catch { }
     const start0 = Math.floor(from * bps / 2) * 2;
-    const raw = path.join(workDir, `live_${i}.raw`), flac = path.join(workDir, `live_${i}.flac`);
+    const raw = path.join(workDir, `${tag}.raw`), flac = path.join(workDir, `${tag}.flac`);
     const buf = src.read(start0, Math.max(0, Math.floor((endByte - start0) / 2) * 2));
     fs.writeFileSync(raw, buf);
     const p = run(t.ffmpeg, ['-y', '-v', 'error', '-f', 's16le', '-ar', '16000', '-ac', '1', '-i', raw, '-c:a', 'flac', flac]);

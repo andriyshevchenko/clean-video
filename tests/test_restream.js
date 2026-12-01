@@ -46,6 +46,7 @@ else exec ffmpeg -v error -readrate 1 -i "$SRC" -c copy -f mpegts -; fi
 fs.chmodSync(MOCK, 0o755);
 
 // ---------------- «Groq»: чує 1 кГц
+let missLong = 0, missed = 0;   // промах на першому довшому шматку (після зміни затримки)
 let groqMode = 'ok', calls = 0;
 // асинхронно: тест і «Groq» в одному процесі, синхронний ffmpeg пригальмовував би сам рестрім
 const { execFile } = require('child_process');
@@ -62,6 +63,7 @@ async function detect1k(flac) {
     if (!loud && on >= 0) { words.push({ word: 'сука', start: on / 16000, end: i / 16000 }); on = -1; }
   }
   if (on >= 0) words.push({ word: 'сука', start: on / 16000, end: x.length / 16000 });
+  words.dur = x.length / 16000;
   return words;
 }
 const server = http.createServer((req, res) => {
@@ -72,7 +74,9 @@ const server = http.createServer((req, res) => {
     if (groqMode === 'auth') { res.writeHead(401, { 'content-type': 'application/json' }); return res.end('{"error":{"message":"bad key"}}'); }
     const body = Buffer.concat(ch), i = body.indexOf('fLaC'), end = body.lastIndexOf(Buffer.from('\r\n--'));
     const f = path.join(FIX, `req${calls}.flac`); fs.writeFileSync(f, body.subarray(i, end));
-    const words = await detect1k(f); fs.rmSync(f, { force: true });
+    let words = await detect1k(f); fs.rmSync(f, { force: true });
+    // справжній Groq на інакше нарізаному шматку може слово й не почути: імітуємо промах після зміни затримки
+    if (missLong && words.dur >= missLong && words.length) { missLong = 0; missed++; words = []; }
     setTimeout(() => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ words, language: 'russian', segments: [] })); }, Number(process.env.GROQ_DELAY || 1500));
   });
 });
@@ -105,7 +109,8 @@ async function runOnce(label, { delay, groq, burst, schedule = [], delays = [] }
   // «телефон»: раз на 0.5 с бере плейлисти, як плеєр; відео ніколи не має випереджати звук
   let videoAhead = 0;
   // затримку міняють посеред перегляду
-  const dTimers = delays.map(([ms, d]) => setTimeout(() => rs.setDelay(d), ms));
+  const switches = [];
+  const dTimers = delays.map(([ms, d, miss]) => setTimeout(() => { if (miss) missLong = miss; switches.push(rs.state()); rs.setDelay(d); }, ms));
   const poll = setInterval(() => {
     const a = rs.playlist('audio.m3u8'), v = rs.playlist('video.m3u8');
     const end = (txt) => txt.split('\n').filter((l) => l.startsWith('#EXTINF')).reduce((x, l) => x + Number(l.slice(8).split(',')[0]), 0);
@@ -126,7 +131,7 @@ async function runOnce(label, { delay, groq, burst, schedule = [], delays = [] }
   // начало шкали: перший пакет першого шматка (з тими самими зсувами, що бачить плеєр)
   const firstSeg = (pl) => path.join(rs.dir, rs.playlist(pl).split('\n').find((l) => /\.ts$/.test(l)));
   const aStart = firstPts(firstSeg('audio.m3u8'), 'a:0'), vStart = firstPts(firstSeg('video.m3u8'), 'v:0');
-  return { rs, r, st, states, seen, videoAhead, pa, aStart, vStart };
+  return { rs, r, st, states, seen, videoAhead, pa, aStart, vStart, switches };
 }
 
 server.listen(0, async () => {
@@ -227,19 +232,30 @@ server.listen(0, async () => {
     assert(okC / totC > 0.97, 'sound comes back after the network returns');
     assert(calls - calls0 < chunksC + 25, 'resumes where it stopped');
 
-    // 3б. Затримку міняють під час перегляду: 30 → 15 → 40 с. Нова затримка встановлюється, матів не чути
-    const E = await runOnce('delays', { delay: 30, delays: [[30000, 15], [50000, 40]] });
+    // 3б. Затримку міняють під час перегляду: 30 → 20 → 40 с. Нова затримка встановлюється, матів не чути
+    const E = await runOnce('delays', { delay: 30, delays: [[30000, 20], [50000, 40]] });
     const lagAt = (a, b) => E.states.filter((x) => x.ingest > a && x.ingest < b).map((x) => x.ingest - x.released);
-    const l30 = lagAt(25, 29), l15 = lagAt(34, 49), l45 = lagAt(78, 89);
+    const l30 = lagAt(25, 29), l15 = lagAt(34, 49), l45 = lagAt(80, 89);
     const heardE = BEEPS.filter((b) => gz(E.pa, b + 0.06, b + 0.19, 1000) > 0.01);
     let okE = 0, totE = 0;
     for (let x = 1; x < DUR - 1; x += 0.25) { if (BEEPS.some((b) => x > b - 0.5 && x < b + 0.75)) continue; totE++; if (gz(E.pa, x, x + 0.2, 440) > 0.02) okE++; }
     const rng = (a) => a.length ? `${Math.min(...a).toFixed(1)}..${Math.max(...a).toFixed(1)}` : 'none';
-    console.log('delay changes: lag at 30 s', rng(l30), '| at 15 s', rng(l15), '| at 40 s', rng(l45), '| beeps heard', heardE.length, '| normal sound', okE, '/', totE);
+    console.log('delay changes: lag at 30 s', rng(l30), '| at 20 s', rng(l15), '| at 40 s', rng(l45), '| beeps heard', heardE.length, '| normal sound', okE, '/', totE);
     assert(E.r.ok && heardE.length === 0, 'no swear words while the delay changes');
-    assert(l30.length && l30.every((x) => Math.abs(x - 24) < 0.5) && l15.length && l15.every((x) => Math.abs(x - 9) < 0.5), 'shorter delay applies right away');
+    assert(l30.length && l30.every((x) => Math.abs(x - 24) < 0.5) && l15.length && l15.every((x) => Math.abs(x - 14) < 0.5), 'shorter delay applies right away');
     assert(l45.length && l45.every((x) => Math.abs(x - 34) < 0.5), 'longer delay applies after the pause');
     assert(okE / totE > 0.8, 'sound keeps playing after the changes');
+
+    // 3в. Затримка 25 → 30 с (шматки 8 → 12 с), а Groq на новому шматку пропускає вже знайдене слово:
+    // знайдене раніше має й далі глушитись
+    missed = 0;
+    const F = await runOnce('miss', { delay: 25, delays: [[45000, 30, 13]] });
+    const sw = F.switches[0];
+    // уже перевірене на момент зміни (до until - 1 с запасу): ці слова програма знала - мусять лишитись тихими
+    const known = BEEPS.filter((b) => b + 0.3 < sw.until - 1 && b + 0.3 > sw.released);
+    const heardF = BEEPS.filter((b) => gz(F.pa, b + 0.06, b + 0.19, 1000) > 0.01);
+    console.log('delay change with a missed word: checked to', sw.until, 'released', sw.released.toFixed(1), '| known unreleased words', known.join(' '), '| Groq misses', missed, '| heard', heardF.join(' ') || 'none');
+    assert(missed === 1 && F.r.ok && known.length && known.every((b) => !heardF.includes(b)), 'an already detected word stays muted after a delay change');
 
     // 4. Ключ Groq не приймають: трансляція зупиняється з поясненням, а не мовчить годинами
     const D = await runOnce('auth', { delay: 25, groq: 'auth' });

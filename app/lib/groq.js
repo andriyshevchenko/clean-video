@@ -81,7 +81,8 @@ async function transcribe(fetcher, key, file, { model, language, prompt, signal,
     if (r.status === 429 || r.status >= 500) {
       if (++busy > 30) throw new GroqError(tr('Groq не відповідає після багатьох спроб.'), 'retry');
       let wait = Number(r.headers.get('retry-after'));
-      if (!wait || !isFinite(wait)) wait = Math.min(maxWait, 5 * 2 ** Math.min(busy, 4));
+      // коротка пауза - лише коли Groq збоїть (5xx); на ліміт (429) чекаємо стільки, скільки звичайно
+      if (!wait || !isFinite(wait)) wait = Math.min(r.status === 429 ? 60 : maxWait, 5 * 2 ** Math.min(busy, 4));
       if (r.status === 429 && /per day|daily/i.test(errText) && wait > 600) throw new GroqError(tr('Вичерпано денний ліміт Groq. Продовжте завтра або перейдіть на платний тариф.'), 'quota');
       onWait && onWait(Math.ceil(wait), r.status);
       await sleep(Math.ceil(wait) * 1000 + 250, signal);

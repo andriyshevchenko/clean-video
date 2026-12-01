@@ -30,11 +30,13 @@ const WINDOW = 600;            // скільки секунд тримаємо �
 
 // Затримка, яку бачить людина ≈ lag + HOLD. У lag мають вкластися: шматок перевірки, 2 с перекриття,
 // запас GUARD, нерівномірність надходження (YouTube віддає трансляцію пачками по 2-5 с) і відповідь Groq.
-const MIN_DELAY = 15, BURST = 5, GROQ = 3;   // менше 25 с - заради експерименту: частіше тиша (не мати)
+// менше 25 с - для експерименту: частіше тиша (не мати) і більше запитів до Groq; шматок не менший за 6 с,
+// інакше безкоштовний Groq не витримає годинної трансляції (обмеження на кількість запитів)
+const MIN_DELAY = 20, BURST = 5, GROQ = 3;
 function plan(delay) {
   const d = Math.max(MIN_DELAY, Math.min(60, Number(delay) || 30));
   const lag = d - HOLD;
-  const chunk = Math.max(4, Math.min(12, Math.floor(lag - 2 - GUARD - BURST - GROQ)));
+  const chunk = Math.max(6, Math.min(12, Math.floor(lag - 2 - GUARD - BURST - GROQ)));
   return { delay: d, lag, chunk };
 }
 
@@ -180,31 +182,34 @@ function start({ t, ytArgs, url, workDir, delay, settings, fetcher, key, signal,
   // ---------------- пошук матів (шматки однакової довжини, щоб перевірка не відставала)
   let until = 0, iv = [], hits = [], anErr = null, anDone = false, waiting = null, fatal = null;
   let words = [], lockedLang = null;   // що вже перевірено: після збою продовжуємо звідси
-  const setHits = (h) => { hits = h; iv = clean.intervals(h, settings); };
+  // знайдене попередніми запусками перевірки глушимо й далі: новий запуск (інша межа шматка) може слово пропустити
+  let keep = [];
+  const setHits = (h) => { hits = h; iv = clean.intervals(keep.length ? h.concat(keep) : h, settings); };
   // Якщо Groq збоїть (ліміт, мережа, ключ) - звук неперевіреного тихий, а перевірка перезапускається:
   // уже розпізнані шматки беруться з кешу, тож вона швидко наздоганяє
   const aborted = () => signal && signal.aborted;
   // затримку можна міняти під час перегляду: інший розмір шматка - перевірка перезапускається з того самого місця
-  let runAbort = null, restartNow = false;
+  let runAbort = null;
   const an = (async () => {
     for (;;) {
-      runAbort = new AbortController();
+      const ac = runAbort = new AbortController();
       // продовжуємо з шматка, де зупинились; слова до нього - як були
       // звук, який уже пішов у плеєр (неперевірене - тихим), перевіряти пізно: починаємо не раніше нього
       // (із запасом 3 с: слово, що почалося перед уже відданим місцем, має потрапити в перевірку цілим)
       const startChunk = until === Infinity ? 0 : Math.floor(Math.max(until, outFrames / SR - 3) / P.chunk);
       const seedWords = words.filter((w) => (w.s + w.e) / 2 < startChunk * P.chunk);
+      keep = keep.concat(hits.filter((h) => h.e > startChunk * P.chunk - 1)).filter((h) => h.e > outFrames / SR - 5);
       try {
         const r = await clean.analyzeLive({ t, fetcher, key, settings, source: pcm, bps: PCM_BPS, workDir: dir, chunk: P.chunk,
           startChunk, seedWords, lockedLang, isStale: (sec) => sec < outFrames / SR,
-          isDone: () => recEnded, signal: signal ? AbortSignal.any([signal, runAbort.signal]) : runAbort.signal, register: reg,
+          isDone: () => recEnded, signal: signal ? AbortSignal.any([signal, ac.signal]) : ac.signal, register: reg,
           onUpdate: ({ hits: h, until: u, words: w, lang }) => { setHits(h); words = w; lockedLang = lang || lockedLang; until = u === Infinity ? Infinity : Math.max(until, u); waiting = null; },
           onWait: (s, code) => { waiting = { s, code, at: Date.now() }; onState && onState({ wait: waiting }); } });
         setHits(r.hits); until = Infinity; anErr = null;
         return;
       } catch (e) {
         if (aborted()) return;
-        if (restartNow) { restartNow = false; continue; }
+        if (ac.signal.aborted) continue;   // перезапуск через нову затримку
         anErr = e;
         onLine && onLine('restream analysis: ' + e.message);
         // ключ не приймають чи денний ліміт вичерпано - чекати марно: зупиняємо трансляцію з поясненням
@@ -335,7 +340,7 @@ function start({ t, ytArgs, url, workDir, delay, settings, fetcher, key, signal,
     const chunkChanged = np.chunk !== P.chunk;
     Object.assign(P, np);
     onLine && onLine(`restream delay -> ${P.delay} s (lag ${P.lag}, chunk ${P.chunk})`);
-    if (chunkChanged && !anDone && !recEnded && runAbort) { restartNow = true; runAbort.abort(); }
+    if (chunkChanged && !anDone && !recEnded && runAbort) runAbort.abort();
     return { ...P };
   }
 

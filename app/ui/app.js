@@ -658,7 +658,7 @@ function detachLive() {
   LV.url = null;
 }
 async function openLive(id) {
-  LV.id = id;
+  LV.id = id; LV.dragging = false; LV.catchUpUntil = 0;
   $('#live').hidden = false;
   try { await loadHls(); } catch { liveNote(tr('Не вдалося завантажити плеєр трансляції.')); return; }
   renderLive();
@@ -713,6 +713,12 @@ async function renderLive() {
       if (d.type === window.Hls.ErrorTypes.MEDIA_ERROR) h.recoverMediaError();
       else setTimeout(() => { if (LV.hls === h) h.startLoad(-1); }, 2000);
     });
+    // після зменшення затримки: щойно плеєр побачить нові шматки - перескакуємо ближче до «наживо»
+    h.on(window.Hls.Events.LEVEL_UPDATED, () => {
+      if (Date.now() > (LV.catchUpUntil || 0) || LV.hls !== h) return;
+      const pos = h.liveSyncPosition;
+      if (pos != null && pos > v.currentTime + 2) { v.currentTime = pos; LV.catchUpUntil = 0; }
+    });
     h.loadSource(j.liveUrl);
     h.attachMedia(v);
     liveNote('');
@@ -740,7 +746,7 @@ function fillDrawer() {
   $('#sAccount').value = s.account; $('#cookiesRow').hidden = s.account !== 'cookies'; $('#sCookies').value = s.cookiesFile || '';
   renderStorage(); api.call('storage').then((st) => { if (st) { S.storage = st; renderStorage(); } });
   $('#sCareful').checked = !!s.careful; $('#sPot').checked = !!s.pot; $('#sProxy').value = s.proxy || '';
-  const rsd = Math.max(15, Math.min(60, s.restreamDelay ?? 30)); $('#sRsDelay').value = rsd; $('#rsDelayVal').textContent = rsd + ' ' + tr('с');
+  const rsd = Math.max(20, Math.min(60, s.restreamDelay ?? 30)); $('#sRsDelay').value = rsd; $('#rsDelayVal').textContent = rsd + ' ' + tr('с');
   renderUpdate();
   const t = S.tools || {};
   $('#toolsInfo').textContent = [tr('Версія {v}.', { v: S.version }), t.core ? tr('Інструменти готові.') : tr('Інструменти ще не завантажені.'), t.pot ? tr('Генератор PO-токенів є.') : tr('Генератора PO-токенів немає.'), t.firefox ? tr('Вбудований Firefox є.') : tr('Вбудованого Firefox немає.')].join(' ');
@@ -881,6 +887,8 @@ async function boot() {
   $('#liveBack').addEventListener('click', closeLive);
   const ld = $('#liveDelay');
   ld.addEventListener('input', () => { LV.dragging = true; $('#liveDelayVal').textContent = ld.value + ' ' + tr('с'); });
+  // відпустили на тому самому значенні (change не прийде) чи пішли з повзунка - знову показуємо справжню затримку
+  for (const ev of ['pointerup', 'blur']) ld.addEventListener(ev, () => setTimeout(() => { LV.dragging = false; }, 0));
   ld.addEventListener('change', async () => {
     LV.dragging = false; LV.setAt = Date.now();
     const j = S.jobs.get(LV.id); if (!j) return;
@@ -888,14 +896,9 @@ async function boot() {
     const r = await api.call('live:delay', LV.id, Number(ld.value));
     if (!r.ok) return;
     S.settings.restreamDelay = r.delay;
+    $('#sRsDelay').value = r.delay; $('#rsDelayVal').textContent = r.delay + ' ' + tr('с');
     if (r.delay > before) toast(tr('Набираю затримку: картинка на {s} с зупиниться.', { s: r.delay - before }));
-    else if (r.delay < before) {
-      // менша затримка: звук уже пішов далі - перескакуємо ближче до «наживо», коли плеєр побачить нові шматки
-      setTimeout(() => {
-        const h = LV.hls, v = $('#liveVideo');
-        if (h && h.liveSyncPosition != null && h.liveSyncPosition > v.currentTime + 1) v.currentTime = h.liveSyncPosition;
-      }, 4000);
-    }
+    else if (r.delay < before) LV.catchUpUntil = Date.now() + 20000;   // перескок - при наступному оновленні плейлиста
   });
   $('#liveStop').addEventListener('click', () => { if (LV.id) api.call('job:stop', LV.id); });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#live').hidden) closeLive(); });
