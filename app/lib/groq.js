@@ -44,7 +44,8 @@ function sleep(ms, signal) {
 }
 
 // Розпізнає один шматок аудіо. onWait(seconds) - коли впираємось у ліміт безкоштовного тарифу.
-async function transcribe(fetcher, key, file, { model, language, prompt, signal, onWait } = {}) {
+// maxWait: найдовша пауза між повторами, коли Groq зайнятий (для живої трансляції - коротка, щоб звук швидко повернувся)
+async function transcribe(fetcher, key, file, { model, language, prompt, signal, onWait, maxWait = 60 } = {}) {
   const buf = fs.readFileSync(file);
   const fields = [['model', model || 'whisper-large-v3-turbo'], ['response_format', 'verbose_json'],
     ['timestamp_granularities[]', 'word'], ['timestamp_granularities[]', 'segment'], ['temperature', '0']];
@@ -80,7 +81,7 @@ async function transcribe(fetcher, key, file, { model, language, prompt, signal,
     if (r.status === 429 || r.status >= 500) {
       if (++busy > 30) throw new GroqError(tr('Groq не відповідає після багатьох спроб.'), 'retry');
       let wait = Number(r.headers.get('retry-after'));
-      if (!wait || !isFinite(wait)) wait = Math.min(60, 5 * 2 ** Math.min(busy, 4));
+      if (!wait || !isFinite(wait)) wait = Math.min(maxWait, 5 * 2 ** Math.min(busy, 4));
       if (r.status === 429 && /per day|daily/i.test(errText) && wait > 600) throw new GroqError(tr('Вичерпано денний ліміт Groq. Продовжте завтра або перейдіть на платний тариф.'), 'quota');
       onWait && onWait(Math.ceil(wait), r.status);
       await sleep(Math.ceil(wait) * 1000 + 250, signal);

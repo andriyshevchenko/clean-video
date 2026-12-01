@@ -168,7 +168,7 @@
     <section data-stab="yt">
       <h3>Перегляд наживо</h3>
       <label class="field"><span>Затримка трансляції: <b id="rsDelayVal"></b></span>
-        <input type="range" id="sRsDelay" min="25" max="60" step="5"><small>Програма показує трансляцію із затримкою: за цей час вона встигає знайти й вирізати мати. Менша затримка - більше шансів, що через повільну відповідь Groq якийсь шматок пройде без звуку. Нове значення діє з наступної трансляції.</small></label>
+        <input type="range" id="sRsDelay" min="15" max="60" step="5"><small>Програма показує трансляцію із затримкою: за цей час вона встигає знайти й вирізати мати. Менша затримка - більше шансів, що через повільну відповідь Groq якийсь шматок пройде без звуку. Нове значення діє з наступної трансляції.</small></label>
     </section>
     <section data-stab="store">
       <h3>Сховище</h3>
@@ -207,6 +207,11 @@
     <div class="player-wrap">
       <video id="liveVideo" controls></video>
       <div class="live-note" id="liveNote" hidden></div>
+    </div>
+    <div class="live-ctl" id="liveCtl" hidden>
+      <label for="liveDelay">Затримка: <b id="liveDelayVal"></b></label>
+      <input type="range" id="liveDelay" min="15" max="60" step="5">
+      <span class="hint" id="liveDelayHint">Діє одразу. Менша затримка - частіше тиша там, де Groq не встиг перевірити.</span>
     </div>
     <p class="hint" id="liveStatus"></p>
   </div>

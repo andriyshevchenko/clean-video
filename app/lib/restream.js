@@ -30,7 +30,7 @@ const WINDOW = 600;            // скільки секунд тримаємо �
 
 // Затримка, яку бачить людина ≈ lag + HOLD. У lag мають вкластися: шматок перевірки, 2 с перекриття,
 // запас GUARD, нерівномірність надходження (YouTube віддає трансляцію пачками по 2-5 с) і відповідь Groq.
-const MIN_DELAY = 25, BURST = 5, GROQ = 3;
+const MIN_DELAY = 15, BURST = 5, GROQ = 3;   // менше 25 с - заради експерименту: частіше тиша (не мати)
 function plan(delay) {
   const d = Math.max(MIN_DELAY, Math.min(60, Number(delay) || 30));
   const lag = d - HOLD;
@@ -184,8 +184,11 @@ function start({ t, ytArgs, url, workDir, delay, settings, fetcher, key, signal,
   // Якщо Groq збоїть (ліміт, мережа, ключ) - звук неперевіреного тихий, а перевірка перезапускається:
   // уже розпізнані шматки беруться з кешу, тож вона швидко наздоганяє
   const aborted = () => signal && signal.aborted;
+  // затримку можна міняти під час перегляду: інший розмір шматка - перевірка перезапускається з того самого місця
+  let runAbort = null, restartNow = false;
   const an = (async () => {
     for (;;) {
+      runAbort = new AbortController();
       // продовжуємо з шматка, де зупинились; слова до нього - як були
       // звук, який уже пішов у плеєр (неперевірене - тихим), перевіряти пізно: починаємо не раніше нього
       // (із запасом 3 с: слово, що почалося перед уже відданим місцем, має потрапити в перевірку цілим)
@@ -194,13 +197,14 @@ function start({ t, ytArgs, url, workDir, delay, settings, fetcher, key, signal,
       try {
         const r = await clean.analyzeLive({ t, fetcher, key, settings, source: pcm, bps: PCM_BPS, workDir: dir, chunk: P.chunk,
           startChunk, seedWords, lockedLang, isStale: (sec) => sec < outFrames / SR,
-          isDone: () => recEnded, signal, register: reg,
+          isDone: () => recEnded, signal: signal ? AbortSignal.any([signal, runAbort.signal]) : runAbort.signal, register: reg,
           onUpdate: ({ hits: h, until: u, words: w, lang }) => { setHits(h); words = w; lockedLang = lang || lockedLang; until = u === Infinity ? Infinity : Math.max(until, u); waiting = null; },
           onWait: (s, code) => { waiting = { s, code, at: Date.now() }; onState && onState({ wait: waiting }); } });
         setHits(r.hits); until = Infinity; anErr = null;
         return;
       } catch (e) {
         if (aborted()) return;
+        if (restartNow) { restartNow = false; continue; }
         anErr = e;
         onLine && onLine('restream analysis: ' + e.message);
         // ключ не приймають чи денний ліміт вичерпано - чекати марно: зупиняємо трансляцію з поясненням
@@ -323,7 +327,19 @@ function start({ t, ytArgs, url, workDir, delay, settings, fetcher, key, signal,
   }, 30000);
   done.finally(() => clearInterval(sweep));
 
-  return { done, dir, playlist, plan: P, state, children: kids };
+  // нова затримка діє одразу: більша - звук притримується довше (картинка на мить стане), менша - плеєр перескакує ближче до «наживо».
+  // Неперевірене й надалі йде без звуку, тож менша затримка дає хіба частішу тишу, не мати
+  function setDelay(d) {
+    const np = plan(d);
+    if (np.delay === P.delay) return { ...P };
+    const chunkChanged = np.chunk !== P.chunk;
+    Object.assign(P, np);
+    onLine && onLine(`restream delay -> ${P.delay} s (lag ${P.lag}, chunk ${P.chunk})`);
+    if (chunkChanged && !anDone && !recEnded && runAbort) { restartNow = true; runAbort.abort(); }
+    return { ...P };
+  }
+
+  return { done, dir, playlist, plan: P, state, setDelay, children: kids };
 }
 
 module.exports = { MIN_DELAY, start, args, plan, readList, makeDecimator, pcmRing, SEG, HOLD };

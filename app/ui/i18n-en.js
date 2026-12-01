@@ -355,6 +355,9 @@
     "Готовий файл без матів.": "The finished file without swearing.",
     "Не вдалося завантажити плеєр трансляції.": "Could not load the stream player.",
     "Трансляція з'явиться приблизно за {d} с: програма спершу перевіряє звук.": "The stream will appear in about {d} s: the program checks the sound first.",
+    "Затримка:": "Delay:",
+    "Діє одразу. Менша затримка - частіше тиша там, де Groq не встиг перевірити.": "Applies right away. A shorter delay means more silence where Groq has not checked in time.",
+    "Набираю затримку: картинка на {s} с зупиниться.": "Building up the delay: the picture will pause for {s} s.",
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = D;
   else root.CV_EN = D;

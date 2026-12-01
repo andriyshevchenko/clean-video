@@ -295,7 +295,7 @@ async function analyzeLive({ t, fetcher, key, settings, pcm, source, bps, workDi
     if (aborted()) { fs.rmSync(flac, { force: true }); throw new groq.GroqError(tr('Зупинено'), 'abort'); }
     if (r.code) throw new Error(tr('ffmpeg не зміг підготувати звук: {e}', { e: r.lines.slice(-2).join(' ') }));
     try {
-      const res = { ...meta, ...(await groq.transcribe(fetcher, key, flac, { model, language, prompt: settings.prompt, signal, onWait })) };
+      const res = { ...meta, ...(await groq.transcribe(fetcher, key, flac, { model, language, prompt: settings.prompt, signal, onWait, maxWait: chunk ? 10 : 60 })) };
       fs.writeFileSync(cache, JSON.stringify(res));
       return res;
     } finally { fs.rmSync(flac, { force: true }); }

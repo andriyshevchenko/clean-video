@@ -254,6 +254,11 @@ input[type="range"] { accent-color: var(--amber); width: 100%; }
 .live-body .player-wrap { max-height: 74vh; }
 .live-note { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; padding: 24px; color: var(--text-2); font-size: 15px; background: rgba(0,0,0,.72); }
 .live-note[hidden] { display: none; }
+.live-ctl { display: flex; align-items: center; gap: 14px; margin: 14px auto 0; flex-wrap: wrap; }
+.live-ctl[hidden] { display: none; }
+.live-ctl label { white-space: nowrap; }
+.live-ctl input[type=range] { width: 260px; }
+.live-ctl .hint { margin: 0; }
 
 /* ---------- підписки */
 .subs { max-width: 1040px; margin: 8px auto 0; }

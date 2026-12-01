@@ -89,7 +89,7 @@ const gz = (p, t0, t1, f) => {
 };
 const firstPts = (file, sel) => Number(execFileSync('ffprobe', ['-v', 'error', '-select_streams', sel, '-show_entries', 'packet=pts_time', '-read_intervals', '%+#1', '-of', 'csv=p=0', file]).toString().trim().split('\n')[0].replace(/,+$/, ''));
 
-async function runOnce(label, { delay, groq, burst, schedule = [] }) {
+async function runOnce(label, { delay, groq, burst, schedule = [], delays = [] }) {
   if (burst) process.env.RS_BURST = String(burst); else delete process.env.RS_BURST;
   const timers = schedule.map(([ms, mode]) => setTimeout(() => { groqMode = mode; }, ms));
   const restream = require(path.join(LIB, 'restream.js'));
@@ -104,6 +104,8 @@ async function runOnce(label, { delay, groq, burst, schedule = [] }) {
     onState: (s) => { if (s.ingest !== undefined) states.push(s); }, onLine: () => {} });
   // «телефон»: раз на 0.5 с бере плейлисти, як плеєр; відео ніколи не має випереджати звук
   let videoAhead = 0;
+  // затримку міняють посеред перегляду
+  const dTimers = delays.map(([ms, d]) => setTimeout(() => rs.setDelay(d), ms));
   const poll = setInterval(() => {
     const a = rs.playlist('audio.m3u8'), v = rs.playlist('video.m3u8');
     const end = (txt) => txt.split('\n').filter((l) => l.startsWith('#EXTINF')).reduce((x, l) => x + Number(l.slice(8).split(',')[0]), 0);
@@ -113,7 +115,7 @@ async function runOnce(label, { delay, groq, burst, schedule = [] }) {
     seen.push({ ae, ve, s: states.length ? states[states.length - 1] : null });
   }, 500);
   const r = await rs.done;
-  clearInterval(poll); timers.forEach(clearTimeout);
+  clearInterval(poll); timers.forEach(clearTimeout); dTimers.forEach(clearTimeout);
   const st = r.state;
   console.log(label, 'done', JSON.stringify({ ok: r.ok, seconds: +r.seconds.toFixed(1), ...st }));
 
@@ -224,6 +226,20 @@ server.listen(0, async () => {
     assert(C.r.ok && heardC.length === 0, 'no swear words around a network drop');
     assert(okC / totC > 0.97, 'sound comes back after the network returns');
     assert(calls - calls0 < chunksC + 25, 'resumes where it stopped');
+
+    // 3б. Затримку міняють під час перегляду: 30 → 15 → 40 с. Нова затримка встановлюється, матів не чути
+    const E = await runOnce('delays', { delay: 30, delays: [[30000, 15], [50000, 40]] });
+    const lagAt = (a, b) => E.states.filter((x) => x.ingest > a && x.ingest < b).map((x) => x.ingest - x.released);
+    const l30 = lagAt(25, 29), l15 = lagAt(34, 49), l45 = lagAt(78, 89);
+    const heardE = BEEPS.filter((b) => gz(E.pa, b + 0.06, b + 0.19, 1000) > 0.01);
+    let okE = 0, totE = 0;
+    for (let x = 1; x < DUR - 1; x += 0.25) { if (BEEPS.some((b) => x > b - 0.5 && x < b + 0.75)) continue; totE++; if (gz(E.pa, x, x + 0.2, 440) > 0.02) okE++; }
+    const rng = (a) => a.length ? `${Math.min(...a).toFixed(1)}..${Math.max(...a).toFixed(1)}` : 'none';
+    console.log('delay changes: lag at 30 s', rng(l30), '| at 15 s', rng(l15), '| at 40 s', rng(l45), '| beeps heard', heardE.length, '| normal sound', okE, '/', totE);
+    assert(E.r.ok && heardE.length === 0, 'no swear words while the delay changes');
+    assert(l30.length && l30.every((x) => Math.abs(x - 24) < 0.5) && l15.length && l15.every((x) => Math.abs(x - 9) < 0.5), 'shorter delay applies right away');
+    assert(l45.length && l45.every((x) => Math.abs(x - 34) < 0.5), 'longer delay applies after the pause');
+    assert(okE / totE > 0.8, 'sound keeps playing after the changes');
 
     // 4. Ключ Groq не приймають: трансляція зупиняється з поясненням, а не мовчить годинами
     const D = await runOnce('auth', { delay: 25, groq: 'auth' });

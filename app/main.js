@@ -840,6 +840,15 @@ H('update:install', (force) => {
   const r = upd.install(!!force);
   return { ok: r === true, busy: r === 'busy' };
 });
+// змінити затримку трансляції просто під час перегляду; запам'ятовуємо і для наступних
+H('live:delay', (id, d) => {
+  const rs = restreams.get(id), job = jobs.find((x) => x.id === id);
+  if (!rs || !job || !job.live) return { ok: false };
+  const p = rs.setDelay(d);
+  settings.restreamDelay = p.delay; saveSettings();
+  update(job, { rsDelay: p.delay });
+  return { ok: true, delay: p.delay };
+});
 // ---- жива трансляція у вікні програми: cvlive://s/<id>/<спроба>/master.m3u8 (плейлисти складає restream.playlist).
 // Номер спроби в шляху: плеєр, що ще грає попередню спробу, не отримає шматків нової
 function serveLive(req) {
