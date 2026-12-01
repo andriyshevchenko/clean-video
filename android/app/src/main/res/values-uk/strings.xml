@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="home_title">Дивитися з ноутбука</string>
+    <string name="home_hint">У Clean Video на ноутбуці натисніть «На телефон» і відскануйте QR-код. Телефон і ноутбук мають бути в одній мережі Wi-Fi.</string>
+    <string name="scan">Сканувати QR-код</string>
+    <string name="last">Відкрити останнє: %1$s</string>
+    <string name="paste_hint">або вставте посилання з ноутбука</string>
+    <string name="open">Відкрити</string>
+    <string name="bad_link">Це не посилання Clean Video. Відскануйте QR-код у програмі на ноутбуці.</string>
+    <string name="connecting">Підключаюсь до ноутбука…</string>
+    <string name="no_laptop">Немає зв\'язку з ноутбуком. Перевірте, що телефон і ноутбук в одній мережі Wi-Fi, а програма відкрита.</string>
+    <string name="expired">Посилання застаріло. Відскануйте QR-код у програмі ще раз.</string>
+    <string name="gone">Цього відео більше немає в програмі на ноутбуці.</string>
+    <string name="browser">Це відео грає на вебсторінці: сторінка сама глушить мати.</string>
+    <string name="not_ready">Трансляція з\'явиться приблизно за %1$d с: ноутбук спершу перевіряє звук.</string>
+    <string name="delay">Затримка %1$d с: мати вирізає ноутбук.</string>
+    <string name="clean_file">Очищене відео з ноутбука.</string>
+    <string name="stopped">Трансляцію зупинено на ноутбуці.</string>
+    <string name="error_on_laptop">Помилка на ноутбуці: %1$s</string>
+    <string name="reconnecting">Зв\'язок обірвався, підключаюсь знову…</string>
+    <string name="scanner_failed">Не вдалося відкрити сканер. Вставте посилання з ноутбука.</string>
+</resources>

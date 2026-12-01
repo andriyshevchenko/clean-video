@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="home_title">Смотреть с ноутбука</string>
+    <string name="home_hint">В Clean Video на ноутбуке нажмите «На телефон» и отсканируйте QR-код. Телефон и ноутбук должны быть в одной сети Wi-Fi.</string>
+    <string name="scan">Сканировать QR-код</string>
+    <string name="last">Открыть последнее: %1$s</string>
+    <string name="paste_hint">или вставьте ссылку с ноутбука</string>
+    <string name="open">Открыть</string>
+    <string name="bad_link">Это не ссылка Clean Video. Отсканируйте QR-код в программе на ноутбуке.</string>
+    <string name="connecting">Подключаюсь к ноутбуку…</string>
+    <string name="no_laptop">Нет связи с ноутбуком. Проверьте, что телефон и ноутбук в одной сети Wi-Fi, а программа открыта.</string>
+    <string name="expired">Ссылка устарела. Отсканируйте QR-код в программе ещё раз.</string>
+    <string name="gone">Этого видео больше нет в программе на ноутбуке.</string>
+    <string name="browser">Это видео играет на веб-странице: страница сама глушит мат.</string>
+    <string name="not_ready">Трансляция появится примерно через %1$d с: ноутбук сначала проверяет звук.</string>
+    <string name="delay">Задержка %1$d с: мат вырезает ноутбук.</string>
+    <string name="clean_file">Очищенное видео с ноутбука.</string>
+    <string name="stopped">Трансляция остановлена на ноутбуке.</string>
+    <string name="error_on_laptop">Ошибка на ноутбуке: %1$s</string>
+    <string name="reconnecting">Связь оборвалась, подключаюсь снова…</string>
+    <string name="scanner_failed">Не удалось открыть сканер. Вставьте ссылку с ноутбука.</string>
+</resources>
