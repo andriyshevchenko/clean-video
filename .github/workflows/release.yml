@@ -74,13 +74,32 @@ jobs:
             --notes "Інсталятор для Windows: CleanVideo-Setup-$v.exe. Встановлені програми оновляться самі."
 
 
-      - name: Збірка й завантаження файлів
-        run: npx electron-builder --win --publish always
+      # electron-builder лише збирає. Сам він чернетку часом не бачить (затримка API) і створює ще одну,
+      # а то й дві паралельно - файли розходяться по чернетках, а публікується порожня (так зламався 0.7.5).
+      # Тому файли завантажуємо в нашу чернетку самі.
+      - name: Збірка
+        run: npx electron-builder --win --publish never
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Завантаження файлів у чернетку
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          v="${{ needs.check.outputs.version }}"
+          files=("dist/CleanVideo-Setup-$v.exe" "dist/CleanVideo-Setup-$v.exe.blockmap" "dist/latest.yml")
+          for f in "${files[@]}"; do [ -f "$f" ] || { echo "немає $f"; ls dist; exit 1; }; done
+          gh release upload "v$v" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+
+      # публікуємо лише якщо в релізі справді є все потрібне для оновлення
       - name: Публікація
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release edit "v${{ needs.check.outputs.version }}" --draft=false --latest
+        run: |
+          v="${{ needs.check.outputs.version }}"
+          assets=$(gh release view "v$v" --repo "$GITHUB_REPOSITORY" --json assets -q '.assets[].name')
+          echo "$assets"
+          for f in "CleanVideo-Setup-$v.exe" "latest.yml"; do echo "$assets" | grep -qx "$f" || { echo "у чернетці немає $f"; exit 1; }; done
+          gh release edit "v$v" --repo "$GITHUB_REPOSITORY" --draft=false --latest
