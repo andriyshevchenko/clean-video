@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const { run, killTree } = require('./proc');
 const groq = require('./groq');
-const { classify, parseCustom } = require('./profanity');
+const { classify, parseCustom, phraseHits } = require('./profanity');
 const { cleanTarget } = require('./library');
 const L = require('./lang');
 const { t: tr } = require('../ui/i18n');
@@ -568,7 +568,15 @@ function detect(words, settings) {
     const kind = classify(wd.w, opts);
     if (kind) hits.push({ i, w: wd.w, s: wd.s, e: wd.e, kind, on: true });
   });
-  return hits;
+  // «еб твою мать»: «твою» і «мать» - разом з «еб»
+  const have = new Set(hits.map((h) => h.i));
+  for (const i of phraseHits(words)) {
+    if (have.has(i)) continue;
+    const wd = words[i];
+    hits.push({ i, w: wd.w, s: wd.s, e: wd.e, kind: 'strong', on: true });
+    have.add(i);
+  }
+  return hits.sort((a, b) => a.s - b.s);
 }
 
 // ---------------------------------------------------------------- інтервали

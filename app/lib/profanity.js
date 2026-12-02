@@ -37,6 +37,7 @@ const CY_STRONG = [
   'бля\\w*', 'блядь\\w*', 'бляд\\w*',
   'сук(а|и|у|ой|ам|ами|ах|ою|о)?', 'сучк\\w*', 'сучар\\w*',
   'муд(ак|ач|ил|озвон|оеб|ень)\\w*',
+  '(ё|е|йо)п(т|та|ть|тыть|тать|ти|рст)?', '(ё|е|йо)птвою\\w*',
   'г[ао]ндон\\w*',
   'залуп\\w*',
   'шлюх\\w*', 'курв\\w*',
@@ -98,22 +99,50 @@ function parseCustom(text) {
   return new Set(String(text || '').split(/[\s,;]+/).map((s) => normalize(s).replace(/\*/g, '')).filter(Boolean));
 }
 
-module.exports = { classify, normalize, parseCustom };
+// «еб твою мать», «ёп вашу мать», «в рот ебал твою мать»: «мать» окремо - звичайне слово, а після «еб/ёп» - частина мату.
+// Повертає індекси слів, які треба глушити разом з «еб» (займенник і «мать»)
+const MOTHER = /^(мать|мати|матерь|матери|мамку|мамаше|мамашу|маму)$/;
+const POSS = /^(твою|вашу|его|её|ее|их|тваю|твоя|твою-то)$/;
+const ROOT = /^(ё|е|йо)[бп]/;
+function phraseHits(words) {
+  const out = [];
+  const n = (k) => normalize(words[k] && (words[k].w ?? words[k].word));
+  for (let i = 1; i < words.length; i++) {
+    if (!MOTHER.test(n(i))) continue;
+    // до трьох слів назад: «еб», «ёп твою», «ебал я твою»
+    for (let back = 1; back <= 3 && i - back >= 0; back++) {
+      const w = n(i - back);
+      if (ROOT.test(w) && (classify(w) || /^(ё|е|йо)п/.test(w))) {
+        for (let k = i - back + 1; k <= i; k++) if (POSS.test(n(k)) || k === i) out.push(k);
+        if (POSS.test(n(i + 1))) out.push(i + 1);   // «ёб мать твою»
+        break;
+      }
+    }
+  }
+  return out;
+}
+
+module.exports = { classify, normalize, parseCustom, phraseHits };
 
 if (require.main === module) {
   const pos = ['долбоёбы', 'ёбов', 'заебись', 'сихуятиной', 'сучка', 'ёбы', 'ёб', 'ебло', 'fuck', "Motherfuckin'", 'shit', 'bitches', 'niggas', 'pussy', 'asshole',
     'хуй', 'нахуя', 'пиздець', 'заебал', 'йобаний', 'їбати', 'блять', 'сука', 'мудак', 'курва', 'ебать', 'уёбок', 'хуйня', 'бля',
     'педиков', 'педик', 'пидр', 'пидрила', 'педрила', 'підор', 'пидорас', 'нахер', 'похер', 'херня', 'долбаёб', 'манда',
     'Блядь,', '«сука»', 'х**', 'f***', 'ну-бля', 'ХУЙНЯ!',
-    'подъебать', 'подъебал', 'подъёбка', 'подъебывать', 'подъебон', 'подьебать', 'объебать', 'объебос', 'отъебись', 'разъебай', 'поебень'];
+    'подъебать', 'подъебал', 'подъёбка', 'подъебывать', 'подъебон', 'подьебать', 'объебать', 'объебос', 'отъебись', 'разъебай', 'поебень',
+    'ёп', 'ёпт', 'ёпта', 'епта', 'ёптвоюмать', 'ебтвоюмать'];
   const neg = ['педро', 'педиатр', 'педагог', 'педаль', 'херсон', 'херес', 'шерлок', 'черный', 'мандарин', 'мандат', 'embarass', 'embarrass', 'class', 'glass', 'hello', 'корабля', 'оскорблять', 'страхуй', 'мудрий',
     'небо', 'себя', 'ребенок', 'сукно', 'хлеба', 'учеба', 'duck', 'shiny', 'hell', 'що', 'ну-ну', 'it\'s', '***', 'гра',
-    'подъезд', 'подъём', 'объём', 'объявить', 'отъезд', 'разъезд', 'изъян', 'подъехать', 'объедки', 'взъерошенный', 'эбонит', 'ебонит'];
+    'подъезд', 'подъём', 'объём', 'объявить', 'отъезд', 'разъезд', 'изъян', 'подъехать', 'объедки', 'взъерошенный', 'эбонит', 'ебонит', 'мать', 'твою', 'епископ', 'ёперный', 'епархия'];
   let bad = 0;
   for (const t of pos) if (!classify(t)) { console.log('MISSED', t); bad++; }
   for (const t of neg) if (classify(t)) { console.log('FALSE POSITIVE', t, classify(t)); bad++; }
   if (!classify('жопа', { mild: true }) || classify('жопа')) { console.log('mild tier broken'); bad++; }
   if (classify('банан', { customWords: parseCustom('банан, ківі') }) !== 'custom') { console.log('custom broken'); bad++; }
-  console.log(bad ? `FAILED ${bad}` : `profanity ok: ${pos.length} positives, ${neg.length} negatives`);
+  const ph = (txt) => phraseHits(txt.split(' ').map((w) => ({ w }))).join(',');
+  for (const [txt, want] of [['Еб твою мать!', '1,2'], ['ёп твою мать', '1,2'], ['ебать твою мать, блядь', '1,2'], ['ебал я твою мать', '2,3'], ['твою мать', ''], ['люблю твою мать', ''], ['мать твою', ''], ['моя мать дома', ''], ['ёб мать твою', '1,2']]) {
+    if (ph(txt) !== want) { console.log('PHRASE', txt, ph(txt), 'want', want); bad++; }
+  }
+  console.log(bad ? `FAILED ${bad}` : `profanity ok: ${pos.length} positives, ${neg.length} negatives, phrases`);
   process.exit(bad ? 1 : 0);
 }
