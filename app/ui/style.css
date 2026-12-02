@@ -254,6 +254,29 @@ input[type="range"] { accent-color: var(--amber); width: 100%; }
 .live-body .player-wrap { max-height: 74vh; }
 .live-note { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; padding: 24px; color: var(--text-2); font-size: 15px; background: rgba(0,0,0,.72); }
 .live-note[hidden] { display: none; }
+/* плеєр трансляції: свої кнопки поверх відео */
+.lp { user-select: none; }
+.lp:fullscreen { max-height: none; width: 100%; height: 100%; aspect-ratio: auto; border-radius: 0; }
+.lp video { object-fit: contain; }
+.lp-bar { position: absolute; left: 0; right: 0; bottom: 0; padding: 28px 14px 8px; background: linear-gradient(transparent, rgba(0,0,0,.75)); transition: opacity .25s; }
+.lp.idle { cursor: none; }
+.lp.idle .lp-bar { opacity: 0; pointer-events: none; }
+.lp-row { display: flex; align-items: center; gap: 6px; }
+.lp-row .grow { flex: 1; }
+.lp-btn { width: 38px; height: 38px; display: grid; place-items: center; border: 0; background: none; color: #fff; border-radius: 8px; cursor: pointer; padding: 0; }
+.lp-btn:hover, .lp-btn:focus-visible { background: rgba(255,255,255,.12); }
+.lp-btn svg { width: 24px; height: 24px; fill: currentColor; }
+#lpPlay .i-pause, #lpPlay.paused .i-play { display: inline; } #lpPlay .i-play, #lpPlay.paused .i-pause { display: none; }
+#lpMute .i-off, #lpMute.muted .i-on { display: none; } #lpMute.muted .i-off { display: inline; }
+#lpFull .i-exit, .lp:fullscreen #lpFull .i-full { display: none; } .lp:fullscreen #lpFull .i-exit { display: inline; }
+.lp-vol { width: 80px; accent-color: #fff; }
+.lp-seek { width: 100%; height: 4px; margin: 0 0 6px; accent-color: #ff0033; cursor: pointer; }
+.lp-live { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; margin-left: 6px; border: 0; border-radius: 6px; background: none; color: #fff; font-weight: 700; font-size: 13px; letter-spacing: .04em; cursor: pointer; }
+.lp-live[hidden] { display: none; }
+.lp-live:hover { background: rgba(255,255,255,.12); }
+.lp-live i { width: 8px; height: 8px; border-radius: 50%; background: #9aa0a6; }
+.lp-live.on i { background: #ff0033; }
+.lp-behind { color: #d0d0d0; font-size: 13px; font-variant-numeric: tabular-nums; }
 .live-ctl { display: flex; align-items: center; gap: 14px; margin: 14px auto 0; flex-wrap: wrap; }
 .live-ctl[hidden] { display: none; }
 .live-ctl label { white-space: nowrap; }

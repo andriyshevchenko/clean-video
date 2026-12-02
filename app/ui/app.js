@@ -556,7 +556,7 @@ $$('.side .tabs button').forEach((b) => b.addEventListener('click', () => {
   D.nearHit = D.nowWord = undefined; D.userScrollAt = 0;   // одразу до поточного місця
 }));
 document.addEventListener('keydown', (e) => {
-  if ($('#detail').hidden || /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) return;
+  if ($('#detail').hidden || !$('#live').hidden || /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) return;
   const v = $('#video');
   const mom = M.on && M.list.length && !e.ctrlKey && !e.metaKey && !e.altKey && $('#drawer').hidden;
   if (e.key === ' ' && document.activeElement !== v) { e.preventDefault(); if (mom) momToggle(); else v.paused ? v.play() : v.pause(); }
@@ -867,7 +867,109 @@ async function openLive(id) {
 }
 function closeLive() {
   clearInterval(LV.timer); detachLive();
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
   $('#live').hidden = true; LV.id = null;
+}
+
+// ---- кнопки плеєра трансляції (як у YouTube)
+const lp = () => $('#livePlayer');
+// «живий» край: де плеєр стоїть, якщо не відставати (hls.js рахує це сам)
+function liveEdge() {
+  const v = $('#liveVideo'), h = LV.hls;
+  if (h && h.liveSyncPosition != null) return h.liveSyncPosition;
+  return v.seekable.length ? v.seekable.end(v.seekable.length - 1) - 4 : null;
+}
+// трансляція ще йде (а не вже закінчений запис, який можна передивитися)
+const isLiveNow = () => !!(LV.url && LV.hls && LV.hls.latestLevelDetails && LV.hls.latestLevelDetails.live);
+function goLive() {
+  if (!isLiveNow()) return;
+  const v = $('#liveVideo'), e = liveEdge();
+  if (e != null && isFinite(e)) v.currentTime = e;
+  v.play().catch(() => {});
+}
+function fmtBehind(s) { return s >= 60 ? `−${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}` : `−${Math.round(s)} ${tr('с')}`; }
+function lpUpdate() {
+  if ($('#live').hidden) return;
+  const v = $('#liveVideo');
+  $('#lpPlay').classList.toggle('paused', v.paused);
+  $('#lpPlay').setAttribute('aria-label', v.paused ? tr('Грати') : tr('Пауза'));
+  $('#lpMute').classList.toggle('muted', v.muted || v.volume === 0);
+  const e = liveEdge();
+  const now = isLiveNow();
+  const behind = e != null && now ? Math.max(0, e - v.currentTime) : 0;
+  const live = now && behind < 3;
+  $('#lpLive').hidden = !now;
+  // червоний - дивишся найсвіжіше; сірий - відстаєш (натисни, щоб наздогнати)
+  $('#lpLive').classList.toggle('on', live && !v.paused);
+  $('#lpBehind').textContent = now && !live ? fmtBehind(behind) : '';
+  if (!LV.seeking && v.seekable.length) {
+    const a = v.seekable.start(0), b = v.seekable.end(v.seekable.length - 1);
+    $('#lpSeek').value = b > a ? Math.round((v.currentTime - a) / (b - a) * 1000) : 1000;
+  }
+}
+// миша стоїть 3 с (і відео грає) - кнопки й курсор ховаються
+function lpWake() {
+  lp().classList.remove('idle');
+  clearTimeout(LV.idleT);
+  LV.idleT = setTimeout(() => {
+    const v = $('#liveVideo');
+    if (!v.paused && !LV.seeking && !$('#lpBar').matches(':hover')) lp().classList.add('idle');
+  }, 3000);
+}
+function toggleFull() {
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  else lp().requestFullscreen().catch(() => {});
+}
+function lpTogglePlay() { const v = $('#liveVideo'); if (v.paused) v.play().catch(() => {}); else { v.pause(); LV.catchUpUntil = 0; } lpWake(); }
+// перемотка користувача: не далі «живого» краю (інакше плеєр стане й hls.js додасть затримки), і не раніше початку
+function lpSeekTo(t) {
+  const v = $('#liveVideo'); if (!v.seekable.length) return;
+  const a = v.seekable.start(0), e = liveEdge(), b = e != null && isFinite(e) ? e : v.seekable.end(v.seekable.length - 1);
+  LV.catchUpUntil = 0;
+  v.currentTime = Math.max(a, Math.min(b, t));
+}
+function initLivePlayer() {
+  const v = $('#liveVideo');
+  try { const vol = Number(localStorage.getItem('cv.vol')); if (vol >= 0 && vol <= 1 && localStorage.getItem('cv.vol') != null) v.volume = vol; v.muted = localStorage.getItem('cv.muted') === '1'; } catch { }
+  $('#lpVol').value = v.muted ? 0 : v.volume;
+  $('#lpPlay').addEventListener('click', lpTogglePlay);
+  v.addEventListener('click', lpTogglePlay);
+  v.addEventListener('dblclick', toggleFull);   // два кліки перед ним уже поставили паузу й повернули гру
+  $('#lpFull').addEventListener('click', toggleFull);
+  $('#lpLive').addEventListener('click', () => { goLive(); lpWake(); });
+  $('#lpMute').addEventListener('click', () => {
+    v.muted = !v.muted; if (!v.muted && v.volume === 0) v.volume = 0.5;
+    $('#lpVol').value = v.muted ? 0 : v.volume;
+  });
+  $('#lpVol').addEventListener('input', (e) => { v.volume = Number(e.target.value); v.muted = v.volume === 0; });
+  v.addEventListener('volumechange', () => { try { localStorage.setItem('cv.vol', String(v.volume)); localStorage.setItem('cv.muted', v.muted ? '1' : '0'); } catch { } lpUpdate(); });
+  const seek = $('#lpSeek');
+  seek.addEventListener('input', () => { LV.seeking = true; lpWake(); });
+  seek.addEventListener('change', () => {
+    if (v.seekable.length) { const a = v.seekable.start(0), b = v.seekable.end(v.seekable.length - 1); lpSeekTo(a + Number(seek.value) / 1000 * (b - a)); }
+    LV.seeking = false;
+  });
+  for (const ev of ['pointerup', 'blur']) seek.addEventListener(ev, () => { setTimeout(() => { LV.seeking = false; }, 0); });
+  for (const ev of ['play', 'pause', 'timeupdate', 'seeked']) v.addEventListener(ev, lpUpdate);
+  v.addEventListener('pause', lpWake);
+  for (const ev of ['mousemove', 'pointerdown', 'touchstart']) lp().addEventListener(ev, lpWake, { passive: true });
+  lp().addEventListener('mouseleave', () => { if (!v.paused) lp().classList.add('idle'); });
+  document.addEventListener('fullscreenchange', () => { lpWake(); $('#lpFull').setAttribute('aria-label', document.fullscreenElement ? tr('Вийти з повного екрана') : tr('На весь екран')); });
+  // клавіші, як у YouTube: пробіл/K - пауза, F - на весь екран, M - звук, L - наживо, ←/→ - 10 с
+  document.addEventListener('keydown', (e) => {
+    if ($('#live').hidden || !$('#drawer').hidden || e.target.closest('input:not([type=range]), textarea, select, [contenteditable]') || e.ctrlKey || e.metaKey || e.altKey) return;
+    const k = e.code;
+    if (e.repeat && k !== 'ArrowLeft' && k !== 'ArrowRight') return;
+    if (k === 'Space' || k === 'KeyK') { if (e.target.tagName === 'BUTTON' && k === 'Space') return; e.preventDefault(); lpTogglePlay(); }
+    else if (k === 'KeyF') { e.preventDefault(); toggleFull(); }
+    else if (k === 'KeyM') { e.preventDefault(); $('#lpMute').click(); lpWake(); }
+    else if (k === 'KeyL') { e.preventDefault(); goLive(); lpWake(); }
+    else if (k === 'ArrowLeft' || k === 'ArrowRight') {
+      if (e.target.matches('input[type=range]')) return;
+      e.preventDefault(); lpSeekTo(v.currentTime + (k === 'ArrowLeft' ? -10 : 10)); lpWake();
+    }
+  });
+  setInterval(lpUpdate, 500);
 }
 // чи вже є що грати: очищений звук з'являється через «затримку» після початку запису
 async function liveReady(url) {
@@ -883,6 +985,8 @@ async function renderLive() {
   $('#liveTitle').textContent = j.title || j.url || '';
   $('#liveStop').hidden = !ACTIVE.includes(j.status);
   $('#liveCtl').hidden = !j.live;
+  if (LV.unchecked) LV.unchecked.set(S.settings.uncheckedAudio || 'mute');
+  if (segUnchecked) segUnchecked.set(S.settings.uncheckedAudio || 'mute');
   if (j.live && !LV.dragging && Date.now() - (LV.setAt || 0) > 1500) { $('#liveDelay').value = j.rsDelay || 30; $('#liveDelayVal').textContent = (j.rsDelay || 30) + ' ' + tr('с'); }
   const delay = j.rsDelay || S.settings.restreamDelay || 30;
   $('#liveStatus').textContent = j.status === 'error' ? (j.error || tr('Помилка'))
@@ -906,6 +1010,7 @@ async function renderLive() {
     detachLive();
     LV.url = j.liveUrl;
     const v = $('#liveVideo');
+    // наскільки стояти позаду кінця, плеєр бере з плейлиста (HOLD-BACK) - на це розрахована затримка в програмі
     const h = new window.Hls({ enableWorker: false, maxBufferLength: 30 });
     LV.hls = h;
     h.on(window.Hls.Events.ERROR, (_e, d) => {
@@ -922,8 +1027,10 @@ async function renderLive() {
     });
     h.loadSource(j.liveUrl);
     h.attachMedia(v);
+    h.once(window.Hls.Events.LEVEL_LOADED, (_e, d) => { if (LV.hls === h && d.details && d.details.live) goLive(); });
     liveNote('');
     v.play().catch(() => {});
+    lpWake();
   } finally { liveBusy = false; }
 }
 
@@ -935,7 +1042,7 @@ function openDrawer(focusKey, tab) {
   if (focusKey) setTimeout(() => $('#sKey').focus(), 50);
 }
 function closeDrawer() { $('#drawer').hidden = true; $('#scrim').hidden = true; }
-let segReplace, segFormat;
+let segReplace, segFormat, segUnchecked;
 function fillDrawer() {
   const s = S.settings;
   $('#sKey').value = s.groqKey || '';
@@ -948,6 +1055,7 @@ function fillDrawer() {
   renderStorage(); api.call('storage').then((st) => { if (st) { S.storage = st; renderStorage(); } });
   $('#sCareful').checked = !!s.careful; $('#sPot').checked = !!s.pot; $('#sProxy').value = s.proxy || '';
   const rsd = Math.max(20, Math.min(60, s.restreamDelay ?? 30)); $('#sRsDelay').value = rsd; $('#rsDelayVal').textContent = rsd + ' ' + tr('с');
+  if (segUnchecked) segUnchecked.set(s.uncheckedAudio || 'mute');
   renderUpdate();
   const t = S.tools || {};
   $('#toolsInfo').textContent = [tr('Версія {v}.', { v: S.version }), t.core ? tr('Інструменти готові.') : tr('Інструменти ще не завантажені.'), t.pot ? tr('Генератор PO-токенів є.') : tr('Генератора PO-токенів немає.'), t.firefox ? tr('Вбудований Firefox є.') : tr('Вбудованого Firefox немає.')].join(' ');
@@ -967,6 +1075,7 @@ function initDrawer() {
   showSettingsTab('clean');
   $('#logBtn').addEventListener('click', () => api.call('open-log'));
   $('#checkUpd').addEventListener('click', async () => { S.update = await api.call('update:check'); renderUpdate(); });
+  segUnchecked = seg($('#sUnchecked'), S.settings.uncheckedAudio || 'mute', (v) => saveSetting({ uncheckedAudio: v }));
   $('#sRsDelay').addEventListener('input', (e) => { $('#rsDelayVal').textContent = e.target.value + ' ' + tr('с'); });
   $('#sRsDelay').addEventListener('change', (e) => saveSetting({ restreamDelay: Number(e.target.value) }));
   segReplace = seg($('#sReplace'), 'silence', (v) => saveSetting({ replaceWith: v }));
@@ -1102,7 +1211,9 @@ async function boot() {
     else if (r.delay < before) LV.catchUpUntil = Date.now() + 20000;   // перескок - при наступному оновленні плейлиста
   });
   $('#liveStop').addEventListener('click', () => { if (LV.id) api.call('job:stop', LV.id); });
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#live').hidden) closeLive(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#live').hidden && !document.fullscreenElement) closeLive(); });
+  initLivePlayer();
+  LV.unchecked = seg($('#liveUnchecked'), S.settings.uncheckedAudio || 'mute', (v) => { saveSetting({ uncheckedAudio: v }); });
   initComposer(); initDrawer();
   renderBanners(); renderJobs(); renderAccount();
   api.on('job', (j) => {

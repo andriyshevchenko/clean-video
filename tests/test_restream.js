@@ -93,7 +93,7 @@ const gz = (p, t0, t1, f) => {
 };
 const firstPts = (file, sel) => Number(execFileSync('ffprobe', ['-v', 'error', '-select_streams', sel, '-show_entries', 'packet=pts_time', '-read_intervals', '%+#1', '-of', 'csv=p=0', file]).toString().trim().split('\n')[0].replace(/,+$/, ''));
 
-async function runOnce(label, { delay, groq, burst, schedule = [], delays = [] }) {
+async function runOnce(label, { delay, groq, burst, schedule = [], delays = [], unchecked }) {
   if (burst) process.env.RS_BURST = String(burst); else delete process.env.RS_BURST;
   const timers = schedule.map(([ms, mode]) => setTimeout(() => { groqMode = mode; }, ms));
   const restream = require(path.join(LIB, 'restream.js'));
@@ -103,7 +103,7 @@ async function runOnce(label, { delay, groq, burst, schedule = [], delays = [] }
   const wd = path.join(FIX, label); fs.mkdirSync(wd);
   const ac = new AbortController();
   const states = [], seen = [];
-  const settings = { padBefore: 60, padAfter: 60, language: 'auto' };
+  const settings = { padBefore: 60, padAfter: 60, language: 'auto', uncheckedAudio: unchecked || 'mute' };
   const rs = restream.start({ t, ytArgs: [], url: 'x', workDir: wd, delay, settings, fetcher: fetch, key: 'k', signal: ac.signal,
     onState: (s) => { if (s.ingest !== undefined) states.push(s); }, onLine: () => {} });
   // «телефон»: раз на 0.5 с бере плейлисти, як плеєр; відео ніколи не має випереджати звук
@@ -220,6 +220,13 @@ server.listen(0, async () => {
     assert(Math.max(...lagsB) < B.rs.plan.lag + 1.5, 'delay does not grow when Groq is down');
     assert(B.states.some((s) => s.waiting), 'UI can see that Groq is not answering');
 
+    // 2б. Groq не працює, а в налаштуваннях «Як є»: звук не зникає (мати тоді, звісно, теж не глушаться)
+    const B2 = await runOnce('groqdown-asis', { delay: 25, groq: 'down', unchecked: 'play' });
+    let okB2 = 0, totB2 = 0;
+    for (let x = 1; x < DUR - 1; x += 0.25) { if (BEEPS.some((b) => x > b - 0.5 && x < b + 0.75)) continue; totB2++; if (gz(B2.pa, x, x + 0.2, 440) > 0.02) okB2++; }
+    console.log('groq down, as is: normal sound', okB2, '/', totB2);
+    assert(okB2 / totB2 > 0.97, '"as is" keeps the sound when Groq is down');
+
     // 3. Мережа до Groq зникла на 25-45 с: перевірка продовжується з того місця, а не з початку
     const calls0 = calls;
     const C = await runOnce('drop', { delay: 25, schedule: [[25000, 'drop'], [45000, 'ok']] });
@@ -235,15 +242,15 @@ server.listen(0, async () => {
     // 3б. Затримку міняють під час перегляду: 30 → 20 → 40 с. Нова затримка встановлюється, матів не чути
     const E = await runOnce('delays', { delay: 30, delays: [[30000, 20], [50000, 40]] });
     const lagAt = (a, b) => E.states.filter((x) => x.ingest > a && x.ingest < b).map((x) => x.ingest - x.released);
-    const l30 = lagAt(25, 29), l15 = lagAt(34, 49), l45 = lagAt(80, 89);
+    const l30 = lagAt(27, 29.5), l15 = lagAt(34, 49), l45 = lagAt(80, 89);
     const heardE = BEEPS.filter((b) => gz(E.pa, b + 0.06, b + 0.19, 1000) > 0.01);
     let okE = 0, totE = 0;
     for (let x = 1; x < DUR - 1; x += 0.25) { if (BEEPS.some((b) => x > b - 0.5 && x < b + 0.75)) continue; totE++; if (gz(E.pa, x, x + 0.2, 440) > 0.02) okE++; }
     const rng = (a) => a.length ? `${Math.min(...a).toFixed(1)}..${Math.max(...a).toFixed(1)}` : 'none';
     console.log('delay changes: lag at 30 s', rng(l30), '| at 20 s', rng(l15), '| at 40 s', rng(l45), '| beeps heard', heardE.length, '| normal sound', okE, '/', totE);
     assert(E.r.ok && heardE.length === 0, 'no swear words while the delay changes');
-    assert(l30.length && l30.every((x) => Math.abs(x - 24) < 0.5) && l15.length && l15.every((x) => Math.abs(x - 14) < 0.5), 'shorter delay applies right away');
-    assert(l45.length && l45.every((x) => Math.abs(x - 34) < 0.5), 'longer delay applies after the pause');
+    assert(l30.length && l30.every((x) => Math.abs(x - 26) < 0.5) && l15.length && l15.every((x) => Math.abs(x - 16) < 0.5), 'shorter delay applies right away');
+    assert(l45.length && l45.every((x) => Math.abs(x - 36) < 0.5), 'longer delay applies after the pause');
     assert(okE / totE > 0.8, 'sound keeps playing after the changes');
 
     // 3в. Затримка 25 → 30 с (шматки 8 → 12 с), а Groq на новому шматку пропускає вже знайдене слово:

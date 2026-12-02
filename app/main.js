@@ -61,7 +61,7 @@ const DEFAULTS = {
   account: 'firefox', cookiesFile: '', quality: 'max', outDir: path.join(app.getPath('videos'), 'YouTube'),
   careful: true, pot: true, proxy: '', autoClean: true,
   mild: false, customWords: '', padBefore: 60, padAfter: 60, replaceWith: 'silence', cleanFormat: 'mp4', phoneCompat: false,
-  restreamDelay: 30, channels: [],
+  restreamDelay: 30, uncheckedAudio: 'mute', channels: [],
   uiLang: '',   // порожньо: за мовою Windows
 };
 let settings = { ...DEFAULTS };
@@ -262,7 +262,11 @@ async function restreamBody(job, r, t, proxy) {
     const s = rs.state();
     if (!s.ingest) return;
     const parts = [tr('Трансляція: затримка {d} с, записано {a}', { d: rs.plan.delay, a: fmtT(s.ingest) })];
-    if (s.waiting && Date.now() - s.waiting.at < 15000) parts.push(s.waiting.code === 429 ? tr('ліміт Groq, неперевірене йде без звуку') : tr('Groq не відповідає, неперевірене йде без звуку'));
+    if (s.waiting && Date.now() - s.waiting.at < 15000) {
+      const asIs = settings.uncheckedAudio === 'play';
+      parts.push(s.waiting.code === 429 ? (asIs ? tr('ліміт Groq, неперевірене звучить як є') : tr('ліміт Groq, неперевірене йде без звуку'))
+        : (asIs ? tr('Groq не відповідає, неперевірене звучить як є') : tr('Groq не відповідає, неперевірене йде без звуку')));
+    }
     else if (s.analysisError) parts.push(tr('пошук матів перезапускається'));
     parts.push(tr('приглушено слів: {n}', { n: s.muted }));
     update(job, { stage: parts.join(', '), mutedWords: s.muted });
