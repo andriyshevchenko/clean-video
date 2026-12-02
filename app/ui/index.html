@@ -90,10 +90,15 @@
         <video id="video" controls preload="metadata"></video>
         <div class="player-error" id="playerError" hidden>Цей файл не відтворюється у вбудованому плеєрі. <button class="link" id="openExternal">Відкрити в системному плеєрі</button></div>
       </div>
-      <div class="view-toggle seg small" id="viewToggle">
-        <button type="button" data-v="preview">Перегляд зі змінами</button>
-        <button type="button" data-v="clean">Готовий файл</button>
-        <button type="button" data-v="orig">Оригінал</button>
+      <div class="view-row">
+        <div class="view-toggle seg small" id="viewToggle">
+          <button type="button" data-v="preview">Перегляд зі змінами</button>
+          <button type="button" data-v="clean">Готовий файл</button>
+          <button type="button" data-v="orig">Оригінал</button>
+        </div>
+        <span class="grow"></span>
+        <span class="diag-rec" id="dDiagRec" hidden></span>
+        <button type="button" class="ghost" id="dDiagBtn" title="Запише останні 10 с і далі, доки не натиснете «Зупинити запис»">Мат проскочив</button>
       </div>
       <div class="timeline" id="timeline" title="Клацніть, щоб перейти">
         <div class="tl-marks" id="tlMarks"></div>

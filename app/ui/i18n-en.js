@@ -435,6 +435,7 @@
     "Не вдалося зберегти діагностику": "Could not save diagnostics",
     "Цього місця трансляції вже немає.": "That part of the stream is no longer available.",
     "Трансляція перезапустилась - те місце вже не збереглося.": "The stream restarted, so that part was not kept.",
+    "Зберігаю діагностику…": "Saving diagnostics…",
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = D;
   else root.CV_EN = D;

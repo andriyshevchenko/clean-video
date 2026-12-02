@@ -902,10 +902,13 @@ H('live:delay', (id, d) => {
 });
 // «Мат проскочив»: архів із усім, що треба, щоб розібратися з цим місцем трансляції.
 // Архівом можуть поділитися, тож нічого особистого: без ключа, проксі, cookies, імені користувача в шляхах
-function redact(text) {
+function redact(text, dirs = []) {
   let s = String(text);
+  for (const d of [...dirs].sort((a, b) => b.length - a.length)) {
+    for (const v of new Set([d, d.replace(/\\/g, '/'), d.replace(/\\/g, '\\\\')])) s = s.split(v).join('<папка з відео>');
+  }
   const cut = (v) => { if (v && String(v).length > 3) s = s.split(String(v)).join('***'); };
-  cut(settings.groqKey); cut(settings.proxy); cut(settings.cookiesFile);
+  cut(settings.groqKey); cut(settings.geminiKey); cut(settings.proxy); cut(settings.cookiesFile);
   for (const d of [HOME, os.homedir()].filter(Boolean).sort((a, b) => b.length - a.length)) {
     s = s.split(d).join('~');
     if (isWin) s = s.split(d.replace(/\\/g, '/')).join('~').split(d.replace(/\\/g, '\\\\')).join('~');
@@ -913,7 +916,8 @@ function redact(text) {
   return s
     .replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/@:]+(?::[^\s/@]*)?@/gi, '$1***@')   // логін і пароль в адресах
     .replace(/\borg_[A-Za-z0-9]+/g, 'org_***')
-    .replace(/\bgsk_[A-Za-z0-9]+/g, 'gsk_***');
+    .replace(/\bgsk_[A-Za-z0-9]+/g, 'gsk_***')
+    .replace(/\bAIza[0-9A-Za-z_-]{20,}/g, 'AIza***');   // ключ Gemini
 }
 const ytId = (u) => { const m = /(?:v=|youtu\.be\/|\/live\/|\/shorts\/)([\w-]{11})/.exec(String(u || '')); return m ? m[1] : null; };
 function readTail(file, bytes) {
@@ -926,42 +930,115 @@ function readTail(file, bytes) {
   } catch { return ''; } finally { if (fd != null) try { fs.closeSync(fd); } catch { } }
 }
 let diagSeq = 0;
-H('live:diag', async (id, gen, from, to) => {
-  const rs = restreams.get(id), job = jobs.find((x) => x.id === id);
-  if (!rs || !job) return { ok: false, error: tr('Трансляція вже закінчилась - діагностику записати не вийде.') };
-  if (gen != null && String(job.rsGen || 0) !== String(gen)) return { ok: false, error: tr('Трансляція перезапустилась - те місце вже не збереглося.') };
-  const files = rs.diag(from, to);
+const mtimeIso = (f) => { try { return f ? fs.statSync(f).mtime.toISOString() : null; } catch { return null; } };
+// спільне для трансляцій і відео: дописати app.json, журнал і README, прибрати особисте, стиснути й зберегти
+async function saveDiag(job, files, logRe, readme) {
+  // папки з відео можуть бути поза профілем (D:\Ivan\..., \\PC-NAME\...) - їх назви теж не потрібні
+  const dirs = [settings.outDir, job.source && path.dirname(job.source), job.clean && path.dirname(job.clean)].filter((d) => d && d.length > 3);
   const keys = ['model', 'language', 'prompt', 'mild', 'customWords', 'padBefore', 'padAfter', 'replaceWith', 'restreamDelay', 'uncheckedAudio'];
   const safe = {}; for (const k of keys) safe[k] = settings[k];
-  // з журналу - лише відомі рядки про цю трансляцію (без команд із аргументами)
-  const want = new RegExp(`job ${escapeRe(id)} (restream (analysis|delay|encoder died|end)|diagnostics)`);
-  const logLines = readTail(P.log, 2e6).split('\n').filter((l) => want.test(l)).slice(-300);
+  // з журналу - лише відомі рядки про це відео (без команд із аргументами)
+  const logLines = readTail(P.log, 2e6).split('\n').filter((l) => logRe.test(l)).slice(-300);
   const vid = ytId(job.url);
   files.push({ name: 'app.json', data: JSON.stringify({ version: app.getVersion(), platform: process.platform, title: job.title, url: vid ? `https://www.youtube.com/watch?v=${vid}` : null, settings: safe }, null, 1) });
   files.push({ name: 'log.txt', data: logLines.join('\n') });
-  files.push({ name: 'README.txt', data: [
-    'Діагностика Clean Video: місце трансляції, де проскочив мат.',
-    'info.json - що розпізнав Groq (words), що програма вирішила глушити (hits, mutedIntervals) і як ішла перевірка (timeline). Час - секунди від початку запису трансляції.',
-    'original_16k.wav - звук, який слухав Groq (секунда 0 = range.from).',
-    'heard_clean_audio.ts - звук, який ви почули (можна відкрити у VLC).',
-    'groq/ - відповіді Groq для шматків цього місця.',
-  ].join('\r\n') });
-  for (const f of files) if (!Buffer.isBuffer(f.data)) f.data = redact(f.data);
+  files.push({ name: 'README.txt', data: readme.join('\r\n') });
+  for (const f of files) if (!Buffer.isBuffer(f.data)) f.data = redact(f.data, dirs);
   const d = new Date(), p2 = (n) => String(n).padStart(2, '0');
   const stamp = `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}-${p2(d.getMinutes())}-${p2(d.getSeconds())}`;
   const clean1 = String(job.title || '').replace(/[\\/:*?"<>|\u0000-\u001f‪-‮⁦-⁩]/g, '_').replace(/\s+/g, ' ').trim();
-  const title = Array.from(clean1).slice(0, 60).join('').trim() || 'stream';
+  const title = Array.from(clean1).slice(0, 60).join('').trim() || 'video';
   const name = `${title} ${stamp}${++diagSeq > 1 ? ' ' + diagSeq : ''}.zip`;
   const data = await zipAsync(files, d);
   // папка з відео недоступна (диск відключено, немає прав) - кладемо в папку програми
   let file = null;
   for (const dirOut of [path.join(settings.outDir || '', 'Діагностика'), path.join(HOME, 'diagnostics')]) {
-    try { fs.mkdirSync(dirOut, { recursive: true }); await fs.promises.writeFile(path.join(dirOut, name), data); file = path.join(dirOut, name); break; } catch (e) { log('job', id, 'diagnostics: cannot write to', dirOut, e.message); }
+    try { fs.mkdirSync(dirOut, { recursive: true }); await fs.promises.writeFile(path.join(dirOut, name), data); file = path.join(dirOut, name); break; } catch (e) { log('job', job.id, 'diagnostics: cannot write here:', e.code || e.message); }
   }
   if (!file) return { ok: false, error: tr('Не вдалося зберегти діагностику') };
-  log('job', id, 'diagnostics saved', name);
+  log('job', job.id, 'diagnostics saved', name);
   shell.showItemInFolder(file);
   return { ok: true, name, file };
+}
+H('live:diag', async (id, gen, from, to) => {
+  const rs = restreams.get(id), job = jobs.find((x) => x.id === id);
+  if (!rs || !job) return { ok: false, error: tr('Трансляція вже закінчилась - діагностику записати не вийде.') };
+  if (gen != null && String(job.rsGen || 0) !== String(gen)) return { ok: false, error: tr('Трансляція перезапустилась - те місце вже не збереглося.') };
+  return saveDiag(job, rs.diag(from, to), new RegExp(`job ${escapeRe(id)} (restream (analysis|delay|encoder died|end)|diagnostics)`), [
+    'Діагностика Clean Video: місце трансляції, де проскочив мат.',
+    'info.json - що розпізнав Groq (words), що програма вирішила глушити (hits, mutedIntervals) і як ішла перевірка (timeline). Час - секунди від початку запису трансляції.',
+    'original_16k.wav - звук, який слухав Groq (секунда 0 = range.from).',
+    'heard_clean_audio.ts - звук, який ви почули (можна відкрити у VLC).',
+    'groq/ - відповіді Groq для шматків цього місця.',
+  ]);
+});
+// те саме для звичайного відео: from..to - секунди у плеєрі; view - що грало (оригінал, перегляд зі змінами, готовий файл);
+// uiHits - позначки, як вони зараз у вікні (могли змінити й ще не зберегти)
+H('job:diag', async (id, from, to, view, uiHits, extra) => {
+  const job = jobs.find((x) => x.id === id);
+  if (!job) return { ok: false, error: tr('Не вдалося зберегти діагностику') };
+  // тривалість з YouTube буває неточна - не обрізаємо по ній (ffmpeg сам зупиниться в кінці файлу)
+  from = Math.max(0, Number(from) || 0);
+  to = Number(to); if (!isFinite(to) || to <= from) to = from + 15;
+  to = Math.min(to, from + 200);
+  const files = [], wd = workDir(job), t = tp();
+  // звук місця: оригінал (так його слухав Groq - 16 кГц моно) і готовий файл, якщо він є
+  // та сама доріжка й той самий відлік часу, що й під час розбору (ALIGN заповнює пропуски у звуці тишею)
+  const cut = async (src, name, missing) => {
+    if (!src || !fs.existsSync(src)) return missing;
+    if (!t.ffmpeg) return 'немає ffmpeg';
+    const out = path.join(os.tmpdir(), `cv-diag-${process.pid}-${++diagSeq}.wav`);
+    try {
+      const p = run(t.ffmpeg, ['-hide_banner', '-v', 'error', '-y', '-ss', from.toFixed(2), '-t', (to - from).toFixed(2), '-i', src,
+        '-map', '0:a:0', '-vn', '-af', clean.ALIGN, '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', out]);
+      const kill = setTimeout(() => killTree(p.child), 120000);   // повільний мережевий диск - не чекаємо вічно
+      const r = await p.done; clearTimeout(kill);
+      if (r.code !== 0 || !fs.existsSync(out)) { log('job', id, 'diagnostics: ffmpeg failed for', name); return 'ffmpeg не зміг вирізати звук'; }
+      files.push({ name, data: await fs.promises.readFile(out) });
+      return null;
+    } finally { fs.rmSync(out, { force: true }); }
+  };
+  const origErr = await cut(job.source, 'original_16k.wav', 'файл відео не знайдено');
+  const cleanErr = await cut(job.clean, 'clean_file_16k.wav', 'очищений файл ще не створено');
+  // відповіді Groq для шматків, що зачіпають це місце
+  let names = [];
+  // asr_* - звичайний розбір (шматки по 10 хв), live*_* - розбір ще під час завантаження
+  try { names = fs.readdirSync(wd).filter((n) => /^(asr|live\d*)_\d+(_\d+)?(\.[\w-]+)?\.json$/.test(n)).sort(); } catch { }
+  for (const n of names) {
+    try {
+      const c = JSON.parse(await fs.promises.readFile(path.join(wd, n), 'utf8'));
+      const a = Number(c.from) || 0, b = c.to != null ? Number(c.to) : a + (Number(c.chunk) || 600);
+      if (b >= from - 5 && a <= to + 5) files.push({ name: 'groq/' + n, data: JSON.stringify(c, null, 1) });
+    } catch { }
+  }
+  const near = (s, e) => e >= from - 5 && s <= to + 5;
+  let words = [], hits = [];
+  let tmeta = {};
+  try { const tj = JSON.parse(fs.readFileSync(path.join(wd, 'transcript.json'), 'utf8')); words = tj.words || []; tmeta = { model: tj.model, lang: tj.lang, detected: tj.detected, audioStart: tj.audioStart, gaps: tj.gaps, gapTotal: tj.gapTotal, timeBase: tj.tl, partial: tj.partial }; } catch { }
+  try { hits = JSON.parse(fs.readFileSync(path.join(wd, 'hits.json'), 'utf8')); } catch { }
+  const info = {
+    range: { from: +from.toFixed(2), to: +to.toFixed(2) },
+    view: view || null, viewAtStart: (extra && extra.viewAtStart) || null,
+    viewMeaning: { preview: 'грав оригінал, програма глушила на льоту', clean: 'грав готовий очищений файл', orig: 'грав оригінал без змін' }[view] || null,
+    originalAudio: origErr ? `немає (${origErr})` : 'original_16k.wav (секунда 0 = range.from)',
+    cleanFileAudio: cleanErr ? `немає (${cleanErr})` : 'clean_file_16k.wav',
+    // чи готовий файл зібрано з тих самих позначок, що в hits.json (інакше він глушить по-старому)
+    job: { status: job.status, hitsRev: job.hitsRev || 0, cleanRev: job.cleanRev == null ? null : job.cleanRev, needsRerender: !!job.needsRerender, unsavedEditsInWindow: !!(extra && extra.dirty),
+      hitsSaved: mtimeIso(path.join(wd, 'hits.json')), cleanFileMade: mtimeIso(job.clean) },
+    duration: job.duration, transcript: tmeta,
+    words: words.filter((w) => near(w.s, w.e)),
+    hits: hits.filter((h) => near(h.s, h.e)),
+    hitsInWindow: Array.isArray(uiHits) ? uiHits.filter((h) => h && near(h.s, h.e)) : null,
+    mutedIntervals: clean.intervals(hits, settings).filter(([a, b]) => near(a, b)).map(([a, b]) => [+a.toFixed(2), +b.toFixed(2)]),
+  };
+  files.unshift({ name: 'info.json', data: JSON.stringify(info, null, 1) });
+  return saveDiag(job, files, new RegExp(`job ${escapeRe(id)} (audio start|analyzed|rendered|timeline|diagnostics)`), [
+    'Діагностика Clean Video: місце у відео, де проскочив мат.',
+    'info.json - що розпізнав Groq (words), що програма вирішила глушити (hits; hitsInWindow - як було у вікні, з незбереженими змінами) і що саме грало (view). Час - секунди відео.',
+    'original_16k.wav - звук оригіналу, який слухав Groq (секунда 0 = range.from).',
+    'clean_file_16k.wav - той самий шматок з готового очищеного файлу.',
+    'groq/ - відповіді Groq для шматків цього місця.',
+  ]);
 });
 // ---- жива трансляція у вікні програми: cvlive://s/<id>/<спроба>/master.m3u8 (плейлисти складає restream.playlist).
 // Номер спроби в шляху: плеєр, що ще грає попередню спробу, не отримає шматків нової

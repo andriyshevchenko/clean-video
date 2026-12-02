@@ -1,7 +1,7 @@
 {
   "name": "clean-video",
   "productName": "Clean Video",
-  "version": "0.7.10",
+  "version": "0.7.11",
   "description": "Скачування відео з YouTube і приглушення матів (Windows)",
   "main": "app/main.js",
   "homepage": "https://github.com/andriyshevchenko/clean-video",

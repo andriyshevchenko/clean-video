@@ -45,6 +45,7 @@ function toast(text, kind) {
   el.textContent = text;
   $('#toasts').append(el);
   setTimeout(() => el.remove(), kind === 'bad' || text.length > 90 ? 9000 : 3500);
+  return el;
 }
 function seg(el, value, onChange) {
   const btns = $$('button', el);
@@ -335,8 +336,44 @@ async function refreshDetailData() {
   D.hits = r.hits.map((h) => ({ ...h })); D.words = r.words || [];
   renderHits(); renderTranscript(); renderTimeline();
 }
+// «Мат проскочив» у звичайному відео: так само, як у трансляції - з 10 с тому й доки не натиснуть «Зупинити запис»
+function dDiagUi() {
+  const on = !!D.diag;
+  $('#dDiagBtn').classList.toggle('rec', on);
+  $('#dDiagBtn').textContent = on ? tr('Зупинити запис') : tr('Мат проскочив');
+  $('#dDiagRec').hidden = !on;
+  if (on) {
+    const sec = Math.max(0, Math.round((Date.now() - D.diag.at) / 1000 + D.diag.tStart - D.diag.from));
+    $('#dDiagRec').textContent = '● ' + tr('Запис {t}', { t: `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}` });
+  }
+}
+function dDiagStart() {
+  const v = $('#video');
+  if (!D.job || !v.currentSrc) return toast(tr('Цей файл не відтворюється у вбудованому плеєрі.'), 'bad');
+  const from = Math.max(0, v.currentTime - 10);
+  D.diag = { id: D.job.id, from, tStart: v.currentTime, view: viewMode.get(), at: Date.now() };
+  clearInterval(D.diagT);
+  D.diagT = setInterval(() => { dDiagUi(); if (D.diag && Date.now() - D.diag.at > 180000) dDiagStop(); }, 500);
+  dDiagUi();
+}
+async function dDiagStop() {
+  const d = D.diag; if (!d) return;
+  D.diag = null; clearInterval(D.diagT); dDiagUi();
+  if (!S.jobs.has(d.id)) return;   // відео прибрали зі списку - зберігати нема чого
+  const v = $('#video');
+  // кінець - де зараз плеєр; якщо перемотали назад - скільки минуло від натискання
+  const cur = S.detail === d.id ? v.currentTime + 1 : 0;
+  const to = cur > d.from + 1 ? cur : d.tStart + (Date.now() - d.at) / 1000 + 1;
+  let r;
+  const busy = toast(tr('Зберігаю діагностику…'));
+  try { r = await api.call('job:diag', d.id, d.from, to, viewMode.get(), D.hits.filter((h) => h.e >= d.from - 5 && h.s <= to + 5), { dirty: !!D.dirty, viewAtStart: d.view }); } catch (e) { r = { ok: false, message: e.message }; }
+  if (busy && busy.remove) busy.remove();
+  if (r && r.ok) toast(tr('Діагностику збережено: {f}', { f: r.name }));
+  else toast((r && (r.error || r.message)) || tr('Не вдалося зберегти діагностику'), 'bad');
+}
 function closeDetail() {
   if (D.dirty && !confirm(tr('Зміни ще не збережено у файл. Вийти без збереження?'))) return;
+  if (D.diag) dDiagStop();   // вийшли під час запису - зберігаємо, що встигли
   clearTimeout(M.advT);
   $('#video').pause(); $('#video').removeAttribute('src'); $('#video').load();
   cancelAnimationFrame(D.raf);
@@ -564,7 +601,7 @@ document.addEventListener('keydown', (e) => {
   if (mom && e.key === 'ArrowLeft') { e.preventDefault(); momStep(-1); }
   if (mom && !e.repeat && /^[yYнН]$/.test(e.key)) momVerdict('ok');
   if (mom && !e.repeat && /^[nNтТ]$/.test(e.key)) momVerdict('no');
-  if (e.key === 'Escape' && !$('#detail').hidden && $('#live').hidden) closeDetail();
+  if (e.key === 'Escape' && !$('#detail').hidden && $('#live').hidden && !document.fullscreenElement) closeDetail();
 });
 
 // ---------------------------------------------------------------- моменти для шортсів
@@ -1228,6 +1265,7 @@ async function boot() {
   for (const j of st.jobs) S.jobs.set(j.id, j);
   S.storage = st.storage; S.update = st.update; S.packaged = st.packaged;
   viewMode = seg($('#viewToggle'), 'preview', (v) => setView(v));
+  $('#dDiagBtn').addEventListener('click', () => { if (D.diag) dDiagStop(); else dDiagStart(); });
   $$('.lib-tabs button').forEach((b) => b.addEventListener('click', () => showView(b.dataset.view)));
   $('#subsRefresh').addEventListener('click', () => loadFeed(true));
   $('#liveBack').addEventListener('click', closeLive);
