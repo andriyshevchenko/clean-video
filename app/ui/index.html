@@ -259,22 +259,16 @@
     <button class="ghost" id="liveStop" hidden>Зупинити трансляцію</button>
   </div>
   <div class="live-body">
-    <div class="player-wrap lp" id="livePlayer">
-      <video id="liveVideo" playsinline></video>
+    <div class="player-wrap">
+      <video id="liveVideo" controls></video>
       <div class="live-note" id="liveNote" hidden></div>
-      <!-- свої кнопки, як у YouTube: на весь екран - ховаються разом з курсором, коли миша стоїть -->
-      <div class="lp-bar" id="lpBar">
-        <input type="range" class="lp-seek" id="lpSeek" min="0" max="1000" value="1000" aria-label="Перемотка">
-        <div class="lp-row">
-          <button type="button" class="lp-btn" id="lpPlay" aria-label="Пауза"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="i-play" d="M8 5v14l11-7z"/><path class="i-pause" d="M6 5h4v14H6zM14 5h4v14h-4z"/></svg></button>
-          <button type="button" class="lp-btn" id="lpMute" aria-label="Звук"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 5V4L8 9z"/><path class="i-on" d="M16.5 12a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4zM14 3.2v2.1a7 7 0 0 1 0 13.4v2.1a9 9 0 0 0 0-17.6z"/><path class="i-off" d="M16 9.4 17.4 8 19.5 10.1 21.6 8 23 9.4 20.9 11.5 23 13.6 21.6 15 19.5 12.9 17.4 15 16 13.6 18.1 11.5z"/></svg></button>
-          <input type="range" class="lp-vol" id="lpVol" min="0" max="1" step="0.05" value="1" aria-label="Гучність">
-          <button type="button" class="lp-live" id="lpLive" title="До найсвіжішого"><i></i>LIVE</button>
-          <span class="lp-behind" id="lpBehind"></span>
-          <span class="grow"></span>
-          <button type="button" class="lp-btn" id="lpFull" aria-label="На весь екран"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="i-full" d="M5 5h5v2H7v3H5zM14 5h5v5h-2V7h-3zM5 14h2v3h3v2H5zM17 14h2v5h-5v-2h3z"/><path class="i-exit" d="M8 5h2v5H5V8h3zM14 5h2v3h3v2h-5zM5 14h5v5H8v-3H5zM14 14h5v2h-3v3h-2z"/></svg></button>
-        </div>
-      </div>
+    </div>
+    <div class="live-bar" id="liveBar" hidden>
+      <button type="button" class="ghost lp-live" id="lpLive" title="До найсвіжішого (L)"><i></i>LIVE</button>
+      <span class="lp-behind" id="lpBehind"></span>
+      <span class="grow"></span>
+      <span class="diag-rec" id="diagRec" hidden></span>
+      <button type="button" class="ghost" id="diagBtn" title="Запише останні 10 с і далі, доки не натиснете «Зупинити запис»">Мат проскочив</button>
     </div>
     <div class="live-ctl" id="liveCtl" hidden>
       <span>Неперевірене:</span>

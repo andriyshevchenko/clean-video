@@ -904,13 +904,13 @@ async function openLive(id) {
   clearInterval(LV.timer); LV.timer = setInterval(renderLive, 1000);
 }
 function closeLive() {
+  if (LV.diag) diagStop();   // вікно закрили під час запису - зберігаємо, що встигли
   clearInterval(LV.timer); detachLive();
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
   $('#live').hidden = true; LV.id = null;
 }
 
-// ---- кнопки плеєра трансляції (як у YouTube)
-const lp = () => $('#livePlayer');
+// ---- під плеєром трансляції: кнопка LIVE і запис для діагностики (сам плеєр - стандартний)
 // «живий» край: де плеєр стоїть, якщо не відставати (hls.js рахує це сам)
 function liveEdge() {
   const v = $('#liveVideo'), h = LV.hls;
@@ -929,83 +929,71 @@ function fmtBehind(s) { return s >= 60 ? `−${Math.floor(s / 60)}:${String(Math
 function lpUpdate() {
   if ($('#live').hidden) return;
   const v = $('#liveVideo');
-  $('#lpPlay').classList.toggle('paused', v.paused);
-  $('#lpPlay').setAttribute('aria-label', v.paused ? tr('Грати') : tr('Пауза'));
-  $('#lpMute').classList.toggle('muted', v.muted || v.volume === 0);
-  const e = liveEdge();
+  $('#liveBar').hidden = !LV.url;
   const now = isLiveNow();
+  const e = liveEdge();
   const behind = e != null && now ? Math.max(0, e - v.currentTime) : 0;
   const live = now && behind < 3;
   $('#lpLive').hidden = !now;
-  // червоний - дивишся найсвіжіше; сірий - відстаєш (натисни, щоб наздогнати)
+  // червона - дивишся найсвіжіше; сіра - відстаєш (натисни, щоб наздогнати)
   $('#lpLive').classList.toggle('on', live && !v.paused);
   $('#lpBehind').textContent = now && !live ? fmtBehind(behind) : '';
-  if (!LV.seeking && v.seekable.length) {
-    const a = v.seekable.start(0), b = v.seekable.end(v.seekable.length - 1);
-    $('#lpSeek').value = b > a ? Math.round((v.currentTime - a) / (b - a) * 1000) : 1000;
+  if (LV.diag) {
+    const sec = Math.max(0, Math.round(LV.diag.url === LV.url ? v.currentTime - LV.diag.t0 : (Date.now() - LV.diag.at) / 1000 + 10));
+    $('#diagRec').textContent = '● ' + tr('Запис {t}', { t: `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}` });
+    if (Date.now() - LV.diag.at > 180000) diagStop();   // не довше 3 хв
   }
 }
-// миша стоїть 3 с (і відео грає) - кнопки й курсор ховаються
-function lpWake() {
-  lp().classList.remove('idle');
-  clearTimeout(LV.idleT);
-  LV.idleT = setTimeout(() => {
-    const v = $('#liveVideo');
-    if (!v.paused && !LV.seeking && !$('#lpBar').matches(':hover')) lp().classList.add('idle');
-  }, 3000);
+
+// «Мат проскочив»: запис для діагностики - з 10 с тому й доки не натиснуть «Зупинити запис»
+// Час у плеєрі не збігається з часом трансляції (плеєр рахує від першого шматка, який побачив),
+// тож передаємо номер шматка відео й зсув у ньому - програма сама знає, де цей шматок у трансляції
+function streamPos(t) {
+  const fr = LV.hls && LV.hls.latestLevelDetails && LV.hls.latestLevelDetails.fragments;
+  if (!fr || !fr.length) return null;
+  let f = fr.find((x) => t >= x.start && t < x.start + x.duration);
+  if (!f) f = t < fr[0].start ? fr[0] : fr[fr.length - 1];
+  return { sn: f.sn, off: +(t - f.start).toFixed(3) };
 }
-function toggleFull() {
-  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
-  else lp().requestFullscreen().catch(() => {});
+const genOf = (url) => (/^cvlive:\/\/s\/[^/]+\/([^/]+)\//.exec(url || '') || [])[1] || null;
+function diagUi() {
+  const on = !!LV.diag;
+  $('#diagBtn').classList.toggle('rec', on);
+  $('#diagBtn').textContent = on ? tr('Зупинити запис') : tr('Мат проскочив');
+  $('#diagRec').hidden = !on;
 }
-function lpTogglePlay() { const v = $('#liveVideo'); if (v.paused) v.play().catch(() => {}); else { v.pause(); LV.catchUpUntil = 0; } lpWake(); }
-// перемотка користувача: не далі «живого» краю (інакше плеєр стане й hls.js додасть затримки), і не раніше початку
-function lpSeekTo(t) {
-  const v = $('#liveVideo'); if (!v.seekable.length) return;
-  const a = v.seekable.start(0), e = liveEdge(), b = e != null && isFinite(e) ? e : v.seekable.end(v.seekable.length - 1);
-  LV.catchUpUntil = 0;
-  v.currentTime = Math.max(a, Math.min(b, t));
+function diagStart() {
+  const v = $('#liveVideo');
+  if (!LV.url || !LV.id) return;
+  const t0 = Math.max(0, v.currentTime - 10), from = streamPos(t0);
+  if (!from) return;
+  LV.diag = { id: LV.id, url: LV.url, t0, from, at: Date.now() };
+  diagUi(); lpUpdate();
+}
+async function diagStop() {
+  const d = LV.diag; if (!d) return;
+  LV.diag = null; diagUi();
+  const v = $('#liveVideo');
+  // плеєр той самий - кінець там, де зараз; інакше (вікно закрили, трансляція перезапустилась) - скільки минуло
+  const to = d.url === LV.url && v.currentTime > d.t0 ? streamPos(v.currentTime + 1) : { sec: (Date.now() - d.at) / 1000 + 11 };
+  let r;
+  try { r = await api.call('live:diag', d.id, genOf(d.url), d.from, to); } catch (e) { r = { ok: false, message: e.message }; }
+  if (r && r.ok) toast(tr('Діагностику збережено: {f}', { f: r.name }));
+  else toast((r && (r.error || r.message)) || tr('Не вдалося зберегти діагностику'), 'bad');
 }
 function initLivePlayer() {
   const v = $('#liveVideo');
-  try { const vol = Number(localStorage.getItem('cv.vol')); if (vol >= 0 && vol <= 1 && localStorage.getItem('cv.vol') != null) v.volume = vol; v.muted = localStorage.getItem('cv.muted') === '1'; } catch { }
-  $('#lpVol').value = v.muted ? 0 : v.volume;
-  $('#lpPlay').addEventListener('click', lpTogglePlay);
-  v.addEventListener('click', lpTogglePlay);
-  v.addEventListener('dblclick', toggleFull);   // два кліки перед ним уже поставили паузу й повернули гру
-  $('#lpFull').addEventListener('click', toggleFull);
-  $('#lpLive').addEventListener('click', () => { goLive(); lpWake(); });
-  $('#lpMute').addEventListener('click', () => {
-    v.muted = !v.muted; if (!v.muted && v.volume === 0) v.volume = 0.5;
-    $('#lpVol').value = v.muted ? 0 : v.volume;
-  });
-  $('#lpVol').addEventListener('input', (e) => { v.volume = Number(e.target.value); v.muted = v.volume === 0; });
-  v.addEventListener('volumechange', () => { try { localStorage.setItem('cv.vol', String(v.volume)); localStorage.setItem('cv.muted', v.muted ? '1' : '0'); } catch { } lpUpdate(); });
-  const seek = $('#lpSeek');
-  seek.addEventListener('input', () => { LV.seeking = true; lpWake(); });
-  seek.addEventListener('change', () => {
-    if (v.seekable.length) { const a = v.seekable.start(0), b = v.seekable.end(v.seekable.length - 1); lpSeekTo(a + Number(seek.value) / 1000 * (b - a)); }
-    LV.seeking = false;
-  });
-  for (const ev of ['pointerup', 'blur']) seek.addEventListener(ev, () => { setTimeout(() => { LV.seeking = false; }, 0); });
-  for (const ev of ['play', 'pause', 'timeupdate', 'seeked']) v.addEventListener(ev, lpUpdate);
-  v.addEventListener('pause', lpWake);
-  for (const ev of ['mousemove', 'pointerdown', 'touchstart']) lp().addEventListener(ev, lpWake, { passive: true });
-  lp().addEventListener('mouseleave', () => { if (!v.paused) lp().classList.add('idle'); });
-  document.addEventListener('fullscreenchange', () => { lpWake(); $('#lpFull').setAttribute('aria-label', document.fullscreenElement ? tr('Вийти з повного екрана') : tr('На весь екран')); });
-  // клавіші, як у YouTube: пробіл/K - пауза, F - на весь екран, M - звук, L - наживо, ←/→ - 10 с
+  $('#lpLive').addEventListener('click', goLive);
+  $('#diagBtn').addEventListener('click', () => { if (LV.diag) diagStop(); else diagStart(); });
+  v.addEventListener('pause', () => { LV.catchUpUntil = 0; });
+  // гучність запам'ятовуємо між переглядами
+  try { const s = localStorage.getItem('cv.vol'); if (s != null && +s >= 0 && +s <= 1) v.volume = +s; v.muted = localStorage.getItem('cv.muted') === '1'; } catch { }
+  v.addEventListener('volumechange', () => { try { localStorage.setItem('cv.vol', String(v.volume)); localStorage.setItem('cv.muted', v.muted ? '1' : '0'); } catch { } });   // поставив на паузу - не перескакуємо самі
+  for (const ev of ['play', 'pause', 'seeked']) v.addEventListener(ev, lpUpdate);
+  // L - до найсвіжішого (як у YouTube)
   document.addEventListener('keydown', (e) => {
-    if ($('#live').hidden || !$('#drawer').hidden || e.target.closest('input:not([type=range]), textarea, select, [contenteditable]') || e.ctrlKey || e.metaKey || e.altKey) return;
-    const k = e.code;
-    if (e.repeat && k !== 'ArrowLeft' && k !== 'ArrowRight') return;
-    if (k === 'Space' || k === 'KeyK') { if (e.target.tagName === 'BUTTON' && k === 'Space') return; e.preventDefault(); lpTogglePlay(); }
-    else if (k === 'KeyF') { e.preventDefault(); toggleFull(); }
-    else if (k === 'KeyM') { e.preventDefault(); $('#lpMute').click(); lpWake(); }
-    else if (k === 'KeyL') { e.preventDefault(); goLive(); lpWake(); }
-    else if (k === 'ArrowLeft' || k === 'ArrowRight') {
-      if (e.target.matches('input[type=range]')) return;
-      e.preventDefault(); lpSeekTo(v.currentTime + (k === 'ArrowLeft' ? -10 : 10)); lpWake();
-    }
+    if ($('#live').hidden || !$('#drawer').hidden || e.target.closest('input:not([type=range]), textarea, select, [contenteditable]') || e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+    if (e.code === 'KeyL') { e.preventDefault(); goLive(); }
   });
   setInterval(lpUpdate, 500);
 }
@@ -1030,6 +1018,7 @@ async function renderLive() {
   $('#liveStatus').textContent = j.status === 'error' ? (j.error || tr('Помилка'))
     : j.live ? j.stage || '' : ACTIVE.includes(j.status) ? (j.stage || tr('Підключаюсь до трансляції…')) : (j.stage || '');
   // попередньої спроби більше немає (повтор чи прибрано): не тримаємо застиглий кадр
+  if (LV.diag && LV.diag.url !== j.liveUrl) diagStop();   // трансляція перезапустилась - зберігаємо записане до того
   if (!j.liveUrl) {
     if (LV.url) detachLive();
     liveNote(j.status === 'error' ? (j.error || tr('Помилка')) : ACTIVE.includes(j.status) ? tr('Підключаюсь до трансляції…') : (j.stage || ''));
@@ -1068,7 +1057,6 @@ async function renderLive() {
     h.once(window.Hls.Events.LEVEL_LOADED, (_e, d) => { if (LV.hls === h && d.details && d.details.live) goLive(); });
     liveNote('');
     v.play().catch(() => {});
-    lpWake();
   } finally { liveBusy = false; }
 }
 

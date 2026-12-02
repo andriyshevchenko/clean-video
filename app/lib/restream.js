@@ -23,7 +23,7 @@ const FRAME = 8;               // байтів на кадр: f32 × 2 кана�
 const PCM_BPS = 32000;         // звук для пошуку матів: 16 кГц × 16 біт × моно
 const PCM_KEEP = 600;          // скільки секунд цього звуку тримати в пам'яті (трансляція може йти годинами)
 const SEG = 2;                 // тривалість шматка HLS, с
-const HOLD = 2 * SEG;          // на стільки плеєр стоїть позаду кінця плейлиста (у плеєрі - liveSyncDuration)
+const HOLD = 2 * SEG;          // на стільки плеєр стоїть позаду кінця плейлиста (плеєр бере це з HOLD-BACK у плейлисті)
 const GUARD = 1.0;             // запас перед межею перевіреного (слово, що почалося до неї, належить наступному шматку)
 const RAMP = 0.015;            // плавне вимикання/вмикання звуку, с
 const WINDOW = 600;            // скільки секунд тримаємо в плейлисті (можна трохи перемотати назад)
@@ -106,6 +106,7 @@ function pcmRing(keepBytes) {
   let base = 0, total = 0;
   return {
     size: () => total,
+    base: () => base,               // звідки звук ще є в пам'яті (раніше - вже відкинуто)
     clear() { bufs.length = 0; base = total; },
     append(b) {
       if (!b.length) return;
@@ -289,7 +290,7 @@ function start({ t, ytArgs, url, workDir, delay, settings, fetcher, key, signal,
     const hard = setTimeout(() => killTree(enc.child), 5000);
     const e = await enc.done;
     clearTimeout(hard);
-    chunks.length = 0; pcm.clear();   // звук у пам'яті більше не потрібен
+    chunks.length = 0;   // звук для пошуку матів (до 10 хв) лишається до кінця перегляду - для діагностики
     encClosed = true;   // ENDLIST лише коли кодер дописав останній шматок
     const all = a.lines.concat(b.lines).join('\n');
     const failure = fatal || encFailed;
@@ -345,7 +346,84 @@ function start({ t, ytArgs, url, workDir, delay, settings, fetcher, key, signal,
     return { ...P };
   }
 
-  return { done, dir, playlist, plan: P, state, setDelay, children: kids };
+  // ---------------- діагностика («Мат проскочив»): що було з цим місцем трансляції
+  // стан щосекунди за останні 15 хв - видно, чи Groq відставав, коли це місце йшло в плеєр
+  const timeline = [];
+  const tlTimer = setInterval(() => {
+    const s = state();
+    timeline.push({ at: Date.now(), ingest: +s.ingest.toFixed(2), released: +s.released.toFixed(2), until: s.until === -1 ? -1 : +s.until.toFixed(2),
+      delay: s.delay, chunk: s.chunk, unchecked: settings.uncheckedAudio || 'mute', waiting: s.waiting ? s.waiting.code : null, error: s.analysisError || null });
+    if (timeline.length > 900) timeline.shift();
+  }, 1000);
+  done.finally(() => clearInterval(tlTimer));
+
+  // місце в трансляції (с): { sn, off } - номер шматка відео й зсув у ньому (так його бачить плеєр), або просто секунди
+  function streamSec(p) {
+    if (typeof p === 'number') return p;
+    if (!p || !Number.isInteger(p.sn)) return null;
+    const s = readList(path.join(dir, 'v.m3u8')).find((x) => Number((/(\d+)\.ts$/.exec(x.name) || [])[1]) === p.sn);
+    return s ? s.start + Math.max(0, Math.min(Number(p.off) || 0, s.dur + 1)) : null;
+  }
+  // from, to - див. streamSec; to може бути { sec } - тривалість від from. Повертає файли для архіву
+  const DIAG_MAX = 200;
+  function diag(fromP, toP) {
+    let from = streamSec(fromP);
+    if (from == null || !isFinite(from)) throw new Error(tr('Цього місця трансляції вже немає.'));
+    from = Math.max(0, from);
+    let to = toP && toP.sec != null ? from + Number(toP.sec) : streamSec(toP);
+    if (to == null || !isFinite(to) || to <= from) to = from + 15;
+    to = Math.min(to, from + DIAG_MAX);   // не більше ~3 хв
+    const files = [];
+    const near = (a, b) => b >= from - 5 && a <= to + 5;
+    // 1) звук, який слухав Groq (оригінал, до глушіння), 16 кГц - якщо він ще в пам'яті (останні 10 хв)
+    const a0 = Math.floor(from * PCM_BPS / 2) * 2, len = Math.floor((to - from) * PCM_BPS / 2) * 2;
+    const inMem = a0 >= pcm.base() && a0 < pcm.size();
+    if (inMem) files.push({ name: 'original_16k.wav', data: wav(pcm.read(a0, Math.min(len, pcm.size() - a0)), 16000) });
+    // 2) що чула людина: очищений звук з плейлиста (шматки HLS, склеєні в один .ts)
+    const heard = readList(path.join(dir, 'a.m3u8')).filter((s) => s.start + s.dur > from - 1 && s.start < to + 1);
+    const segs = [];
+    for (const s of heard) { try { segs.push(fs.readFileSync(path.join(dir, s.name))); } catch { } }
+    if (segs.length) files.push({ name: 'heard_clean_audio.ts', data: Buffer.concat(segs) });
+    // 3) сирі відповіді Groq для шматків, що зачіпають це місце
+    let names = [];
+    try {
+      // шматок i розміру c - це приблизно [i*c, (i+1)*c + 2]: зайві файли навіть не читаємо (за години трансляції їх тисячі)
+      names = fs.readdirSync(dir).filter((n) => {
+        const m = /^live(\d*)_(\d+)(\.[\w-]+)?\.json$/.exec(n);
+        if (!m) return false;
+        const c = Number(m[1]) || P.chunk, i = Number(m[2]);
+        return near(i * c - 3, (i + 1) * c + 3);
+      });
+    } catch { }
+    for (const n of names.sort()) {
+      try { const c = JSON.parse(fs.readFileSync(path.join(dir, n), 'utf8')); if (near(c.from, c.to)) files.push({ name: 'groq/' + n, data: JSON.stringify(c, null, 1) }); } catch { }
+    }
+    // 4) що програма з цього зробила
+    const info = {
+      range: { from: +from.toFixed(2), to: +to.toFixed(2), segmentsFrom: heard.length ? heard[0].start : null },
+      originalAudio: inMem ? 'original_16k.wav (секунда 0 = from)' : 'немає (звук уже не в пам\'яті)',
+      now: state(), plan: { ...P }, lockedLang, uncheckedAudio: settings.uncheckedAudio || 'mute',
+      words: words.filter((w) => near(w.s, w.e)),
+      hits: hits.filter((h) => near(h.s, h.e)),
+      carriedHits: keep.filter((h) => near(h.s, h.e)),
+      mutedIntervals: iv.filter(([a, b]) => near(a, b)),
+      timeline: timeline.filter((x) => x.released >= from - 30 && x.released <= to + 30),
+    };
+    files.unshift({ name: 'info.json', data: JSON.stringify(info, null, 1) });
+    return files;
+  }
+
+  return { done, dir, playlist, plan: P, state, setDelay, diag, children: kids };
+}
+
+// PCM 16 біт моно → .wav
+function wav(pcmBuf, rate) {
+  const h = Buffer.alloc(44);
+  h.write('RIFF', 0); h.writeUInt32LE(36 + pcmBuf.length, 4); h.write('WAVE', 8);
+  h.write('fmt ', 12); h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20); h.writeUInt16LE(1, 22);
+  h.writeUInt32LE(rate, 24); h.writeUInt32LE(rate * 2, 28); h.writeUInt16LE(2, 32); h.writeUInt16LE(16, 34);
+  h.write('data', 36); h.writeUInt32LE(pcmBuf.length, 40);
+  return Buffer.concat([h, pcmBuf]);
 }
 
 module.exports = { MIN_DELAY, start, args, plan, readList, makeDecimator, pcmRing, SEG, HOLD };

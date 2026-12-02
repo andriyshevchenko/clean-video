@@ -12,6 +12,7 @@ const I18N = require('./ui/i18n');
 const tr = I18N.t;
 const updater = require('./lib/updater');
 const restream = require('./lib/restream');
+const { zipAsync } = require('./lib/zip');
 
 // ---------------------------------------------------------------- папки: спільна папка даних для всіх копій програми
 const os = require('os');
@@ -898,6 +899,69 @@ H('live:delay', (id, d) => {
   settings.restreamDelay = p.delay; saveSettings();
   update(job, { rsDelay: p.delay });
   return { ok: true, delay: p.delay };
+});
+// «Мат проскочив»: архів із усім, що треба, щоб розібратися з цим місцем трансляції.
+// Архівом можуть поділитися, тож нічого особистого: без ключа, проксі, cookies, імені користувача в шляхах
+function redact(text) {
+  let s = String(text);
+  const cut = (v) => { if (v && String(v).length > 3) s = s.split(String(v)).join('***'); };
+  cut(settings.groqKey); cut(settings.proxy); cut(settings.cookiesFile);
+  for (const d of [HOME, os.homedir()].filter(Boolean).sort((a, b) => b.length - a.length)) {
+    s = s.split(d).join('~');
+    if (isWin) s = s.split(d.replace(/\\/g, '/')).join('~').split(d.replace(/\\/g, '\\\\')).join('~');
+  }
+  return s
+    .replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/@:]+(?::[^\s/@]*)?@/gi, '$1***@')   // логін і пароль в адресах
+    .replace(/\borg_[A-Za-z0-9]+/g, 'org_***')
+    .replace(/\bgsk_[A-Za-z0-9]+/g, 'gsk_***');
+}
+const ytId = (u) => { const m = /(?:v=|youtu\.be\/|\/live\/|\/shorts\/)([\w-]{11})/.exec(String(u || '')); return m ? m[1] : null; };
+function readTail(file, bytes) {
+  let fd;
+  try {
+    fd = fs.openSync(file, 'r');
+    const size = fs.fstatSync(fd).size, n = Math.min(size, bytes), b = Buffer.alloc(n);
+    fs.readSync(fd, b, 0, n, size - n);
+    return b.toString('utf8');
+  } catch { return ''; } finally { if (fd != null) try { fs.closeSync(fd); } catch { } }
+}
+let diagSeq = 0;
+H('live:diag', async (id, gen, from, to) => {
+  const rs = restreams.get(id), job = jobs.find((x) => x.id === id);
+  if (!rs || !job) return { ok: false, error: tr('Трансляція вже закінчилась - діагностику записати не вийде.') };
+  if (gen != null && String(job.rsGen || 0) !== String(gen)) return { ok: false, error: tr('Трансляція перезапустилась - те місце вже не збереглося.') };
+  const files = rs.diag(from, to);
+  const keys = ['model', 'language', 'prompt', 'mild', 'customWords', 'padBefore', 'padAfter', 'replaceWith', 'restreamDelay', 'uncheckedAudio'];
+  const safe = {}; for (const k of keys) safe[k] = settings[k];
+  // з журналу - лише відомі рядки про цю трансляцію (без команд із аргументами)
+  const want = new RegExp(`job ${escapeRe(id)} (restream (analysis|delay|encoder died|end)|diagnostics)`);
+  const logLines = readTail(P.log, 2e6).split('\n').filter((l) => want.test(l)).slice(-300);
+  const vid = ytId(job.url);
+  files.push({ name: 'app.json', data: JSON.stringify({ version: app.getVersion(), platform: process.platform, title: job.title, url: vid ? `https://www.youtube.com/watch?v=${vid}` : null, settings: safe }, null, 1) });
+  files.push({ name: 'log.txt', data: logLines.join('\n') });
+  files.push({ name: 'README.txt', data: [
+    'Діагностика Clean Video: місце трансляції, де проскочив мат.',
+    'info.json - що розпізнав Groq (words), що програма вирішила глушити (hits, mutedIntervals) і як ішла перевірка (timeline). Час - секунди від початку запису трансляції.',
+    'original_16k.wav - звук, який слухав Groq (секунда 0 = range.from).',
+    'heard_clean_audio.ts - звук, який ви почули (можна відкрити у VLC).',
+    'groq/ - відповіді Groq для шматків цього місця.',
+  ].join('\r\n') });
+  for (const f of files) if (!Buffer.isBuffer(f.data)) f.data = redact(f.data);
+  const d = new Date(), p2 = (n) => String(n).padStart(2, '0');
+  const stamp = `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}-${p2(d.getMinutes())}-${p2(d.getSeconds())}`;
+  const clean1 = String(job.title || '').replace(/[\\/:*?"<>|\u0000-\u001f‪-‮⁦-⁩]/g, '_').replace(/\s+/g, ' ').trim();
+  const title = Array.from(clean1).slice(0, 60).join('').trim() || 'stream';
+  const name = `${title} ${stamp}${++diagSeq > 1 ? ' ' + diagSeq : ''}.zip`;
+  const data = await zipAsync(files, d);
+  // папка з відео недоступна (диск відключено, немає прав) - кладемо в папку програми
+  let file = null;
+  for (const dirOut of [path.join(settings.outDir || '', 'Діагностика'), path.join(HOME, 'diagnostics')]) {
+    try { fs.mkdirSync(dirOut, { recursive: true }); await fs.promises.writeFile(path.join(dirOut, name), data); file = path.join(dirOut, name); break; } catch (e) { log('job', id, 'diagnostics: cannot write to', dirOut, e.message); }
+  }
+  if (!file) return { ok: false, error: tr('Не вдалося зберегти діагностику') };
+  log('job', id, 'diagnostics saved', name);
+  shell.showItemInFolder(file);
+  return { ok: true, name, file };
 });
 // ---- жива трансляція у вікні програми: cvlive://s/<id>/<спроба>/master.m3u8 (плейлисти складає restream.playlist).
 // Номер спроби в шляху: плеєр, що ще грає попередню спробу, не отримає шматків нової

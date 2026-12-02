@@ -5,6 +5,7 @@
 process.env.CV_TOOLS = 'system';
 const http = require('http');
 const fs = require('fs');
+const zlib = require('zlib');
 const path = require('path');
 const os = require('os');
 const assert = require('assert');
@@ -93,7 +94,7 @@ const gz = (p, t0, t1, f) => {
 };
 const firstPts = (file, sel) => Number(execFileSync('ffprobe', ['-v', 'error', '-select_streams', sel, '-show_entries', 'packet=pts_time', '-read_intervals', '%+#1', '-of', 'csv=p=0', file]).toString().trim().split('\n')[0].replace(/,+$/, ''));
 
-async function runOnce(label, { delay, groq, burst, schedule = [], delays = [], unchecked }) {
+async function runOnce(label, { delay, groq, burst, schedule = [], delays = [], unchecked, diagAt }) {
   if (burst) process.env.RS_BURST = String(burst); else delete process.env.RS_BURST;
   const timers = schedule.map(([ms, mode]) => setTimeout(() => { groqMode = mode; }, ms));
   const restream = require(path.join(LIB, 'restream.js'));
@@ -109,7 +110,10 @@ async function runOnce(label, { delay, groq, burst, schedule = [], delays = [], 
   // «телефон»: раз на 0.5 с бере плейлисти, як плеєр; відео ніколи не має випереджати звук
   let videoAhead = 0;
   // затримку міняють посеред перегляду
-  const switches = [];
+  const switches = [], dTimers0 = [];
+  // «Мат проскочив» посеред трансляції
+  let diagFiles = null;
+  if (diagAt) dTimers0.push(setTimeout(() => { diagFiles = rs.diag(diagAt[1], diagAt[2]); }, diagAt[0]));
   const dTimers = delays.map(([ms, d, miss]) => setTimeout(() => { if (miss) missLong = miss; switches.push(rs.state()); rs.setDelay(d); }, ms));
   const poll = setInterval(() => {
     const a = rs.playlist('audio.m3u8'), v = rs.playlist('video.m3u8');
@@ -120,7 +124,7 @@ async function runOnce(label, { delay, groq, burst, schedule = [], delays = [], 
     seen.push({ ae, ve, s: states.length ? states[states.length - 1] : null });
   }, 500);
   const r = await rs.done;
-  clearInterval(poll); timers.forEach(clearTimeout); dTimers.forEach(clearTimeout);
+  clearInterval(poll); timers.forEach(clearTimeout); dTimers.forEach(clearTimeout); dTimers0.forEach(clearTimeout);
   const st = r.state;
   console.log(label, 'done', JSON.stringify({ ok: r.ok, seconds: +r.seconds.toFixed(1), ...st }));
 
@@ -131,7 +135,7 @@ async function runOnce(label, { delay, groq, burst, schedule = [], delays = [], 
   // начало шкали: перший пакет першого шматка (з тими самими зсувами, що бачить плеєр)
   const firstSeg = (pl) => path.join(rs.dir, rs.playlist(pl).split('\n').find((l) => /\.ts$/.test(l)));
   const aStart = firstPts(firstSeg('audio.m3u8'), 'a:0'), vStart = firstPts(firstSeg('video.m3u8'), 'v:0');
-  return { rs, r, st, states, seen, videoAhead, pa, aStart, vStart, switches };
+  return { rs, r, st, states, seen, videoAhead, pa, aStart, vStart, switches, diagFiles };
 }
 
 server.listen(0, async () => {
@@ -154,7 +158,7 @@ server.listen(0, async () => {
     }
 
     // 1. Звичайна робота: затримка 25 с, трансляція приходить пачками по 5 с
-    const A = await runOnce('normal', { delay: 25, burst: 5 });
+    const A = await runOnce('normal', { delay: 25, burst: 5, diagAt: [72000, 30, 40] });
     assert(A.r.ok, 'stream completed');
     assert(A.st.ended && A.st.until === -1, 'fully checked at the end');
     // кожен мат заглушено
@@ -208,6 +212,53 @@ server.listen(0, async () => {
     assert.strictEqual(A.videoAhead, 0, 'video never ahead of clean audio in playlists');
     const master = A.rs.playlist('master.m3u8');
     assert(/TYPE=AUDIO/.test(master) && /audio\.m3u8/.test(master), 'master playlist with audio rendition');
+
+    // 1б. Діагностика: архів з усім про місце 30-40 с
+    {
+      const restreamLib = require(path.join(LIB, 'restream.js'));
+      const F = A.diagFiles, by = (n) => F && F.find((f) => f.name === n);
+      assert(F, 'diagnostics collected');
+      const info = JSON.parse(by('info.json').data);
+      const wavF = by('original_16k.wav'), heardF = by('heard_clean_audio.ts'), groqF = F.filter((f) => f.name.startsWith('groq/'));
+      const beepsIn = BEEPS.filter((b) => b >= 30 && b < 40);
+      const hitOk = beepsIn.every((b) => info.hits.some((h) => h.on && h.s <= b + 0.3 && h.e >= b));
+      console.log('diag:', F.map((f) => f.name).join(', '), '| wav', wavF && wavF.data.length, '| words', info.words.length, '| hits', info.hits.length, '| timeline', info.timeline.length);
+      assert(wavF && wavF.data.length === 44 + 10 * 32000, 'original audio of the range (16 kHz)');
+      assert(heardF && heardF.data.length > 10000 && heardF.data[0] === 0x47, 'what the viewer heard (MPEG-TS)');
+      assert(groqF.length >= 1 && groqF.every((f) => JSON.parse(f.data).words), 'raw Groq answers for the range');
+      assert(beepsIn.length && hitOk && info.words.length > 3 && info.timeline.length > 5, 'words, hits and timeline for the range');
+      // у wav справжній звук того місця: на маті (1 кГц) є сигнал
+      const pcmW = wavF.data.subarray(44), smp = (k) => pcmW.readInt16LE(k * 2) / 32768;
+      const b0 = beepsIn[0] - 30, k0 = Math.floor((b0 + 0.06) * 16000), n0 = Math.floor(0.12 * 16000);
+      let re = 0, im = 0; for (let k = 0; k < n0; k++) { const x = smp(k0 + k); re += x * Math.cos(2 * Math.PI * 1000 * k / 16000); im += x * Math.sin(2 * Math.PI * 1000 * k / 16000); }
+      const beepLevel = Math.hypot(re, im) / n0;
+      console.log('diag wav: 1 kHz at the swear word', beepLevel.toFixed(4));
+      assert(beepLevel > 0.01, 'diagnostic audio is the real audio of that moment');
+      // місце так, як його знає плеєр: номер шматка відео + зсув (і після кінця трансляції звук ще є)
+      const segs = restreamLib.readList(path.join(A.rs.dir, 'v.m3u8'));
+      const s15 = segs.find((x) => /_000015\.ts$/.test(x.name));
+      const F2 = A.rs.diag({ sn: 15, off: 0.5 }, { sec: 10 });
+      const i2 = JSON.parse(F2.find((f) => f.name === 'info.json').data);
+      console.log('diag by segment: seg 15 starts', s15 && s15.start, '| range', JSON.stringify(i2.range));
+      assert(s15 && Math.abs(i2.range.from - (s15.start + 0.5)) < 0.01 && Math.abs(i2.range.to - i2.range.from - 10) < 0.01 && F2.some((f) => f.name === 'original_16k.wav'), 'position by player segment');
+      assert.throws(() => A.rs.diag({ sn: 99999, off: 0 }, { sec: 5 }), 'unknown segment is an error');
+      // архів .zip читається: розбираємо центральний каталог і розпаковуємо кожен файл
+      const { zip, crc32 } = require(path.join(LIB, 'zip.js'));
+      void restreamLib;
+      const z = zip(F);
+      const eocd = z.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+      const n = z.readUInt16LE(eocd + 10); let off = z.readUInt32LE(eocd + 16); const out = {};
+      for (let k = 0; k < n; k++) {
+        const method = z.readUInt16LE(off + 10), crc = z.readUInt32LE(off + 16), csz = z.readUInt32LE(off + 20), nl = z.readUInt16LE(off + 28), el = z.readUInt16LE(off + 30), cl = z.readUInt16LE(off + 32), lo = z.readUInt32LE(off + 42);
+        const name = z.toString('utf8', off + 46, off + 46 + nl);
+        const lnl = z.readUInt16LE(lo + 26), lel = z.readUInt16LE(lo + 28);
+        const body = z.subarray(lo + 30 + lnl + lel, lo + 30 + lnl + lel + csz);
+        const data = method === 8 ? zlib.inflateRawSync(body) : body;
+        assert(crc32(data) === crc, 'zip crc ' + name);
+        out[name] = data; off += 46 + nl + el + cl;
+      }
+      assert(n === F.length && F.every((f) => Buffer.compare(out[f.name], Buffer.isBuffer(f.data) ? f.data : Buffer.from(f.data)) === 0), 'zip archive round-trips');
+    }
 
     // 2. Groq не працює: мати не звучать (тиша), затримка не росте
     const B = await runOnce('groqdown', { delay: 25, groq: 'down' });
