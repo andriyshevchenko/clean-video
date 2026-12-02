@@ -144,6 +144,11 @@
           <button class="ghost" id="momCopy">Скопіювати взяті моменти</button>
           <span class="hint" id="momStat"></span>
         </div>
+        <div class="mom-find">
+          <input id="momExtra" type="text" maxlength="500" placeholder="Що ще шукати (необов'язково), наприклад: моменти, де він співає">
+          <div class="row"><button class="primary" id="momFindBtn">Знайти моменти</button><button class="ghost" id="momStopBtn" hidden>Зупинити</button></div>
+          <p class="hint" id="momProg">Gemini прочитає текст відео, потім подивиться й послухає кожен знайдений шматок і залишить лише справжні моменти: смішне й постіронію, бомбьожки, переляки, епічне.</p>
+        </div>
       </div>
     </aside>
   </div>
@@ -171,6 +176,16 @@
       <label class="field"><span>Мова відео</span>
         <select id="sLang"><option value="auto">Визначати автоматично</option><option value="uk">Українська</option><option value="ru">Російська</option><option value="en">Англійська</option></select>
         <small>Якщо мова відома, розпізнавання точніше.</small></label>
+    </section>
+    <section data-stab="clean">
+      <h3>Пошук моментів для шортсів (Gemini)</h3>
+      <label class="field"><span>Ключ API</span>
+        <div class="row"><input id="sGemKey" type="password" spellcheck="false" placeholder="AIza…"><button class="ghost" id="verifyGem">Перевірити</button></div>
+        <small id="gemStatus">Ключ створюється на <button class="link" data-href="https://aistudio.google.com/apikey">aistudio.google.com/apikey</button>. Він зберігається лише на цьому комп'ютері.</small>
+      </label>
+      <label class="field"><span>Модель</span>
+        <select id="sGemTier"><option value="pro">Pro: найкраща якість, приблизно $1 за годину відео</option><option value="flash">Flash: дешевше, приблизно $0.30 за годину відео</option></select>
+        <small>Gemini читає текст відео, а потім дивиться й слухає кожен знайдений шматок і відкидає хибні.</small></label>
     </section>
     <section data-stab="clean">
       <h3>Що глушити</h3>

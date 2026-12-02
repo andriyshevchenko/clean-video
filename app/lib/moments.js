@@ -6,7 +6,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const CATS = ['funny', 'rage', 'scare', 'epic'];
+const CATS = ['funny', 'rage', 'scare', 'epic', 'custom'];
 const FILE = 'moments.json';
 const MIN_LEN = 3;      // коротший момент не показуємо
 const MAX_SHOWN = 500;  // більше у вікні не показуємо (у файлі лишаються всі)

@@ -17,6 +17,7 @@ const restream = require('./lib/restream');
 const os = require('os');
 const library = require('./lib/library');
 const moments = require('./lib/moments');
+const shorts = require('./lib/shorts');
 const HOME = process.env.CV_HOME || path.join(os.homedir(), '.cleanvideo');
 const P = {
   settings: path.join(HOME, 'settings.json'),
@@ -58,6 +59,7 @@ if (app.isPackaged && !process.env.CV_HOME) {
 
 const DEFAULTS = {
   groqKey: '', model: 'whisper-large-v3-turbo', language: 'auto', prompt: '',
+  geminiKey: '', geminiTier: 'pro',   // пошук моментів для шортсів
   account: 'firefox', cookiesFile: '', quality: 'max', outDir: path.join(app.getPath('videos'), 'YouTube'),
   careful: true, pot: true, proxy: '', autoClean: true,
   mild: false, customWords: '', padBefore: 60, padAfter: 60, replaceWith: 'silence', cleanFormat: 'mp4', phoneCompat: false,
@@ -83,7 +85,7 @@ const saveSettings = () => writeAtomic(P.settings, JSON.stringify(settings, null
 
 function log(...a) {
   const line = new Date().toISOString().replace('T', ' ').slice(0, 19) + '  ' + a.join(' ');
-  try { fs.appendFileSync(P.log, line.replace(new RegExp(escapeRe(settings.groqKey || '\u0000'), 'g'), '***') + '\n'); } catch { }
+  try { fs.appendFileSync(P.log, line.replace(new RegExp(escapeRe(settings.groqKey || '\u0000'), 'g'), '***').replace(new RegExp(escapeRe(settings.geminiKey || '\u0000'), 'g'), '***') + '\n'); } catch { }
 }
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -797,6 +799,37 @@ H('job:save-hits', (id, hits) => {
   return { ok: true };
 });
 // моменти для шортсів: читаємо й зберігаємо рішення (беру / ні, змінені межі)
+// пошук моментів: Gemini читає текст, потім дивиться й слухає кожного кандидата
+const shortsRuns = new Map();   // id завдання -> AbortController
+H('gemini:verify', (key, tier) => shorts.verifyKey(fetcher, key || settings.geminiKey, tier || settings.geminiTier));
+H('moments:find', (id, extra) => {
+  const job = jobs.find((j) => j.id === id);
+  if (!job) return { ok: false };
+  if (!settings.geminiKey) return { ok: false, message: tr('Спершу додайте ключ Gemini у налаштуваннях.') };
+  if (!job.source || !fs.existsSync(job.source)) return { ok: false, message: tr('Файл відео не знайдено.') };
+  if (shortsRuns.has(id)) return { ok: true, running: true };
+  const ac = new AbortController();
+  shortsRuns.set(id, ac);
+  const t = tp();
+  const cutClip = async (from, dur, out) => {
+    const p = run(t.ffmpeg, ['-hide_banner', '-v', 'error', '-y', '-ss', from.toFixed(2), '-t', dur.toFixed(2), '-i', job.source,
+      '-map', '0:v:0?', '-map', '0:a:0?', '-vf', 'scale=-2:360,fps=5', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '32', '-pix_fmt', 'yuv420p',
+      '-c:a', 'aac', '-b:a', '64k', '-ac', '1', '-movflags', '+faststart', out]);
+    const onAbort = () => killTree(p.child);
+    ac.signal.addEventListener('abort', onAbort, { once: true });
+    const r = await p.done;
+    ac.signal.removeEventListener('abort', onAbort);
+    if (r.code !== 0 || !fs.existsSync(out)) throw new Error('ffmpeg: ' + r.lines.slice(-2).join(' '));
+  };
+  shorts.findMoments({ fetcher, key: settings.geminiKey, tier: settings.geminiTier, extra, lang: I18N.lang(), job, workDir: workDir(job), cutClip,
+    signal: ac.signal, log, onProgress: (p) => send('moments:progress', { id, ...p }) })
+    .then((r) => send('moments:done', { id, ok: true, ...r }))
+    .catch((e) => { log('shorts', id, 'error', e.stack || e); send('moments:done', { id, ok: false, stopped: e.kind === 'abort', message: e.message }); })
+    .finally(() => shortsRuns.delete(id));
+  return { ok: true };
+});
+H('moments:stop', (id) => { const ac = shortsRuns.get(id); if (ac) ac.abort(); return { ok: true }; });
+H('moments:running', (id) => ({ ok: true, running: shortsRuns.has(id) }));
 H('moments:get', (id) => {
   const job = jobs.find((j) => j.id === id);
   if (!job) return { ok: false };

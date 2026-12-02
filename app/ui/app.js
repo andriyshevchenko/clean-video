@@ -569,11 +569,11 @@ document.addEventListener('keydown', (e) => {
 
 // ---------------------------------------------------------------- моменти для шортсів
 // Список лежить у work/<id>/moments.json; тут - перегляд, рішення «беру / ні» і підрізання меж
-const MCAT = { all: 'Усі', funny: 'Смішне й постіронія', rage: 'Бомбьожка', scare: 'Переляк', epic: 'Епічне' };   // i18n-keys
-const MCHK = { frames: 'кадри перевірені', text: 'знайдено за текстом' };   // i18n-keys
-const M = { list: [], cur: -1, filter: 'all', stop: null, advT: 0, on: false, job: null };
+const MCAT = { all: 'Усі', funny: 'Смішне й постіронія', rage: 'Бомбьожка', scare: 'Переляк', epic: 'Епічне', custom: 'Ваш запит' };   // i18n-keys
+const MCHK = { frames: 'перевірено відео й звук', text: 'знайдено лише за текстом' };   // i18n-keys
+const M = { list: [], cur: -1, filter: 'all', stop: null, advT: 0, on: false, job: null, busy: false };
 
-async function momLoad(id) {
+async function momLoad(id, keepMsg) {
   clearTimeout(M.advT);
   Object.assign(M, { list: [], cur: -1, filter: 'all', stop: null, job: id });
   momRender();
@@ -581,10 +581,47 @@ async function momLoad(id) {
   if (S.detail !== id) return;
   if (r && r.ok) M.list = r.moments || [];
   M.cur = M.list.length ? 0 : -1;
-  // у цього відео моментів немає - не лишаємо людину на порожній вкладці з прихованими матами
-  if (!M.list.length && M.on) $('.side .tabs button[data-tab="hits"]').click();
-  else momRender();
+  momRender();
+  const run = await api.call('moments:running', id);
+  if (S.detail !== id) return;
+  if (run && run.running) momBusy(true);
+  else momBusy(false, keepMsg ? undefined : tr(MOM_HINT));
 }
+// ---- пошук: кнопка, хід, зупинка
+const MOM_HINT = 'Gemini прочитає текст відео, потім подивиться й послухає кожен знайдений шматок і залишить лише справжні моменти: смішне й постіронію, бомбьожки, переляки, епічне.';   // i18n-keys
+function momBusy(on, text) {
+  M.busy = on;
+  $('#momFindBtn').hidden = on; $('#momStopBtn').hidden = !on; $('#momExtra').disabled = on;
+  if (text !== undefined) $('#momProg').textContent = text;
+  else if (on) $('#momProg').textContent = tr('Шукаю…');
+}
+$('#momFindBtn').addEventListener('click', async () => {
+  const id = M.job;
+  if (M.list.some((m) => m.verdict) && !confirm(tr('Новий пошук замінить поточний список разом із вашими позначками. Продовжити?'))) return;
+  const r = await api.call('moments:find', id, $('#momExtra').value);
+  if (!r || !r.ok) {
+    toast((r && r.message) || tr('Не вдалося почати пошук.'), 'bad');
+    if (r && /Gemini/.test(r.message || '')) { openDrawer(false); setTimeout(() => $('#sGemKey').focus(), 60); }
+    return;
+  }
+  if (S.detail === id) momBusy(true);
+});
+$('#momStopBtn').addEventListener('click', () => api.call('moments:stop', M.job));
+api.on('moments:progress', (p) => {
+  if (p.id !== M.job) return;
+  const txt = p.stage === 'text' ? tr('Читаю текст відео: {a} з {b}', { a: p.done, b: p.total })
+    : p.stage === 'check' ? tr('Дивлюсь і слухаю кандидатів: {a} з {b}. Підходять: {c}', { a: p.done, b: p.total, c: p.found || 0 })
+      : tr('Готуюсь…');
+  momBusy(true, txt);
+});
+api.on('moments:done', (d) => {
+  if (d.id !== M.job) { if (d.ok) toast(tr('Пошук моментів завершено: знайдено {n}.', { n: d.moments })); return; }
+  if (d.ok) {
+    momBusy(false, tr('Знайдено {n} із {c} кандидатів. Модель: {m}.', { n: d.moments, c: d.checked, m: d.model }));
+    momLoad(d.id, true);
+  } else momBusy(false, d.stopped ? tr('Пошук зупинено.') : d.message);
+  if (!d.ok && !d.stopped) toast(d.message, 'bad');
+});
 const momVis = () => M.list.filter((m) => M.filter === 'all' || m.cat === M.filter);
 // зберігаємо одразу: запис крихітний, а відкладений міг загубитися при перезавантаженні чи закритті вікна
 function momSave() {
@@ -608,6 +645,7 @@ function momRender() {
   }).join('') : `<li class="hits-empty">${tr('Для цього відео моменти ще не знайдено.')}</li>`;
   const ok = M.list.filter((m) => m.verdict === 'ok').length, no = M.list.filter((m) => m.verdict === 'no').length;
   $('#momFoot').hidden = !n;
+  $('#momFindBtn').textContent = n ? tr('Шукати заново') : tr('Знайти моменти');
   $('#momStat').textContent = n ? tr('Взято {a}, відхилено {b}, не переглянуто {c}', { a: ok, b: no, c: n - ok - no }) : '';
   const active = M.on && n > 0;
   $('#detail').classList.toggle('mom', active);
@@ -1046,6 +1084,7 @@ let segReplace, segFormat, segUnchecked;
 function fillDrawer() {
   const s = S.settings;
   $('#sKey').value = s.groqKey || '';
+  $('#sGemKey').value = s.geminiKey || ''; $('#sGemTier').value = s.geminiTier || 'pro';
   $('#sModel').value = s.model; $('#sLang').value = s.language; $('#sUiLang').value = s.uiLang || '';
   $('#sMild').checked = !!s.mild; $('#sCustom').value = s.customWords || '';
   segReplace.set(s.replaceWith); segFormat.set(s.cleanFormat);
@@ -1086,6 +1125,8 @@ function initDrawer() {
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#drawer').hidden) closeDrawer(); });
   const bind = (sel, key, ev = 'change', map = (el) => el.value) => $(sel).addEventListener(ev, (e) => saveSetting({ [key]: map(e.target) }));
   bind('#sKey', 'groqKey', 'change', (el) => el.value.trim());
+  bind('#sGemKey', 'geminiKey', 'change', (el) => el.value.trim());
+  bind('#sGemTier', 'geminiTier');
   bind('#sModel', 'model'); bind('#sLang', 'language');
   // мова програми: зберігаємо й перезавантажуємо вікно, щоб усі тексти взяли нову мову
   $('#sUiLang').addEventListener('change', async (e) => {
@@ -1109,6 +1150,13 @@ function initDrawer() {
     await saveSetting({ groqKey: key });
     const st = $('#keyStatus'); st.className = ''; st.textContent = tr('Перевіряю…');
     const r = await api.call('groq:verify', key);
+    st.className = r.ok ? 'ok' : 'bad'; st.textContent = r.message;
+  });
+  $('#verifyGem').addEventListener('click', async () => {
+    const key = $('#sGemKey').value.trim();
+    await saveSetting({ geminiKey: key });
+    const st = $('#gemStatus'); st.className = ''; st.textContent = tr('Перевіряю…');
+    const r = await api.call('gemini:verify', key, $('#sGemTier').value);
     st.className = r.ok ? 'ok' : 'bad'; st.textContent = r.message;
   });
   $('#loginBtn').addEventListener('click', async () => { const r = await api.call('yt:login'); if (r && r.message) toast(r.message, r.ok ? '' : 'bad'); });

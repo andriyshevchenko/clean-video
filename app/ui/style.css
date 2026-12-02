@@ -341,3 +341,7 @@ input[type="range"] { accent-color: var(--amber); width: 100%; }
 .detail.mom .player-wrap { max-height: 46vh; }
 .detail.mom .player-wrap.v916 { height: 46vh; width: calc(46vh * 9 / 16); }
 .detail.mom #dStatus { display: none; }
+.mom-find { margin-top: 14px; padding: 12px 10px 4px; border-top: 1px solid var(--line); display: grid; gap: 8px; }
+.mom-find input { width: 100%; }
+.mom-find .row { display: flex; gap: 8px; flex-wrap: wrap; }
+.mom-find .hint { margin: 0; }
