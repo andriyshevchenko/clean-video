@@ -325,6 +325,7 @@ async function openDetail(id) {
   viewMode.set(startMode);
   setView(startMode, true);
   renderHits(); renderTranscript(); renderTimeline(); updateSave();
+  momLoad(id);
   cancelAnimationFrame(D.raf); D.raf = requestAnimationFrame(tick);
 }
 // обробка завершилась, поки відкрито перегляд: підтягуємо нові слова, плеєр не чіпаємо
@@ -336,6 +337,7 @@ async function refreshDetailData() {
 }
 function closeDetail() {
   if (D.dirty && !confirm(tr('Зміни ще не збережено у файл. Вийти без збереження?'))) return;
+  momFlush();
   $('#video').pause(); $('#video').removeAttribute('src'); $('#video').load();
   cancelAnimationFrame(D.raf);
   $('#detail').hidden = true; S.detail = null;
@@ -372,6 +374,7 @@ function tick() {
   const t = v.currentTime;
   const dur = v.duration || D.job.duration || 1;
   $('#tlHead').style.left = (t / dur * 100) + '%';
+  momTick(t);
   if (viewMode.get() === 'preview' && !v.paused) {
     const inMute = intervals().some(([a, b]) => t >= a && t <= b);
     if (v.dataset.autoMuted !== String(inMute)) { v.muted = inMute; v.dataset.autoMuted = String(inMute); }
@@ -515,6 +518,7 @@ function updateSave() {
 $('#dStop').addEventListener('click', () => api.call('job:stop', D.job.id));
 function seek(t, play) {
   const v = $('#video');
+  M.stop = null;
   v.currentTime = Math.max(0, t);
   if (play) v.play().catch(() => {});
 }
@@ -547,14 +551,163 @@ $$('.side .tabs button').forEach((b) => b.addEventListener('click', () => {
   $$('.side .tabs button').forEach((x) => x.classList.toggle('on', x === b));
   $('#paneHits').hidden = b.dataset.tab !== 'hits';
   $('#paneText').hidden = b.dataset.tab !== 'text';
+  $('#paneMoments').hidden = b.dataset.tab !== 'moments';
+  momShow(b.dataset.tab === 'moments');
   D.nearHit = D.nowWord = undefined; D.userScrollAt = 0;   // одразу до поточного місця
 }));
 document.addEventListener('keydown', (e) => {
   if ($('#detail').hidden || /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) return;
   const v = $('#video');
-  if (e.key === ' ' && document.activeElement !== v) { e.preventDefault(); v.paused ? v.play() : v.pause(); }
+  const mom = M.on && M.list.length && !e.ctrlKey && !e.metaKey && !e.altKey;
+  if (e.key === ' ' && document.activeElement !== v) { e.preventDefault(); if (mom) momToggle(); else v.paused ? v.play() : v.pause(); }
+  if (mom && e.key === 'ArrowRight') { e.preventDefault(); momStep(1); }
+  if (mom && e.key === 'ArrowLeft') { e.preventDefault(); momStep(-1); }
+  if (mom && /^[yYнН]$/.test(e.key)) momVerdict('ok');
+  if (mom && /^[nNтТ]$/.test(e.key)) momVerdict('no');
   if (e.key === 'Escape' && !$('#detail').hidden && $('#live').hidden) closeDetail();
 });
+
+// ---------------------------------------------------------------- моменти для шортсів
+// Список лежить у work/<id>/moments.json; тут - перегляд, рішення «беру / ні» і підрізання меж
+const MCAT = { all: 'Усі', funny: 'Смішне й постіронія', rage: 'Бомбьожка', scare: 'Переляк', epic: 'Епічне' };   // i18n-keys
+const MCHK = { frames: 'кадри перевірені', text: 'знайдено за текстом' };   // i18n-keys
+const M = { list: [], cur: -1, filter: 'all', stop: null, saveT: 0, pending: false, on: false, job: null };
+
+async function momLoad(id) {
+  momFlush();
+  Object.assign(M, { list: [], cur: -1, filter: 'all', stop: null, job: id });
+  momRender();
+  const r = await api.call('moments:get', id);
+  if (S.detail !== id) return;
+  if (r && r.ok) M.list = r.moments || [];
+  M.cur = M.list.length ? 0 : -1;
+  momRender();
+}
+const momVis = () => M.list.filter((m) => M.filter === 'all' || m.cat === M.filter);
+function momFlush() {
+  if (!M.pending) return;
+  clearTimeout(M.saveT); M.pending = false;
+  api.call('moments:save', M.job, M.list).then((r) => { if (!r || !r.ok) toast(tr('Не вдалося зберегти моменти'), 'bad'); });
+}
+function momSave() { M.pending = true; clearTimeout(M.saveT); M.saveT = setTimeout(momFlush, 400); }
+function momRender() {
+  const n = M.list.length;
+  $('#momCount').textContent = n ? String(n) : '';
+  $('#momChips').innerHTML = n ? Object.keys(MCAT).map((k) => {
+    const c = k === 'all' ? n : M.list.filter((m) => m.cat === k).length;
+    return c ? `<button class="chip${k === M.filter ? ' on' : ''}" data-k="${k}">${esc(tr(MCAT[k]))} · ${c}</button>` : '';
+  }).join('') : '';
+  $('#moms').innerHTML = n ? momVis().map((m) => {
+    const i = M.list.indexOf(m);
+    return `<li data-i="${i}" class="${i === M.cur ? 'cur' : ''} ${m.verdict || ''}">
+      <span class="t">${fmtTime(m.s)}</span>
+      <span><span class="w">${esc(m.title)}</span><span class="k">${esc(tr(MCAT[m.cat]))} · ${fmtTime(m.e - m.s)} · ${esc(tr(MCHK[m.checked]))}</span></span>
+      <span class="v">${m.verdict === 'ok' ? '✓' : m.verdict === 'no' ? '✕' : ''}</span></li>`;
+  }).join('') : `<li class="hits-empty">${tr('Для цього відео моменти ще не знайдено.')}</li>`;
+  const ok = M.list.filter((m) => m.verdict === 'ok').length, no = M.list.filter((m) => m.verdict === 'no').length;
+  $('#momFoot').hidden = !n;
+  $('#momStat').textContent = n ? tr('Взято {a}, відхилено {b}, не переглянуто {c}', { a: ok, b: no, c: n - ok - no }) : '';
+  const dur = (D.job && D.job.duration) || $('#video').duration || 1;
+  $('#tlMoms').innerHTML = M.list.map((m, i) => `<i class="${m.verdict || ''}${i === M.cur ? ' cur' : ''}" data-i="${i}" style="left:${(m.s / dur * 100).toFixed(3)}%;width:${(Math.max(0.15, (m.e - m.s) / dur * 100)).toFixed(3)}%"></i>`).join('');
+  momBar();
+  const c = $('#moms li.cur');
+  if (c && M.on) c.scrollIntoView({ block: 'nearest' });
+}
+function momBar() {
+  const m = M.list[M.cur];
+  $('#momBar').hidden = !M.on || !m;
+  if (!m) return;
+  $('#momCat').textContent = tr(MCAT[m.cat]) + ' · ' + tr(MCHK[m.checked]);
+  $('#momTitle').textContent = m.title;
+  $('#momWhy').textContent = m.why;
+  $('#momL').textContent = fmtTime(m.s); $('#momR').textContent = fmtTime(m.e);
+  $('#momLen').textContent = tr('Довжина {t}', { t: fmtTime(m.e - m.s) }) + (m.s !== m.s0 || m.e !== m.e0 ? ' · ' + tr('межі змінено') : '');
+  $('#momOk').classList.toggle('on', m.verdict === 'ok');
+  $('#momNo').classList.toggle('on', m.verdict === 'no');
+}
+function momShow(on) {
+  M.on = on;
+  $('#detail').classList.toggle('mom', on);
+  $('#tlMoms').hidden = !on; $('#tlMarks').hidden = on;
+  if (!on) { M.stop = null; $('#detail .player-wrap').classList.remove('v916'); $('#mom916').classList.remove('on'); }
+  momRender();
+}
+function momGo(i, play) {
+  if (!M.list.length) return;
+  M.cur = (i + M.list.length) % M.list.length;
+  momRender();
+  seek(M.list[M.cur].s, false);
+  if (play) momPlay();
+}
+function momStep(d) {
+  const v = momVis();
+  if (!v.length) return;
+  let k = v.indexOf(M.list[M.cur]);
+  k = k < 0 ? 0 : (k + d + v.length) % v.length;
+  momGo(M.list.indexOf(v[k]), true);
+}
+function momPlay() {
+  const m = M.list[M.cur], v = $('#video');
+  if (!m) return;
+  if (v.currentTime < m.s - 0.5 || v.currentTime >= m.e - 0.3) v.currentTime = m.s;
+  M.stop = m.e;
+  v.play().catch(() => {});
+}
+function momToggle() { const v = $('#video'); if (v.paused) momPlay(); else v.pause(); }
+function momVerdict(x) {
+  const m = M.list[M.cur];
+  if (!m) return;
+  m.verdict = m.verdict === x ? null : x;
+  momSave(); momRender();
+  if (m.verdict) setTimeout(() => momStep(1), 250);
+}
+function momTick(t) {
+  if (!M.on) return;
+  const m = M.list[M.cur];
+  if (m) $('#momFill').style.width = Math.max(0, Math.min(100, (t - m.s) / (m.e - m.s) * 100)) + '%';
+  if (M.stop !== null && t >= M.stop) { $('#video').pause(); M.stop = null; }
+}
+$('#moms').addEventListener('click', (e) => { const li = e.target.closest('li[data-i]'); if (li) momGo(Number(li.dataset.i), true); });
+$('#momChips').addEventListener('click', (e) => {
+  const b = e.target.closest('.chip'); if (!b) return;
+  M.filter = b.dataset.k;
+  const v = momVis();
+  if (v.length && !v.includes(M.list[M.cur])) M.cur = M.list.indexOf(v[0]);
+  momRender();
+});
+$('#tlMoms').addEventListener('click', (e) => { const i = e.target.closest('i[data-i]'); if (i) { e.stopPropagation(); momGo(Number(i.dataset.i), true); } });
+$('#momClip').addEventListener('click', (e) => {
+  const m = M.list[M.cur]; if (!m) return;
+  const r = e.currentTarget.getBoundingClientRect();
+  seek(m.s + (e.clientX - r.left) / r.width * (m.e - m.s), false);
+  momPlay();
+});
+$('#momPrev').addEventListener('click', () => momStep(-1));
+$('#momNext').addEventListener('click', () => momStep(1));
+$('#momPlay').addEventListener('click', momToggle);
+$('#momOk').addEventListener('click', () => momVerdict('ok'));
+$('#momNo').addEventListener('click', () => momVerdict('no'));
+$('#mom916').addEventListener('click', (e) => { $('#detail .player-wrap').classList.toggle('v916'); e.currentTarget.classList.toggle('on'); });
+$('.mom-trim').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-d]'), m = M.list[M.cur];
+  if (!b || !m) return;
+  const [k, d] = b.dataset.d.split(','), dur = (D.job && D.job.duration) || Infinity;
+  if (k === 's') m.s = Math.max(0, Math.min(m.e - 5, m.s + Number(d)));
+  else m.e = Math.min(dur, Math.max(m.s + 5, m.e + Number(d)));
+  momSave(); momRender();
+  seek(k === 's' ? m.s : Math.max(m.s, m.e - 4), false); momPlay();
+});
+$('#momCopy').addEventListener('click', () => {
+  const kept = M.list.filter((m) => m.verdict === 'ok');
+  if (!kept.length) return toast(tr('Ще немає взятих моментів.'));
+  const vid = D.job.vid;
+  const out = kept.map((m) => ({ start: m.s, end: m.e, start_tc: fmtTime(m.s), end_tc: fmtTime(m.e), category: m.cat, title: m.title,
+    ...(vid ? { url: `https://www.youtube.com/watch?v=${vid}&t=${Math.floor(m.s)}s` } : {}) }));
+  navigator.clipboard.writeText(JSON.stringify({ title: D.job.title, moments: out }, null, 2))
+    .then(() => toast(tr('Скопійовано моментів: {n}', { n: kept.length })), () => toast(tr('Не вдалося скопіювати'), 'bad'));
+});
+$('#video').addEventListener('play', () => { $('#momPlay').textContent = tr('Пауза'); });
+$('#video').addEventListener('pause', () => { $('#momPlay').textContent = tr('Грати момент'); });
 
 // ---------------------------------------------------------------- нове з підписок
 const SUBS = { channel: null, items: [], loading: false, channels: new Map() };
