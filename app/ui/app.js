@@ -337,7 +337,7 @@ async function refreshDetailData() {
 }
 function closeDetail() {
   if (D.dirty && !confirm(tr('Зміни ще не збережено у файл. Вийти без збереження?'))) return;
-  momFlush();
+  clearTimeout(M.advT);
   $('#video').pause(); $('#video').removeAttribute('src'); $('#video').load();
   cancelAnimationFrame(D.raf);
   $('#detail').hidden = true; S.detail = null;
@@ -558,12 +558,12 @@ $$('.side .tabs button').forEach((b) => b.addEventListener('click', () => {
 document.addEventListener('keydown', (e) => {
   if ($('#detail').hidden || /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) return;
   const v = $('#video');
-  const mom = M.on && M.list.length && !e.ctrlKey && !e.metaKey && !e.altKey;
+  const mom = M.on && M.list.length && !e.ctrlKey && !e.metaKey && !e.altKey && $('#drawer').hidden;
   if (e.key === ' ' && document.activeElement !== v) { e.preventDefault(); if (mom) momToggle(); else v.paused ? v.play() : v.pause(); }
   if (mom && e.key === 'ArrowRight') { e.preventDefault(); momStep(1); }
   if (mom && e.key === 'ArrowLeft') { e.preventDefault(); momStep(-1); }
-  if (mom && /^[yYнН]$/.test(e.key)) momVerdict('ok');
-  if (mom && /^[nNтТ]$/.test(e.key)) momVerdict('no');
+  if (mom && !e.repeat && /^[yYнН]$/.test(e.key)) momVerdict('ok');
+  if (mom && !e.repeat && /^[nNтТ]$/.test(e.key)) momVerdict('no');
   if (e.key === 'Escape' && !$('#detail').hidden && $('#live').hidden) closeDetail();
 });
 
@@ -571,25 +571,27 @@ document.addEventListener('keydown', (e) => {
 // Список лежить у work/<id>/moments.json; тут - перегляд, рішення «беру / ні» і підрізання меж
 const MCAT = { all: 'Усі', funny: 'Смішне й постіронія', rage: 'Бомбьожка', scare: 'Переляк', epic: 'Епічне' };   // i18n-keys
 const MCHK = { frames: 'кадри перевірені', text: 'знайдено за текстом' };   // i18n-keys
-const M = { list: [], cur: -1, filter: 'all', stop: null, saveT: 0, pending: false, on: false, job: null };
+const M = { list: [], cur: -1, filter: 'all', stop: null, advT: 0, on: false, job: null };
 
 async function momLoad(id) {
-  momFlush();
+  clearTimeout(M.advT);
   Object.assign(M, { list: [], cur: -1, filter: 'all', stop: null, job: id });
   momRender();
   const r = await api.call('moments:get', id);
   if (S.detail !== id) return;
   if (r && r.ok) M.list = r.moments || [];
   M.cur = M.list.length ? 0 : -1;
-  momRender();
+  // у цього відео моментів немає - не лишаємо людину на порожній вкладці з прихованими матами
+  if (!M.list.length && M.on) $('.side .tabs button[data-tab="hits"]').click();
+  else momRender();
 }
 const momVis = () => M.list.filter((m) => M.filter === 'all' || m.cat === M.filter);
-function momFlush() {
-  if (!M.pending) return;
-  clearTimeout(M.saveT); M.pending = false;
-  api.call('moments:save', M.job, M.list).then((r) => { if (!r || !r.ok) toast(tr('Не вдалося зберегти моменти'), 'bad'); });
+// зберігаємо одразу: запис крихітний, а відкладений міг загубитися при перезавантаженні чи закритті вікна
+function momSave() {
+  const id = M.job;
+  api.call('moments:save', id, M.list.map(({ id: mid, s, e, verdict }) => ({ id: mid, s, e, verdict })))
+    .then((r) => { if ((!r || !r.ok) && S.jobs.has(id)) toast(tr('Не вдалося зберегти моменти'), 'bad'); });
 }
-function momSave() { M.pending = true; clearTimeout(M.saveT); M.saveT = setTimeout(momFlush, 400); }
 function momRender() {
   const n = M.list.length;
   $('#momCount').textContent = n ? String(n) : '';
@@ -607,7 +609,11 @@ function momRender() {
   const ok = M.list.filter((m) => m.verdict === 'ok').length, no = M.list.filter((m) => m.verdict === 'no').length;
   $('#momFoot').hidden = !n;
   $('#momStat').textContent = n ? tr('Взято {a}, відхилено {b}, не переглянуто {c}', { a: ok, b: no, c: n - ok - no }) : '';
-  const dur = (D.job && D.job.duration) || $('#video').duration || 1;
+  const active = M.on && n > 0;
+  $('#detail').classList.toggle('mom', active);
+  $('#tlMoms').hidden = !active; $('#tlMarks').hidden = active;
+  if (!active) { $('#detail .player-wrap').classList.remove('v916'); $('#mom916').classList.remove('on'); }
+  const dur = momDur();
   $('#tlMoms').innerHTML = M.list.map((m, i) => `<i class="${m.verdict || ''}${i === M.cur ? ' cur' : ''}" data-i="${i}" style="left:${(m.s / dur * 100).toFixed(3)}%;width:${(Math.max(0.15, (m.e - m.s) / dur * 100)).toFixed(3)}%"></i>`).join('');
   momBar();
   const c = $('#moms li.cur');
@@ -625,16 +631,17 @@ function momBar() {
   $('#momOk').classList.toggle('on', m.verdict === 'ok');
   $('#momNo').classList.toggle('on', m.verdict === 'no');
 }
+// тривалість для шкали: з даних завдання, з плеєра або хоча б з кінця останнього моменту
+const momDur = () => (D.job && D.job.duration) || $('#video').duration || Math.max(1, ...M.list.map((m) => m.e * 1.02));
 function momShow(on) {
   M.on = on;
-  $('#detail').classList.toggle('mom', on);
-  $('#tlMoms').hidden = !on; $('#tlMarks').hidden = on;
-  if (!on) { M.stop = null; $('#detail .player-wrap').classList.remove('v916'); $('#mom916').classList.remove('on'); }
+  if (!on) { M.stop = null; clearTimeout(M.advT); }
   momRender();
 }
 function momGo(i, play) {
-  if (!M.list.length) return;
-  M.cur = (i + M.list.length) % M.list.length;
+  if (!M.list[i]) return;
+  clearTimeout(M.advT);
+  M.cur = i;
   momRender();
   seek(M.list[M.cur].s, false);
   if (play) momPlay();
@@ -642,9 +649,16 @@ function momGo(i, play) {
 function momStep(d) {
   const v = momVis();
   if (!v.length) return;
-  let k = v.indexOf(M.list[M.cur]);
-  k = k < 0 ? 0 : (k + d + v.length) % v.length;
-  momGo(M.list.indexOf(v[k]), true);
+  const k = v.indexOf(M.list[M.cur]);
+  const to = k < 0 ? v[0] : v[k + d];
+  if (to) momGo(M.list.indexOf(to), true);
+}
+// після рішення - до наступного непереглянутого (спершу далі за списком, потім з початку); якщо таких немає - лишаємось
+function momNextOpen() {
+  const v = momVis(), k = v.indexOf(M.list[M.cur]);
+  const to = v.slice(k + 1).find((m) => !m.verdict) || v.slice(0, Math.max(0, k)).find((m) => !m.verdict);
+  if (to) momGo(M.list.indexOf(to), true);
+  else { $('#video').pause(); toast(tr('Усі моменти переглянуто.')); }
 }
 function momPlay() {
   const m = M.list[M.cur], v = $('#video');
@@ -659,7 +673,8 @@ function momVerdict(x) {
   if (!m) return;
   m.verdict = m.verdict === x ? null : x;
   momSave(); momRender();
-  if (m.verdict) setTimeout(() => momStep(1), 250);
+  clearTimeout(M.advT);
+  if (m.verdict) M.advT = setTimeout(() => { if (M.list[M.cur] === m && m.verdict) momNextOpen(); }, 300);
 }
 function momTick(t) {
   if (!M.on) return;
@@ -692,8 +707,9 @@ $('.mom-trim').addEventListener('click', (e) => {
   const b = e.target.closest('[data-d]'), m = M.list[M.cur];
   if (!b || !m) return;
   const [k, d] = b.dataset.d.split(','), dur = (D.job && D.job.duration) || Infinity;
-  if (k === 's') m.s = Math.max(0, Math.min(m.e - 5, m.s + Number(d)));
-  else m.e = Math.min(dur, Math.max(m.s + 5, m.e + Number(d)));
+  if (k === 's') m.s = Math.max(0, Math.min(m.e - 3, m.s + Number(d)));
+  else m.e = Math.min(dur, Math.max(m.s + 3, m.e + Number(d)));
+  M.list.sort((a, b) => a.s - b.s); M.cur = M.list.indexOf(m);
   momSave(); momRender();
   seek(k === 's' ? m.s : Math.max(m.s, m.e - 4), false); momPlay();
 });
@@ -707,6 +723,7 @@ $('#momCopy').addEventListener('click', () => {
     .then(() => toast(tr('Скопійовано моментів: {n}', { n: kept.length })), () => toast(tr('Не вдалося скопіювати'), 'bad'));
 });
 $('#video').addEventListener('play', () => { $('#momPlay').textContent = tr('Пауза'); });
+$('#video').addEventListener('loadedmetadata', () => { if (M.on && M.list.length) momRender(); });
 $('#video').addEventListener('pause', () => { $('#momPlay').textContent = tr('Грати момент'); });
 
 // ---------------------------------------------------------------- нове з підписок

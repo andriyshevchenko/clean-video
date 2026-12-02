@@ -389,6 +389,7 @@
     "Епічне": "Epic",
     "кадри перевірені": "frames checked",
     "знайдено за текстом": "found from the text",
+    "Усі моменти переглянуто.": "All moments reviewed.",
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = D;
   else root.CV_EN = D;
