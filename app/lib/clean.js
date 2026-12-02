@@ -141,7 +141,12 @@ async function measureDuration(t, file, register) {
 const MAX_UPLOAD = Number(process.env.CV_MAX_UPLOAD) || 24e6;
 const MIN_PIECE = 10;          // дрібніше не ділимо: на стиках забагато обрізаних слів
 let learnedMax = Infinity;     // що вже раз не пройшло (проксі) - наступні шматки ділимо одразу, без зайвих 413
-async function transcribeFit({ t, fetcher, key, flac, opts, register, signal }, depth = 0) {
+async function transcribeFit(ctx, depth = 0) {
+  const res = await transcribeFitRaw(ctx, depth);
+  // трансляція: шматок кілька секунд, перепитати його ж - та сама відповідь і запізнення; там не перевіряємо
+  return depth === 0 && !ctx.noLoopFix ? fixLoops({ ...ctx, res }) : res;
+}
+async function transcribeFitRaw({ t, fetcher, key, flac, opts, register, signal }, depth = 0) {
   const size = fs.statSync(flac).size;
   let dur = null;
   const needDur = async () => { if (dur == null) { try { dur = (await probe(t, flac)).duration || 0; } catch { dur = 0; } } return dur; };
@@ -171,7 +176,7 @@ async function transcribeFit({ t, fetcher, key, flac, opts, register, signal }, 
       throw new groq.GroqError(tr('Зупинено'), 'abort');
     }
     let res;
-    try { res = await transcribeFit({ t, fetcher, key, flac: part, opts, register, signal }, depth + 1); }
+    try { res = await transcribeFitRaw({ t, fetcher, key, flac: part, opts, register, signal }, depth + 1); }
     finally { fs.rmSync(part, { force: true }); }
     // слово - тій половині, де його середина (Whisper інколи тягне останнє слово до кінця звуку: беремо не далі 1 с від початку)
     const mid = (w) => from + (Number(w.start) + Math.min(Number(w.end), Number(w.start) + 1)) / 2;
@@ -187,6 +192,83 @@ async function transcribeFit({ t, fetcher, key, flac, opts, register, signal }, 
     out.language = out.language || res.language;
   }
   return out;
+}
+
+// Whisper інколи «застрягає»: замість мови - одне слово знову і знову («Yo. Yo. Yo.» пів хвилини).
+// Справжні слова там не розпізнані, тож і мати не знайдені. Такий відрізок розпізнаємо ще раз, вирізаним окремо
+// (на іншому шматку модель майже завжди відпускає); не вийшло - пробуємо з більшим запасом.
+const normW = (s) => String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+// застрягання: одне слово 8+ разів поспіль, ≥5 с. Мат, повторений стільки разів, і так глушиться - його не чіпаємо
+function findLoops(words) {
+  const out = [];
+  for (let i = 0; i < words.length;) {
+    const k = normW(words[i].word);
+    let j = i;
+    while (k && j + 1 < words.length && normW(words[j + 1].word) === k) j++;
+    if (k && j - i + 1 >= 8 && Number(words[j].end) - Number(words[i].start) >= 5 && !classify(words[i].word)) {
+      out.push({ a: Number(words[i].start), b: Number(words[j].end) });
+    }
+    i = j + 1;
+  }
+  return out;
+}
+async function fixLoops({ t, fetcher, key, flac, res, opts, register, signal }) {
+  const loops = findLoops(res.words || []).slice(0, 8);
+  if (!loops.length) return { ...res, loopsChecked: true };
+  const language = opts.language && opts.language !== 'auto' ? opts.language : (L.code(res.language) || opts.language);
+  let fdur = 0;
+  try { fdur = (await probe(t, flac)).duration || 0; } catch { }
+  let words = (res.words || []).slice(), segments = (res.segments || []).slice();
+  const unclear = [];
+  let retryLater = false;
+  const mid = (w) => (Number(w.start) + Math.min(Number(w.end), Number(w.start) + 1)) / 2;
+  for (const { a, b } of loops) {
+    let fixed = null;
+    for (const pad of [1.5, 4]) {
+      // відрізок майже на весь шматок - та сама відповідь, що й була: не витрачаємо запит
+      if (fdur && b - a + 2 * pad >= 0.7 * fdur) continue;
+      const from = Math.max(0, a - pad);
+      const part = flac.replace(/\.flac$/, '.loop.flac');
+      const r = run(t.ffmpeg, ['-y', '-v', 'error', '-ss', String(from), '-t', String(b - from + pad), '-i', flac, '-c:a', 'flac', part]);
+      register && register(r.child);
+      const x = await r.done;
+      if (signal && signal.aborted) { fs.rmSync(part, { force: true }); throw new groq.GroqError(tr('Зупинено'), 'abort'); }
+      if (x.code) { fs.rmSync(part, { force: true }); break; }
+      let r2;
+      try { r2 = await groq.transcribe(fetcher, key, part, { ...opts, language }); }
+      catch (e) {
+        if (['abort', 'auth', 'quota'].includes(e.kind)) throw e;   // ці однаково зупинять і решту
+        retryLater = true; break;                                    // мережа, Groq зайнятий - спробуємо наступного разу
+      }
+      finally { fs.rmSync(part, { force: true }); }
+      const w2 = (r2.words || []).map((w) => ({ ...w, start: Number(w.start) + from, end: Number(w.end) + from }));
+      if (findLoops(w2).length) continue;
+      const inside = w2.filter((w) => mid(w) >= a && mid(w) <= b);
+      // порожня чи майже порожня відповідь - не «виправлення»: лишаємо як було
+      if (inside.length < Math.max(2, (b - a) * 0.5)) continue;
+      // слова поруч із застряганням, яких у первісному тексті не було взагалі (позначки часу застрягання бувають закороткими)
+      const outside = words.filter((w) => !(mid(w) >= a - 0.01 && mid(w) <= b + 0.01));
+      const extra = w2.filter((w) => (mid(w) < a || mid(w) > b) && !outside.some((o) => Number(o.end) > w.start - 0.1 && Number(o.start) < w.end + 0.1));
+      fixed = {
+        words: inside.concat(extra),
+        segments: (r2.segments || []).map((sg) => ({ ...sg, start: Math.max(a, Number(sg.start) + from), end: Math.min(b, Number(sg.end) + from) })).filter((sg) => sg.end > sg.start),
+      };
+      break;
+    }
+    if (!fixed) { unclear.push([a, b]); continue; }
+    words = words.filter((w) => !(mid(w) >= a - 0.01 && mid(w) <= b + 0.01)).concat(fixed.words).sort((p, q) => p.start - q.start);
+    // старі відрізки обрізаємо до того, що поза застряганням (за ними відсіюються галюцинації)
+    const trimmed = [];
+    for (const sg of segments) {
+      const s0 = Number(sg.start), e0 = Number(sg.end);
+      if (e0 <= a || s0 >= b) { trimmed.push(sg); continue; }
+      if (s0 < a) trimmed.push({ ...sg, start: s0, end: a });
+      if (e0 > b) trimmed.push({ ...sg, start: b, end: e0 });
+    }
+    segments = trimmed.concat(fixed.segments).sort((p, q) => p.start - q.start);
+  }
+  // збій зв'язку посередині - не позначаємо як перевірене, щоб наступного разу спробувати ще
+  return { ...res, words, segments, loopsChecked: !retryLater, loopsFixed: loops.length - unclear.length, unclear };
 }
 
 const PRE = 1;   // кожен шматок починається на 1 с раніше: слово на межі є в обох сусідніх шматках
@@ -214,11 +296,17 @@ async function analyze({ t, fetcher, key, settings, file, workDir, signal, onPro
     const cache = path.join(workDir, force ? `asr_${k}.${force}.json` : `asr_${k}.json`);
     const from = Math.max(0, k * CHUNK - PRE);
     const meta = { model, lang: force || lang, prompt: settings.prompt || '', chunk: CHUNK, from, src, tl: 2 };
+    let prior = null;
     if (fs.existsSync(cache)) {
       try {
         const c = JSON.parse(fs.readFileSync(cache, 'utf8'));
         // кеш до 0.4.1 (без tl) теж годиться: його час переведемо в шкалу плеєра нижче
-        if (['model', 'lang', 'prompt', 'chunk', 'from', 'src'].every((x) => c[x] === meta[x])) return c;
+        if (['model', 'lang', 'prompt', 'chunk', 'from', 'src'].every((x) => c[x] === meta[x])) {
+          // розпізнано до 0.7.3: якщо Groq там «застряг» - перепитуємо лише той відрізок
+          // (лише кеш у шкалі плеєра - tl 2; старіший перекладається нижче, різати по ньому звук не можна)
+          if (c.loopsChecked || c.tl !== 2 || !findLoops(c.words || []).length) return c;
+          prior = c;
+        }
       } catch { }
     }
     if (sig.aborted) throw new groq.GroqError(tr('Зупинено'), 'abort');
@@ -232,7 +320,9 @@ async function analyze({ t, fetcher, key, settings, file, workDir, signal, onPro
     if (sig.aborted) { fs.rmSync(flac, { force: true }); throw new groq.GroqError(tr('Зупинено'), 'abort'); }
     if (r.code) throw new Error(tr('ffmpeg не зміг витягти звук: {e}', { e: r.lines.slice(-2).join(' ') }));
     try {
-      const res = await transcribeFit({ t, fetcher, key, flac, register, signal: sig, opts: { model, language: force || lang, prompt: settings.prompt, signal: sig, onWait } });
+      const opts = { model, language: force || lang, prompt: settings.prompt, signal: sig, onWait };
+      const res = prior ? await fixLoops({ t, fetcher, key, flac, res: prior, opts, register, signal: sig })
+        : await transcribeFit({ t, fetcher, key, flac, register, signal: sig, opts });
       const out = { ...meta, ...res };
       fs.writeFileSync(cache, JSON.stringify(out));
       return out;
@@ -350,7 +440,7 @@ async function analyzeLive({ t, fetcher, key, settings, pcm, source, bps, workDi
     if (aborted()) { fs.rmSync(flac, { force: true }); throw new groq.GroqError(tr('Зупинено'), 'abort'); }
     if (r.code) throw new Error(tr('ffmpeg не зміг підготувати звук: {e}', { e: r.lines.slice(-2).join(' ') }));
     try {
-      const res = { ...meta, ...(await transcribeFit({ t, fetcher, key, flac, register, signal, opts: { model, language, prompt: settings.prompt, signal, onWait, maxWait: chunk ? 10 : 60 } })) };
+      const res = { ...meta, ...(await transcribeFit({ t, fetcher, key, flac, register, signal, noLoopFix: !!chunk, opts: { model, language, prompt: settings.prompt, signal, onWait, maxWait: chunk ? 10 : 60 } })) };
       fs.writeFileSync(cache, JSON.stringify(res));
       return res;
     } finally { fs.rmSync(flac, { force: true }); }
@@ -616,4 +706,4 @@ async function render({ t, settings, file, hits, signal, onProgress, register })
   return { out, intervals: iv };
 }
 
-module.exports = { ALIGN, audioGaps, toPlayerTime, migrateTimeline, analyze, analyzeFileLive, analyzeLive, liveBounds, render, detect, intervals, probe, killTree };
+module.exports = { findLoops, ALIGN, audioGaps, toPlayerTime, migrateTimeline, analyze, analyzeFileLive, analyzeLive, liveBounds, render, detect, intervals, probe, killTree };

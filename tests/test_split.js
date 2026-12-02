@@ -38,7 +38,8 @@ function detect(f) {
     if (loud && on < 0) on = i;
     if (!loud && on >= 0) { words.push({ word: 'сука', start: on / 16000, end: i / 16000 }); on = -1; }
   }
-  for (let s = 0.5; s < x.length / 16000 - 0.5; s += 1.1) if (!words.some((w) => Math.abs(w.start - s) < 0.6)) words.push({ word: 'слово', start: s, end: s + 0.3 });
+  const filler = ['раз', 'два', 'три', 'чотири', 'пʼять'];
+  for (let s = 0.5, n = 0; s < x.length / 16000 - 0.5; s += 1.1, n++) if (!words.some((w) => Math.abs(w.start - s) < 0.6)) words.push({ word: filler[n % 5], start: s, end: s + 0.3 });
   return { words: words.sort((a, b) => a.start - b.start), dur: x.length / 16000 };
 }
 const server = http.createServer((req, res) => {

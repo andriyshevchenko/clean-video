@@ -378,10 +378,38 @@ function tick() {
   } else if (v.dataset.autoMuted === 'true') { v.muted = false; v.dataset.autoMuted = 'false'; }
   // підсвітка поточного слова
   const li = $$('#hits li');
-  let cur = -1;
-  D.hits.forEach((h, i) => { if (t >= h.s - 0.3 && t <= h.e + 0.3) cur = i; });
+  let cur = -1, near = -1;
+  D.hits.forEach((h, i) => { if (t >= h.s - 0.3 && t <= h.e + 0.3) cur = i; if (h.s <= t + 0.3) near = i; });
   li.forEach((x, i) => x.classList.toggle('playing', i === cur));
+  // права панель іде разом з відео: список - до останнього пройденого мату, текст - до поточного слова
+  if (near !== D.nearHit) { D.nearHit = near; follow(li[Math.max(0, near)]); }
+  const wi = wordAt(t);
+  if (wi !== D.nowWord) {
+    if (D.wordEls && D.wordEls[D.nowWord]) D.wordEls[D.nowWord].classList.remove('now');
+    D.nowWord = wi;
+    const el = D.wordEls && D.wordEls[wi];
+    if (el) { el.classList.add('now'); follow(el); }
+  }
   D.raf = requestAnimationFrame(tick);
+}
+
+// останнє слово, що вже почалося (двійковий пошук: слів у довгому відео - десятки тисяч)
+function wordAt(t) {
+  const w = D.words || [];
+  let lo = 0, hi = w.length - 1, ans = -1;
+  while (lo <= hi) { const m = (lo + hi) >> 1; if (w[m].s <= t) { ans = m; lo = m + 1; } else hi = m - 1; }
+  return ans;
+}
+// прокрутити панель так, щоб рядок був на третині висоти; поки людина сама гортає панель - не заважаємо (5 с)
+function follow(el) {
+  if (!el) return;
+  const pane = el.closest('.tab-pane');
+  if (!pane || pane.hidden || Date.now() - (D.userScrollAt || 0) < 5000) return;
+  const top = pane.scrollTop + el.getBoundingClientRect().top - pane.getBoundingClientRect().top - pane.clientHeight / 3;
+  if (Math.abs(top - pane.scrollTop) > 4) pane.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+}
+for (const id of ['#paneHits', '#paneText']) {
+  for (const ev of ['wheel', 'touchmove', 'pointerdown', 'keydown']) $(id).addEventListener(ev, () => { D.userScrollAt = Date.now(); }, { passive: true });
 }
 
 function renderTimeline() {
@@ -405,6 +433,7 @@ function renderHits() {
       <span><span class="w">${esc(h.w)}</span><span class="k">${kindTxt(h.kind)}</span></span>
       <label class="switch" title="${h.on ? tr('Приглушується') : tr('Не приглушується')}"><input type="checkbox" ${h.on ? 'checked' : ''}><span></span></label>
     </li>`).join('');
+  D.nearHit = undefined;
 }
 $('#hits').addEventListener('click', async (e) => {
   if (e.target.closest('[data-a="detail-clean"]')) {
@@ -445,6 +474,7 @@ function renderTranscript() {
     last = w.e;
   });
   box.append(frag);
+  D.nowWord = undefined;
 }
 $('#transcript').addEventListener('click', (e) => {
   const sp = e.target.closest('span.wd');
@@ -517,6 +547,7 @@ $$('.side .tabs button').forEach((b) => b.addEventListener('click', () => {
   $$('.side .tabs button').forEach((x) => x.classList.toggle('on', x === b));
   $('#paneHits').hidden = b.dataset.tab !== 'hits';
   $('#paneText').hidden = b.dataset.tab !== 'text';
+  D.nearHit = D.nowWord = undefined; D.userScrollAt = 0;   // одразу до поточного місця
 }));
 document.addEventListener('keydown', (e) => {
   if ($('#detail').hidden || /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) return;

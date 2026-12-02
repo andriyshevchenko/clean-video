@@ -31,7 +31,7 @@ const server = http.createServer((req, res) => {
       out = { language: 'English', words: [{ word: 'Thank', start: 0.5, end: 0.8 }, { word: 'you.', start: 0.8, end: 1.2 }, { word: 'fucking', start: 9, end: 9.4 }, { word: 'idiot', start: 9.4, end: 9.8 }],
         segments: [{ start: 0, end: 4, text: ' Thank you.', no_speech_prob: 0.4 }, { start: 8, end: 10, text: ' fucking idiot', no_speech_prob: 0.05 }] };
     } else {
-      const words = []; for (let k = 0; k < 30 && 1 + k * 0.6 < dur - 0.5; k++) words.push({ word: k === 13 ? 'блять' : 'слово', start: 1 + k * 0.6, end: 1.3 + k * 0.6 });
+      const words = []; for (let k = 0; k < 30 && 1 + k * 0.6 < dur - 0.5; k++) words.push({ word: k === 13 ? 'блять' : ['раз', 'два', 'три', 'чотири', 'пʼять'][k % 5], start: 1 + k * 0.6, end: 1.3 + k * 0.6 });
       out = { language: forced ? 'Russian' : 'russian', words, segments: [{ start: 0, end: dur, text: ' ...', no_speech_prob: 0.02 }] };
     }
     log.push({ dur: +dur.toFixed(1), forced: forced || null, lang: out.language });
