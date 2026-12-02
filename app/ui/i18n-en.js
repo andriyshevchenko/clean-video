@@ -396,7 +396,7 @@
     "Неперевірене:": "Unchecked:",
     "ліміт Groq, неперевірене звучить як є": "Groq limit, unchecked parts play as is",
     "Groq не відповідає, неперевірене звучить як є": "Groq is not answering, unchecked parts play as is",
-    "Що ще шукати (необов'язково), наприклад: моменти, де він співає": "Anything else to look for (optional), e.g. moments where he sings",
+    "Що ще шукати? Необов'язково": "Anything else to find? Optional",
     "Знайти моменти": "Find moments",
     "Gemini прочитає текст відео, потім подивиться й послухає кожен знайдений шматок і залишить лише справжні моменти: смішне й постіронію, бомбьожки, переляки, епічне.": "Gemini reads the video's transcript, then watches and listens to every candidate and keeps only the real moments: funny and post-irony, rage, scares, epic.",
     "Пошук моментів для шортсів (Gemini)": "Finding moments for Shorts (Gemini)",

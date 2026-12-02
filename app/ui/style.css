@@ -331,6 +331,13 @@ input[type="range"] { accent-color: var(--amber); width: 100%; }
 .detail.mom .player-wrap.v916 { height: 46vh; width: calc(46vh * 9 / 16); }
 .detail.mom #dStatus { display: none; }
 .mom-find { margin-top: 14px; padding: 12px 10px 4px; border-top: 1px solid var(--line); display: grid; gap: 8px; }
-.mom-find input { width: 100%; }
+/* поле запиту - як поля в налаштуваннях: темне, з тонкою рамкою */
+.mom-find input { width: 100%; background: var(--ink-2); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; color: var(--text); font-size: 14px; outline: none; user-select: text; }
+.mom-find input::placeholder { color: var(--text-3); }
+.mom-find input:focus { border-color: #5a5d8c; }
+.mom-find input:disabled { opacity: .5; }
+/* «моментів ще немає» - на всю ширину, а не в колонці часу */
+.moms li.hits-empty { display: block; cursor: default; }
+.moms li.hits-empty:hover { background: none; }
 .mom-find .row { display: flex; gap: 8px; flex-wrap: wrap; }
 .mom-find .hint { margin: 0; }
