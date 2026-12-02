@@ -97,19 +97,53 @@
       </div>
       <div class="timeline" id="timeline" title="Клацніть, щоб перейти">
         <div class="tl-marks" id="tlMarks"></div>
+        <div class="tl-moms" id="tlMoms" hidden></div>
         <div class="tl-head" id="tlHead"></div>
       </div>
       <p class="hint" id="dStatus"></p>
+      <div class="mom-bar" id="momBar" hidden>
+        <div class="mom-clip" id="momClip" title="Перемотати в межах моменту"><i id="momFill"></i><span id="momL"></span><span id="momR"></span></div>
+        <div class="mom-info">
+          <div class="mom-cat" id="momCat"></div>
+          <h3 id="momTitle"></h3>
+          <p id="momWhy"></p>
+        </div>
+        <div class="mom-ctl">
+          <button class="ghost" id="momPrev">← Попередній</button>
+          <button class="primary" id="momPlay">Грати момент</button>
+          <button class="ghost" id="momNext">Наступний →</button>
+          <span class="grow"></span>
+          <button class="ghost mom-ok" id="momOk">✓ Беру</button>
+          <button class="ghost mom-no" id="momNo">✕ Ні</button>
+        </div>
+        <div class="mom-trim">
+          <span>Початок</span><button class="ghost" data-d="s,-2">−2 с</button><button class="ghost" data-d="s,2">+2 с</button>
+          <span>Кінець</span><button class="ghost" data-d="e,-2">−2 с</button><button class="ghost" data-d="e,2">+2 с</button>
+          <span class="mom-len" id="momLen"></span>
+          <span class="grow"></span>
+          <button class="ghost" id="mom916" title="Показати, як момент виглядатиме вертикально (обрізка по центру)">Кадр 9:16</button>
+        </div>
+        <p class="hint">Пробіл: грати · ← →: моменти · Y: беру · N: ні</p>
+      </div>
     </div>
     <aside class="side">
       <div class="tabs" role="tablist">
         <button role="tab" data-tab="hits" class="on">Знайдені <span id="hitCount"></span></button>
         <button role="tab" data-tab="text">Увесь текст</button>
+        <button role="tab" data-tab="moments">Моменти <span id="momCount"></span></button>
       </div>
       <div class="tab-pane" id="paneHits"><ol class="hits" id="hits"></ol></div>
       <div class="tab-pane" id="paneText" hidden>
         <p class="hint">Клацніть слово, щоб перейти до нього. Подвійне клацання вмикає або вимикає приглушення.</p>
         <div class="transcript" id="transcript"></div>
+      </div>
+      <div class="tab-pane" id="paneMoments" hidden>
+        <div class="chips mom-chips" id="momChips"></div>
+        <ol class="moms" id="moms"></ol>
+        <div class="mom-foot" id="momFoot" hidden>
+          <button class="ghost" id="momCopy">Скопіювати взяті моменти</button>
+          <span class="hint" id="momStat"></span>
+        </div>
       </div>
     </aside>
   </div>

@@ -16,6 +16,7 @@ const restream = require('./lib/restream');
 // ---------------------------------------------------------------- папки: спільна папка даних для всіх копій програми
 const os = require('os');
 const library = require('./lib/library');
+const moments = require('./lib/moments');
 const HOME = process.env.CV_HOME || path.join(os.homedir(), '.cleanvideo');
 const P = {
   settings: path.join(HOME, 'settings.json'),
@@ -790,6 +791,18 @@ H('job:save-hits', (id, hits) => {
   update(job, { hitCount: hits.length, status: 'waiting', stage: tr('Чекає на збирання файлу') });
   enqueue('clean', id, { renderOnly: true });
   return { ok: true };
+});
+// моменти для шортсів: читаємо й зберігаємо рішення (беру / ні, змінені межі)
+H('moments:get', (id) => {
+  const job = jobs.find((j) => j.id === id);
+  if (!job) return { ok: false };
+  const r = moments.load(workDir(job), job.duration);
+  return { ok: true, found: r.found, moments: r.moments };
+});
+H('moments:save', (id, list) => {
+  const job = jobs.find((j) => j.id === id);
+  if (!job) return { ok: false };
+  return { ok: true, moments: moments.save(workDir(job), list, job.duration) };
 });
 // рендерер передає лише id завдання; шляхи беремо зі свого списку
 H('reveal', (id) => {
