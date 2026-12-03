@@ -386,6 +386,9 @@ async function openDetail(id) {
   const r = await api.call('job:detail', id);
   if (!r.ok) return toast(tr('Не вдалося відкрити'), 'bad');
   renderDCost(r.job);
+  $('#detail .detail-body').scrollTop = 0;
+  // фокус лишився в полі на головному екрані (під вікном відео) - тоді пробіл, J/L, стрілки не працювали б
+  if (document.activeElement && document.activeElement !== document.body && !$('#detail').contains(document.activeElement)) document.activeElement.blur();
   D.job = r.job; D.hits = r.hits.map((h) => ({ ...h })); D.words = r.words || []; D.dirty = false; D.lastHitCount = r.job.hitCount;
   S.detail = id;
   if (r.retimed) toast(tr('Виправлено зсув часу: у звуці цього файлу є пропуски, тому старий очищений файл глушив не там. Натисніть «Створити очищений файл», щоб зібрати його заново.'));
@@ -660,11 +663,104 @@ $$('.side .tabs button').forEach((b) => b.addEventListener('click', () => {
   momShow(b.dataset.tab === 'moments');
   D.nearHit = D.nowWord = undefined; D.userScrollAt = 0;   // одразу до поточного місця
 }));
+// ---- швидкість, перемотка, «2×» поки відео затиснуте (як на YouTube). Для звичайного відео й «Дивитися одразу»
+const RATES = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
+// одна швидкість на обидва плеєри (вікно відео й «Дивитися одразу»), запам'ятовується
+let playRate = 1;
+try { const r = Number(localStorage.getItem('cv.rate')); if (RATES.includes(r)) playRate = r; } catch { }
+function attachPlayback(v, ctl, isOn) {
+  const badge = v.parentElement.querySelector('.rate-badge'), sel = ctl.querySelector('[data-pb-rate]');
+  let hold = null, suppressClick = false;   // hold: { timer, active }
+  const apply = () => {
+    sel.value = String(playRate);
+    if (!isOn() || (hold && hold.active)) return;   // справжня трансляція: швидкістю керує сам плеєр (наздоганяє «наживо»)
+    v.playbackRate = playRate; v.defaultPlaybackRate = playRate;
+  };
+  const setRate = (r) => { playRate = r; try { localStorage.setItem('cv.rate', String(r)); } catch { } apply(); };
+  const seek = (d) => {
+    if (!isOn()) return;
+    const end = isFinite(v.duration) ? v.duration : v.seekable.length ? v.seekable.end(v.seekable.length - 1) : v.currentTime + d;
+    v.currentTime = Math.max(0, Math.min(end - 0.5, v.currentTime + d));
+  };
+  // кнопки й список не забирають фокус: інакше пробіл/стрілки діяли б на них, а не на відео
+  ctl.addEventListener('mousedown', (e) => { if (e.target.closest('button')) e.preventDefault(); });
+  ctl.addEventListener('click', (e) => { const b = e.target.closest('[data-pb-seek]'); if (b) seek(Number(b.dataset.pbSeek)); });
+  sel.addEventListener('change', () => { setRate(Number(sel.value)); sel.blur(); });
+  // нове джерело (інший режим перегляду) скидає швидкість - повертаємо вибрану
+  for (const ev of ['loadedmetadata', 'play']) v.addEventListener(ev, apply);
+  apply();
+  // затиснули відео (не кнопки внизу) на 0.35 с, поки грає - удвічі швидше; відпустили - знову вибрана швидкість
+  const endHold = () => {
+    if (!hold) return;
+    clearTimeout(hold.timer);
+    if (hold.active) {
+      badge.hidden = true;
+      v.playbackRate = playRate;
+      suppressClick = true;   // клік, що завершує затискання, не ставить на паузу
+      setTimeout(() => { suppressClick = false; }, 0);
+    }
+    hold = null;
+  };
+  v.addEventListener('click', (e) => { if (suppressClick) { suppressClick = false; e.preventDefault(); e.stopImmediatePropagation(); } }, true);
+  v.addEventListener('pointerdown', (e) => {
+    if (!isOn() || e.button !== 0 || v.paused || e.clientY > v.getBoundingClientRect().bottom - 56) return;   // унизу - кнопки плеєра
+    hold = { active: false };
+    hold.timer = setTimeout(() => { if (!hold) return; hold.active = true; v.playbackRate = 2; badge.hidden = false; }, 350);
+  });
+  for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) v.addEventListener(ev, endHold);
+  return {
+    seek, apply, faster: () => setRate(RATES[Math.min(RATES.length - 1, RATES.indexOf(playRate) + 1)]),
+    slower: () => setRate(RATES[Math.max(0, RATES.indexOf(playRate) - 1)]),
+  };
+}
+const PBD = attachPlayback($('#video'), $('#dPb'), () => !$('#detail').hidden);
+const PBL = attachPlayback($('#liveVideo'), $('#lPb'), () => !$('#live').hidden && !!LV.vod);
+// клавіші, як на YouTube: J/L - 10 с, ←/→ - 5 с, K - пауза, Shift+< / Shift+> - швидкість
+function playbackKeys(e, pb, v) {
+  if (e.ctrlKey || e.metaKey || e.altKey) return false;
+  const k = e.code;
+  if (k === 'KeyJ') pb.seek(-10);
+  else if (k === 'KeyL') pb.seek(10);
+  else if (k === 'KeyK') { if (!e.repeat) { if (v.paused) v.play().catch(() => {}); else v.pause(); } }
+  else if (e.shiftKey && k === 'Period') pb.faster();
+  else if (e.shiftKey && k === 'Comma') pb.slower();
+  else if ((k === 'ArrowLeft' || k === 'ArrowRight') && !e.target.closest('input, select')) pb.seek(k === 'ArrowLeft' ? -5 : 5);   // і коли відео у фокусі - завжди 5 с
+  else return false;
+  e.preventDefault();
+  return true;
+}
+// «Дивитися одразу» (звичайне відео у вікні трансляції)
+document.addEventListener('keydown', (e) => {
+  if ($('#live').hidden || !LV.vod || !$('#drawer').hidden || e.target.closest('input:not([type=range]):not([type=checkbox]), textarea, select, [contenteditable]')) return;
+  const v = $('#liveVideo');
+  if (e.code === 'Space' && document.activeElement !== v && !e.target.closest('button')) { e.preventDefault(); if (!e.repeat) { if (v.paused) v.play().catch(() => {}); else v.pause(); } return; }
+  playbackKeys(e, PBL, v);
+});
+
+// ---- режим кінотеатру: один на вікно відео й трансляцію, запам'ятовується
+function setTheater(on) {
+  on = !!on;
+  for (const id of ['#detail', '#live']) $(id).classList.toggle('theater', on);
+  for (const b of $$('[data-theater]')) { b.setAttribute('aria-pressed', String(on)); b.querySelector('span').textContent = on ? tr('Звичайний вигляд') : tr('Кінотеатр'); }
+  try { localStorage.setItem('cv.theater', on ? '1' : '0'); } catch { }
+}
+const isTheater = () => $('#detail').classList.contains('theater');
+for (const b of $$('[data-theater]')) b.addEventListener('click', () => setTheater(!isTheater()));
+try { setTheater(localStorage.getItem('cv.theater') === '1'); } catch { setTheater(false); }
+// T - кінотеатр (як на YouTube), у вікні відео й у трансляції
+document.addEventListener('keydown', (e) => {
+  if (e.code !== 'KeyT' || e.repeat || e.ctrlKey || e.metaKey || e.altKey || !$('#drawer').hidden || !$('#langAsk').hidden || document.fullscreenElement) return;
+  if ($('#detail').hidden && $('#live').hidden) return;
+  if (e.target.closest('input:not([type=range]):not([type=checkbox]):not([type=radio]), textarea, select, [contenteditable]')) return;
+  if (M.on && M.list.length && /^[yYnNнНтТ]$/.test(e.key)) return;   // ці літери - «Беру / Пропустити» в моментах
+  e.preventDefault(); setTheater(!isTheater());
+});
 document.addEventListener('keydown', (e) => {
   if ($('#detail').hidden || !$('#live').hidden || /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) return;
   const v = $('#video');
   const mom = M.on && M.list.length && !e.ctrlKey && !e.metaKey && !e.altKey && $('#drawer').hidden;
   if (e.key === ' ' && document.activeElement !== v) { e.preventDefault(); if (mom) momToggle(); else v.paused ? v.play() : v.pause(); }
+  if (!mom && $('#drawer').hidden && playbackKeys(e, PBD, v)) return;
   if (mom && e.key === 'ArrowRight') { e.preventDefault(); momStep(1); }
   if (mom && e.key === 'ArrowLeft') { e.preventDefault(); momStep(-1); }
   if (mom && !e.repeat && /^[yYнН]$/.test(e.key)) momVerdict('ok');
@@ -778,7 +874,12 @@ function momRender() {
   $('#tlMoms').innerHTML = M.list.map((m, i) => `<i class="${m.verdict || ''}${i === M.cur ? ' cur' : ''}" data-i="${i}" style="left:${(m.s / dur * 100).toFixed(3)}%;width:${(Math.max(0.15, (m.e - m.s) / dur * 100)).toFixed(3)}%"></i>`).join('');
   momBar();
   const c = $('#moms li.cur');
-  if (c && M.on) c.scrollIntoView({ block: 'nearest' });
+  // гортаємо лише список (не всю сторінку: у кінотеатрі список під відео)
+  if (c && M.on) {
+    const p = c.closest('.tab-pane') || c.parentElement;
+    const top = p.scrollTop + c.getBoundingClientRect().top - p.getBoundingClientRect().top;
+    if (top < p.scrollTop || top + c.offsetHeight > p.scrollTop + p.clientHeight) p.scrollTop = Math.max(0, top - p.clientHeight / 3);
+  }
 }
 
 // ---- панель під плеєром: назва, межі, керування
@@ -1065,12 +1166,14 @@ function detachLive() {
   // звичайне відео: запам'ятовуємо, де зупинились - відкриють знову, продовжить звідти
   if (LV.vod && LV.url && v.currentTime > 1) (LV.pos || (LV.pos = {}))[LV.url] = v.currentTime;
   if (LV.hls) { LV.hls.destroy(); LV.hls = null; }
+  v.defaultPlaybackRate = 1; v.playbackRate = 1;   // швидкість звичайного відео не переходить у трансляцію
   v.pause(); v.removeAttribute('src'); v.load();
   LV.url = null; LV.ourSeekAt = 0; LV.lastT = null;
 }
 async function openLive(id) {
   LV.id = id; LV.dragging = false; LV.catchUpUntil = 0;
-  $('#live').hidden = false;
+  $('#live').hidden = false; $('#live .live-body').scrollTop = 0;
+  if (document.activeElement && document.activeElement !== document.body && !$('#live').contains(document.activeElement)) document.activeElement.blur();
   try { await loadHls(); } catch { liveNote(tr('Не вдалося завантажити плеєр трансляції.')); return; }
   renderLive();
   clearInterval(LV.timer); LV.timer = setInterval(renderLive, 1000);
@@ -1193,6 +1296,7 @@ async function renderLive() {
   $('#liveStop').hidden = !ACTIVE.includes(j.status);
   $('#liveCtl').hidden = !j.live || !!j.vod;   // у звичайного відео затримки немає
   LV.vod = !!j.vod;
+  if ($('#lPb').hidden !== !j.vod) { $('#lPb').hidden = !j.vod; if (j.vod) PBL.apply(); }   // швидкість і перемотка - лише для звичайного відео
   LV.ending = !!j.liveEnding;
   if (LV.unchecked) LV.unchecked.set(S.settings.uncheckedAudio || 'mute');
   if (segUnchecked) segUnchecked.set(S.settings.uncheckedAudio || 'mute');

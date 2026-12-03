@@ -469,6 +469,14 @@
     "40: найповніше": "40: most thorough",
     "Gemini читає текст відео, порівнює всіх кандидатів між собою, а дивиться й слухає лише найсильніших. Саме перегляд коштує найбільше.": "Gemini reads the transcript, compares all candidates with each other and watches and listens only to the strongest. Watching is what costs the most.",
     "Порівнюю {n} кандидатів і відбираю найсильніших…": "Comparing {n} candidates and picking the strongest…",
+    "Режим кінотеатру: більше відео, але не на весь екран (T)": "Theater mode: a bigger video, but not full screen (T)",
+    "Кінотеатр": "Theater",
+    "Звичайний вигляд": "Default view",
+    "Назад на 10 с (J, ←: 5 с)": "Back 10 s (J, ←: 5 s)",
+    "Швидкість: Shift+кома - повільніше, Shift+крапка - швидше. Затисніть відео - удвічі швидше, поки тримаєте": "Speed: Shift+comma slower, Shift+period faster. Press and hold the video to play at 2× while held",
+    "Вперед на 10 с (L, →: 5 с)": "Forward 10 s (L, →: 5 s)",
+    "−10 с": "−10 s",
+    "+10 с": "+10 s",
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = D;
   else root.CV_EN = D;

@@ -365,6 +365,33 @@ input[type="range"] { accent-color: var(--amber); width: 100%; }
 .detail.mom .player-wrap.v916 { height: 48vh; width: calc(48vh * 9 / 16); }
 .detail.mom #dStatus { display: none; }
 
+/* ---------- швидкість і перемотка під плеєром; «2×», поки відео затиснуте */
+.pb-ctl { display: inline-flex; align-items: center; gap: 6px; }
+.pb-ctl[hidden] { display: none; }
+.pb-ctl button { padding: 6px 10px; font-variant-numeric: tabular-nums; }
+.pb-ctl select { padding: 5px 6px; font-size: 13px; }
+.rate-badge { position: absolute; top: 14px; left: 50%; transform: translateX(-50%); background: rgba(0,0,0,.7); color: #fff; font-weight: 700; font-size: 14px; padding: 6px 12px; border-radius: 16px; pointer-events: none; }
+.rate-badge[hidden] { display: none; }
+
+/* ---------- режим кінотеатру (як на YouTube): відео на всю ширину вікна, але не на весь екран; панель - під ним */
+.theater-btn { display: inline-flex; align-items: center; gap: 7px; }
+.theater-btn svg { width: 18px; height: 18px; fill: currentColor; }
+.theater-btn[aria-pressed="true"] { border-color: var(--amber); color: var(--amber); }
+.detail.theater .detail-body { display: flex; flex-direction: column; overflow-y: auto; }
+.detail.theater .stage { overflow: visible; padding: 0 0 8px; }
+.detail.theater .stage > :not(.player-wrap) { margin-left: 24px; margin-right: 24px; }
+.detail.theater .player-wrap,
+.detail.theater .live-body .player-wrap {
+  width: 100%; max-height: none; aspect-ratio: auto; border-radius: 0;
+  height: min(56.25vw, calc(100vh - var(--tb) - 210px));   /* під відео лишається видно рядок кнопок і смугу з матами */
+}
+.detail.theater .player-wrap.v916 { width: auto; aspect-ratio: 9 / 16; height: min(56.25vw, calc(100vh - var(--tb) - 210px)); background: transparent; }
+/* перегляд моментів: плеєр компактніший, щоб кнопки «Беру / Пропустити» лишались на виду */
+.detail.theater.mom .player-wrap, .detail.theater.mom .player-wrap.v916 { height: min(56.25vw, calc(100vh - var(--tb) - 380px)); }
+.detail.theater .side { flex: none; height: max(420px, 70vh); border-left: 0; border-top: 1px solid rgba(255,255,255,.06); }
+.detail.theater .live-body { padding: 0 0 20px; }
+.detail.theater .live-body > :not(.player-wrap) { margin-left: 24px; margin-right: 24px; }
+
 .mom-top { display: grid; gap: 10px; padding: 2px 4px 12px; margin-bottom: 6px; border-bottom: 1px solid var(--line); }
 .mom-sum { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; font-size: 13px; color: var(--text-2); }
 .mom-meter { display: flex; height: 4px; border-radius: 2px; background: var(--ink-3); overflow: hidden; }
