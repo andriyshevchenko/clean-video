@@ -273,12 +273,11 @@
   </div>
   <div class="live-body">
     <div class="player-wrap">
-      <video id="liveVideo" controls></video>
+      <video id="liveVideo" controls controlslist="nodownload noplaybackrate noremoteplayback" disablepictureinpicture></video>
       <div class="live-note" id="liveNote" hidden></div>
     </div>
     <div class="live-bar" id="liveBar" hidden>
-      <button type="button" class="ghost lp-live" id="lpLive" title="До найсвіжішого (L)"><i></i>LIVE</button>
-      <span class="lp-behind" id="lpBehind"></span>
+      <span class="live-dot" id="liveDot" hidden><i></i>Наживо</span>
       <span class="grow"></span>
       <span class="diag-rec" id="diagRec" hidden></span>
       <button type="button" class="ghost" id="diagBtn" title="Запише останні 10 с і далі, доки не натиснете «Зупинити запис»">Мат проскочив</button>

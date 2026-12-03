@@ -258,15 +258,17 @@ input[type="range"] { accent-color: var(--amber); width: 100%; }
 .live-body .player-wrap { max-height: 74vh; }
 .live-note { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; padding: 24px; color: var(--text-2); font-size: 15px; background: rgba(0,0,0,.72); }
 .live-note[hidden] { display: none; }
-/* під плеєром трансляції: LIVE (червона - найсвіжіше, сіра - відстаєш) і запис для діагностики */
+/* під плеєром трансляції: позначка «Наживо» і запис для діагностики */
 .live-bar { display: flex; align-items: center; gap: 10px; margin: 10px auto 0; }
 .live-bar[hidden] { display: none; }
 .live-bar .grow { flex: 1; }
-.lp-live { display: inline-flex; align-items: center; gap: 7px; font-weight: 700; letter-spacing: .04em; }
-.lp-live[hidden] { display: none; }
-.lp-live i { width: 8px; height: 8px; border-radius: 50%; background: var(--text-3); }
-.lp-live.on i { background: #ff0033; }
-.lp-behind { color: var(--text-2); font-size: 13px; font-variant-numeric: tabular-nums; }
+/* трансляція без перемотки: у стандартних кнопках ховаємо смугу часу й лічильник (лишаються пауза, звук, на весь екран) */
+#liveVideo.is-live::-webkit-media-controls-timeline,
+#liveVideo.is-live::-webkit-media-controls-current-time-display,
+#liveVideo.is-live::-webkit-media-controls-time-remaining-display { display: none !important; }
+.live-dot { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 600; color: var(--text-2); }
+.live-dot[hidden] { display: none; }
+.live-dot i { width: 8px; height: 8px; border-radius: 50%; background: #ff0033; }
 .diag-rec { color: var(--red); font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .diag-rec[hidden] { display: none; }
 #diagBtn.rec, #dDiagBtn.rec { border-color: var(--red); color: var(--red); }

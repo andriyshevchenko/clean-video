@@ -272,7 +272,8 @@ async function restreamBody(job, r, t, proxy) {
     }
     else if (s.analysisError) parts.push(tr('пошук матів перезапускається'));
     parts.push(tr('приглушено слів: {n}', { n: s.muted }));
-    update(job, { stage: parts.join(', '), mutedWords: s.muted });
+    // liveEnding: запис скінчився, програма випускає останні секунди - плеєр не має їх перестрибувати
+    update(job, { stage: parts.join(', '), mutedWords: s.muted, liveEnding: !!s.finishing });
   };
   const timer = setInterval(show, 1000);
   let res;

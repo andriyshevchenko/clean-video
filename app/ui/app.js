@@ -997,7 +997,7 @@ function liveNote(text) { $('#liveNote').textContent = text || ''; $('#liveNote'
 function detachLive() {
   if (LV.hls) { LV.hls.destroy(); LV.hls = null; }
   const v = $('#liveVideo'); v.pause(); v.removeAttribute('src'); v.load();
-  LV.url = null;
+  LV.url = null; LV.ourSeekAt = 0; LV.lastT = null;
 }
 async function openLive(id) {
   LV.id = id; LV.dragging = false; LV.catchUpUntil = 0;
@@ -1013,7 +1013,8 @@ function closeLive() {
   $('#live').hidden = true; LV.id = null;
 }
 
-// ---- під плеєром трансляції: кнопка LIVE і запис для діагностики (сам плеєр - стандартний)
+// ---- трансляція завжди на найсвіжішому місці: перемотки немає, плеєр сам тримається біля «живого» краю.
+// Невелике відставання наздоганяє трохи швидшим відтворенням (непомітно), велике - перескоком.
 // «живий» край: де плеєр стоїть, якщо не відставати (hls.js рахує це сам)
 function liveEdge() {
   const v = $('#liveVideo'), h = LV.hls;
@@ -1022,25 +1023,28 @@ function liveEdge() {
 }
 // трансляція ще йде (а не вже закінчений запис, який можна передивитися)
 const isLiveNow = () => !!(LV.url && LV.hls && LV.hls.latestLevelDetails && LV.hls.latestLevelDetails.live);
-function goLive() {
+const JUMP_BEHIND = 6;   // на стільки секунд відстав - перескакуємо (менше - наздоганяємо швидшим відтворенням)
+// свої перескоки позначаємо (на 2 с), щоб обробник «seeking» не вважав їх спробою перемотати
+const ourSeek = (t) => { LV.ourSeekAt = Date.now(); $('#liveVideo').currentTime = t; };
+const isOurSeek = () => Date.now() - (LV.ourSeekAt || 0) < 2000;
+function goLive(play = true) {
   if (!isLiveNow()) return;
   const v = $('#liveVideo'), e = liveEdge();
-  if (e != null && isFinite(e)) v.currentTime = e;
-  v.play().catch(() => {});
+  if (e != null && isFinite(e) && Math.abs(e - v.currentTime) > 0.5) ourSeek(e);
+  LV.lastJump = Date.now();
+  if (play) v.play().catch(() => {});
 }
-function fmtBehind(s) { return s >= 60 ? `−${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}` : `−${Math.round(s)} ${tr('с')}`; }
+const behindLive = () => { const e = liveEdge(); return e != null && isLiveNow() ? e - $('#liveVideo').currentTime : 0; };
 function lpUpdate() {
   if ($('#live').hidden) return;
   const v = $('#liveVideo');
   $('#liveBar').hidden = !LV.url;
   const now = isLiveNow();
-  const e = liveEdge();
-  const behind = e != null && now ? Math.max(0, e - v.currentTime) : 0;
-  const live = now && behind < 3;
-  $('#lpLive').hidden = !now;
-  // червона - дивишся найсвіжіше; сіра - відстаєш (натисни, щоб наздогнати)
-  $('#lpLive').classList.toggle('on', live && !v.paused);
-  $('#lpBehind').textContent = now && !live ? fmtBehind(behind) : '';
+  $('#liveDot').hidden = !now;
+  v.classList.toggle('is-live', now);   // закінчену трансляцію можна передивитися - тоді смуга перемотки є
+  // відстали (підвисла мережа, комп'ютер «задумався») - повертаємось до найсвіжішого; не частіше ніж раз на 4 с.
+  // Але не в самому кінці: тоді програма разом випускає останні секунди, і їх треба додивитися
+  if (now && !LV.ending && !v.paused && !v.seeking && behindLive() > JUMP_BEHIND && Date.now() - (LV.lastJump || 0) > 4000) goLive();
   if (LV.diag) {
     const sec = Math.max(0, Math.round(LV.diag.url === LV.url ? v.currentTime - LV.diag.t0 : (Date.now() - LV.diag.at) / 1000 + 10));
     $('#diagRec').textContent = '● ' + tr('Запис {t}', { t: `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}` });
@@ -1086,17 +1090,21 @@ async function diagStop() {
 }
 function initLivePlayer() {
   const v = $('#liveVideo');
-  $('#lpLive').addEventListener('click', goLive);
   $('#diagBtn').addEventListener('click', () => { if (LV.diag) diagStop(); else diagStart(); });
   v.addEventListener('pause', () => { LV.catchUpUntil = 0; });
   // гучність запам'ятовуємо між переглядами
   try { const s = localStorage.getItem('cv.vol'); if (s != null && +s >= 0 && +s <= 1) v.volume = +s; v.muted = localStorage.getItem('cv.muted') === '1'; } catch { }
   v.addEventListener('volumechange', () => { try { localStorage.setItem('cv.vol', String(v.volume)); localStorage.setItem('cv.muted', v.muted ? '1' : '0'); } catch { } });   // поставив на паузу - не перескакуємо самі
   for (const ev of ['play', 'pause', 'seeked']) v.addEventListener(ev, lpUpdate);
-  // L - до найсвіжішого (як у YouTube)
-  document.addEventListener('keydown', (e) => {
-    if ($('#live').hidden || !$('#drawer').hidden || e.target.closest('input:not([type=range]), textarea, select, [contenteditable]') || e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
-    if (e.code === 'KeyL') { e.preventDefault(); goLive(); }
+  // після паузи - одразу до найсвіжішого
+  v.addEventListener('play', () => { if (behindLive() > 2) goLive(); });
+  // перемотки немає: будь-яку спробу піти назад (клавіші, клік) повертаємо до «наживо».
+  // Свої перескоки й дрібні підштовхування самого плеєра (вперед) не чіпаємо
+  v.addEventListener('timeupdate', () => { if (!v.seeking) LV.lastT = v.currentTime; });
+  v.addEventListener('seeking', () => {
+    if (isOurSeek() || !isLiveNow()) return;
+    const back = LV.lastT != null && v.currentTime < LV.lastT - 0.5;   // підштовхування самого плеєра - лише вперед
+    if (back && behindLive() > 3) setTimeout(() => goLive(!v.paused), 0);
   });
   setInterval(lpUpdate, 500);
 }
@@ -1114,6 +1122,7 @@ async function renderLive() {
   $('#liveTitle').textContent = j.title || j.url || '';
   $('#liveStop').hidden = !ACTIVE.includes(j.status);
   $('#liveCtl').hidden = !j.live;
+  LV.ending = !!j.liveEnding;
   if (LV.unchecked) LV.unchecked.set(S.settings.uncheckedAudio || 'mute');
   if (segUnchecked) segUnchecked.set(S.settings.uncheckedAudio || 'mute');
   if (j.live && !LV.dragging && Date.now() - (LV.setAt || 0) > 1500) { $('#liveDelay').value = j.rsDelay || 30; $('#liveDelayVal').textContent = (j.rsDelay || 30) + ' ' + tr('с'); }
@@ -1141,7 +1150,9 @@ async function renderLive() {
     LV.url = j.liveUrl;
     const v = $('#liveVideo');
     // наскільки стояти позаду кінця, плеєр бере з плейлиста (HOLD-BACK) - на це розрахована затримка в програмі
-    const h = new window.Hls({ enableWorker: false, maxBufferLength: 30 });
+    // liveDurationInfinity: стандартні кнопки показують трансляцію без смуги перемотки;
+    // maxLiveSyncPlaybackRate: відстав на секунду-дві - плеєр трохи пришвидшується, поки не наздожене (звук не змінюється)
+    const h = new window.Hls({ enableWorker: false, maxBufferLength: 30, liveDurationInfinity: true, maxLiveSyncPlaybackRate: 1.08 });
     LV.hls = h;
     h.on(window.Hls.Events.ERROR, (_e, d) => {
       if (!d.fatal) return;
@@ -1150,10 +1161,12 @@ async function renderLive() {
       else setTimeout(() => { if (LV.hls === h) h.startLoad(-1); }, 2000);
     });
     // після зменшення затримки: щойно плеєр побачить нові шматки - перескакуємо ближче до «наживо»
-    h.on(window.Hls.Events.LEVEL_UPDATED, () => {
+    h.on(window.Hls.Events.LEVEL_UPDATED, (_e, d) => {
+      // трансляція скінчилась: hls.js міг лишити трохи пришвидшене відтворення
+      if (d && d.details && !d.details.live && v.playbackRate !== 1) v.playbackRate = 1;
       if (Date.now() > (LV.catchUpUntil || 0) || LV.hls !== h) return;
       const pos = h.liveSyncPosition;
-      if (pos != null && pos > v.currentTime + 2) { v.currentTime = pos; LV.catchUpUntil = 0; }
+      if (pos != null && pos > v.currentTime + 2) { ourSeek(pos); LV.catchUpUntil = 0; }
     });
     h.loadSource(j.liveUrl);
     h.attachMedia(v);

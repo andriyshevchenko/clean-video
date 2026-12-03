@@ -405,7 +405,6 @@
     "Gemini відхилив запит: {e}": "Gemini rejected the request: {e}",
     "Gemini повернув незрозумілу відповідь.": "Gemini returned an unreadable answer.",
     "Для цього відео ще немає тексту. Спершу перевірте його на мати.": "This video has no transcript yet. Check it for swearing first.",
-    "До найсвіжішого (L)": "Jump to live (L)",
     "Запише останні 10 с і далі, доки не натиснете «Зупинити запис»": "Records the last 10 s and onward until you press “Stop recording”",
     "Мат проскочив": "Swearing slipped through",
     "Трансляція вже закінчилась - діагностику записати не вийде.": "The stream has already ended, so diagnostics cannot be recorded.",

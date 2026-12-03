@@ -270,7 +270,7 @@ function start({ t, ytArgs, url, workDir, delay, settings, fetcher, key, signal,
 
   function state() {
     return { ingest: inFrames / SR, released: outFrames / SR, until: until === Infinity ? -1 : until, hits: hits.length,
-      muted: hits.filter((h) => h.on).length, delay: P.delay, chunk: P.chunk, ended: encClosed, analysisError: anErr && anErr.message, waiting };
+      muted: hits.filter((h) => h.on).length, delay: P.delay, chunk: P.chunk, ended: encClosed, finishing, analysisError: anErr && anErr.message, waiting };
   }
 
   // ---------------- кінець: запис скінчився → дочекались перевірки (не довше lag) → випустили решту → кодер закрито
