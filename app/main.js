@@ -256,7 +256,7 @@ async function restreamBody(job, r, t, proxy) {
   const height = 1080;
   const ytArgs = restream.args(yt.baseArgs(t, settings, { proxy, profile: P.profile }), { height });
   log('job', job.id, 'restream >', ytArgs.join(' ').replace(t.bin, '<bin>'), job.url);
-  const rs = restream.start({ t, ytArgs, url: job.url, workDir: wd, delay: settings.restreamDelay, settings, fetcher, key: settings.groqKey,
+  const rs = restream.start({ t, ytArgs, url: job.url, workDir: wd, delay: settings.restreamDelay, settings: jobSettings(job), fetcher, key: settings.groqKey,
     signal: r.abort.signal, register: (c) => r.children.add(c), onLine: (l) => log('job', job.id, l) });
   restreams.set(job.id, rs);
   update(job, { status: 'downloading', live: true, error: null, pct: 0, rsGen: Date.now(), rsDelay: rs.plan.delay, mutedWords: 0, marks: [],
@@ -421,7 +421,7 @@ async function cleanBody(job, { renderOnly = false } = {}, r) {
       update(job, { analyzed: false });   // продовжуємо з частин, розпізнаних ще до 0.7
       try {
         const dur0 = job.duration || 0;
-        const a = await clean.analyzeFileLive({ t, fetcher, key: settings.groqKey, settings, file: job.source, workDir: wdir, signal: r.abort.signal, register,
+        const a = await clean.analyzeFileLive({ t, fetcher, key: settings.groqKey, settings: jobSettings(job), file: job.source, workDir: wdir, signal: r.abort.signal, register,
           onWait: (s, code) => update(job, { stage: code === 429 ? tr('Ліміт безкоштовного Groq: чекаю {s} с…', { s }) : tr('Groq зайнятий, повтор через {s} с…', { s }) }),
           onUpdate: ({ hits: h, until }) => update(job, { hitCount: h.length, mutedWords: h.filter((x) => x.on).length, marks: marksFor(job, h),
             pct: dur0 && until !== Infinity ? Math.min(99, until / dur0 * 100) : job.pct, stage: until === Infinity ? '' : tr('мати перевірено до {t}', { t: fmtT(until) }) }) });
@@ -434,7 +434,7 @@ async function cleanBody(job, { renderOnly = false } = {}, r) {
       }
     } else try {
       const a = await clean.analyze({
-        t, fetcher, key: settings.groqKey, settings, file: job.source, workDir: workDir(job), signal: r.abort.signal, register,
+        t, fetcher, key: settings.groqKey, settings: jobSettings(job), file: job.source, workDir: workDir(job), signal: r.abort.signal, register,
         onProgress: (d, n) => update(job, { pct: (d / n) * 100, stage: tr('Розпізнаю мовлення: {d} з {n} частин', { d, n }) }),
         onWait: (s, code) => update(job, { stage: code === 429 ? tr('Ліміт безкоштовного Groq: чекаю {s} с…', { s }) : tr('Groq зайнятий, повтор через {s} с…', { s }) }),
       });
@@ -677,12 +677,30 @@ H('settings:set', (patch) => {
 });
 H('setup:run', () => { runSetup(); return { ok: true }; });
 // трансляцію перевіряємо й запускаємо одразу, не чекаючи черги скачувань; попередня спроба забувається
+// налаштування для цього відео: мова - та, що вибрали, коли його додавали (решта - спільні й живі)
+const LANG_OK = ['auto', 'uk', 'ru', 'en'];
+const okLang = (l) => (LANG_OK.includes(l) ? l : null);
+// Мова закріплюється за відео: у старих відео - та, з якою його вже розпізнали (інакше зміна мови для нового відео
+// змусила б Groq розпізнавати старе заново), у решти - поточна з налаштувань на момент першого розбору
+function jobLang(job) {
+  if (okLang(job.lang)) return job.lang;
+  let l = null;
+  try { l = JSON.parse(fs.readFileSync(path.join(workDir(job), 'transcript.json'), 'utf8')).lang; } catch { }
+  job.lang = okLang(l) || okLang(settings.language) || 'auto';
+  return job.lang;
+}
+function jobSettings(job) {
+  if (!job) return settings;
+  const s = Object.create(settings);   // читання решти ключів іде в settings, тож зміни налаштувань діють і тут
+  s.language = jobLang(job);
+  return s;
+}
 function startWatch(job) {
   forgetLive(job.id);
   update(job, { status: 'queued', stage: tr('У черзі'), error: null, live: false });
   doDownload(job).catch((e) => { log('job', job.id, 'crash', e.stack || e); update(job, { status: 'error', error: String(e.message || e) }); });
 }
-H('job:add-url', ({ url, quality, autoClean, liveFromStart, waitLive, watch }) => {
+H('job:add-url', ({ url, quality, autoClean, liveFromStart, waitLive, watch, lang }) => {
   url = String(url || '').trim();
   if (!/^https?:\/\//i.test(url)) return { ok: false, message: tr('Вставте посилання на відео (починається з https://).') };
   const vidOf = (u) => (/(?:[?&]v=|youtu\.be\/|\/(?:live|shorts|embed)\/)([\w-]{11})/.exec(u || '') || [])[1];
@@ -695,21 +713,22 @@ H('job:add-url', ({ url, quality, autoClean, liveFromStart, waitLive, watch }) =
   const oldWatch = watch && same.find((j) => j.watch && !running.has(j.id));
   if (oldWatch) {
     if (!settings.groqKey) return { ok: false, message: tr('Спершу додайте ключ Groq у налаштуваннях.') };
+    if (okLang(lang)) oldWatch.lang = lang;
     startWatch(oldWatch);
     return { ok: true, id: oldWatch.id };
   }
   if (busyOne) return { ok: false, message: tr('Це відео вже в черзі.') };
   if (watch && !settings.groqKey) return { ok: false, message: tr('Спершу додайте ключ Groq у налаштуваннях.') };
   const job = watch
-    ? { id: newId(), kind: 'yt', url, title: url, watch: true, status: 'queued', stage: tr('У черзі'), pct: 0, createdAt: Date.now() }
-    : { id: newId(), kind: 'yt', url, title: url, quality: quality || settings.quality, autoClean: !!autoClean,
+    ? { id: newId(), kind: 'yt', url, title: url, watch: true, lang: okLang(lang) || undefined, status: 'queued', stage: tr('У черзі'), pct: 0, createdAt: Date.now() }
+    : { id: newId(), kind: 'yt', url, title: url, quality: quality || settings.quality, autoClean: !!autoClean, lang: okLang(lang) || undefined,
       liveFromStart: !!liveFromStart, waitLive: !!waitLive, status: 'queued', stage: tr('У черзі'), pct: 0, createdAt: Date.now() };
   jobs.unshift(job); update(job, {});
   if (watch) startWatch(job);
   else enqueue('dl', job.id);
   return { ok: true, id: job.id };
 });
-H('job:add-files', async (files) => {
+H('job:add-files', async (files, lang) => {
   if (!files || !files.length) {
     const r = await dialog.showOpenDialog(win, { title: tr('Виберіть відео'), properties: ['openFile', 'multiSelections'],
       filters: [{ name: tr('Відео й аудіо'), extensions: ['mkv', 'mp4', 'webm', 'mov', 'm4a', 'mp3', 'opus', 'wav', 'avi'] }] });
@@ -722,13 +741,25 @@ H('job:add-files', async (files) => {
     let isFile = false; try { isFile = fs.statSync(f).isFile(); } catch { }
     if (!isFile) continue;
     const known = jobs.find((x) => x.source && library.norm(x.source) === library.norm(f));
-    if (known) { ids.push(known.id); continue; }
-    const job = { id: newId(), kind: 'file', title: path.basename(f, path.extname(f)), source: f, inLib: inDir(f, settings.outDir), status: 'downloaded', stage: '',
+    if (known) {
+      // уже очищене чи в роботі - мову не міняємо (її можна змінити у вікні відео)
+      if (okLang(lang) && lang !== known.lang && !known.clean && !ACTIVE_ST.includes(known.status)) update(known, { lang });
+      ids.push(known.id); continue;
+    }
+    const job = { id: newId(), kind: 'file', title: path.basename(f, path.extname(f)), source: f, inLib: inDir(f, settings.outDir), lang: okLang(lang) || undefined, status: 'downloaded', stage: '',
       pct: 0, createdAt: Date.now(), autoClean: false };
     jobs.unshift(job); update(job, {}); ids.push(job.id);
     clean.probe(tp(), f).then((i) => update(job, { duration: i.duration })).catch(() => {});
   }
   return { ok: true, ids };
+});
+// мова відео (у вікні відео): діє з наступного очищення
+H('job:set-lang', (id, lang) => {
+  const job = jobs.find((j) => j.id === id);
+  if (!job || !okLang(lang)) return { ok: false };
+  if (ACTIVE_ST.includes(job.status)) return { ok: false, message: tr('Відео зараз в роботі - мову можна змінити, коли закінчиться.') };
+  update(job, { lang });
+  return { ok: true };
 });
 H('job:clean', (id) => {
   const job = jobs.find((j) => j.id === id);
@@ -936,7 +967,7 @@ async function saveDiag(job, files, logRe, readme) {
   // папки з відео можуть бути поза профілем (D:\Ivan\..., \\PC-NAME\...) - їх назви теж не потрібні
   const dirs = [settings.outDir, job.source && path.dirname(job.source), job.clean && path.dirname(job.clean)].filter((d) => d && d.length > 3);
   const keys = ['model', 'language', 'prompt', 'mild', 'customWords', 'padBefore', 'padAfter', 'replaceWith', 'restreamDelay', 'uncheckedAudio'];
-  const safe = {}; for (const k of keys) safe[k] = settings[k];
+  const js = jobSettings(job), safe = {}; for (const k of keys) safe[k] = js[k];
   // з журналу - лише відомі рядки про це відео (без команд із аргументами)
   const logLines = readTail(P.log, 2e6).split('\n').filter((l) => logRe.test(l)).slice(-300);
   const vid = ytId(job.url);

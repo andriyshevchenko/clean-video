@@ -58,15 +58,19 @@ const saveSetting = (patch) => api.call('settings:set', patch).then((s) => { S.s
 
 // ---------------------------------------------------------------- головний екран
 let quality;
+const LANGS_OK = ['auto', 'uk', 'ru', 'en'];
 function initComposer() {
   quality = seg($('#quality'), S.settings.quality || 'max', (v) => saveSetting({ quality: v }));
   $('#autoClean').checked = !!S.settings.autoClean;
   $('#autoClean').addEventListener('change', (e) => saveSetting({ autoClean: e.target.checked }));
+  // мова відео: вибір тут і стає звичною (та сама, що в налаштуваннях)
+  $('#jobLang').value = LANGS_OK.includes(S.settings.language) ? S.settings.language : 'auto';
+  $('#jobLang').addEventListener('change', (e) => saveSetting({ language: e.target.value }));
   $('#addForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     const url = $('#url').value.trim();
     if (!url) { $('#url').focus(); return; }
-    const r = await api.call('job:add-url', { url, quality: quality.get(), autoClean: $('#autoClean').checked,
+    const r = await api.call('job:add-url', { url, quality: quality.get(), autoClean: $('#autoClean').checked, lang: $('#jobLang').value,
       liveFromStart: $('#liveFromStart').checked, waitLive: $('#waitLive').checked });
     if (r.ok) { $('#url').value = ''; $('#checkResult').hidden = true; }
     else toast(r.message, 'bad');
@@ -74,7 +78,7 @@ function initComposer() {
   $('#watchBtn').addEventListener('click', async () => {
     const url = $('#url').value.trim();
     if (!url) { $('#url').focus(); return; }
-    const r = await api.call('job:add-url', { url, watch: true });
+    const r = await api.call('job:add-url', { url, watch: true, lang: $('#jobLang').value });
     if (r.ok) { $('#url').value = ''; $('#checkResult').hidden = true; openLive(r.id); }
     else { toast(r.message, 'bad'); if (needsKey(r.message)) openDrawer(true); }
   });
@@ -95,7 +99,7 @@ function initComposer() {
 
 // кнопка «Очистити файл…» завжди чистить; перетягнуті файли - лише з увімкненим автоочищенням
 async function addFiles(paths, clean = true) {
-  const r = await api.call('job:add-files', paths || null);
+  const r = await api.call('job:add-files', paths || null, $('#jobLang').value);
   if (!r.ok || !r.ids) return;
   if (!r.ids.length) return toast(tr('Ці файли не схожі на відео чи аудіо.'), 'bad');
   if (!clean) return toast(r.ids.length > 1 ? tr('Файли додано до списку') : tr('Файл додано до списку'));
@@ -300,7 +304,7 @@ async function onRowClick(e) {
         if (!r.ok && r.message) toast(r.message, 'bad'); else toast(tr('Переміщено в кошик'));
       }
       if (k === 'reclean') {
-        if (!confirm(tr('Знайти мати заново з поточними налаштуваннями? Ручні зміни у списку слів буде скинуто. Розпізнаний текст береться з кешу, Groq повторно не платиться.'))) return;
+        if (!confirm(tr('Знайти мати заново з поточними налаштуваннями? Ручні зміни у списку слів буде скинуто. Якщо мову відео не змінювали, розпізнаний текст береться з кешу і Groq повторно не платиться.'))) return;
         const r = await api.call('job:clean', j.id); if (!r.ok && r.message) toast(r.message, 'bad'); }
       if (k === 'copy') { navigator.clipboard.writeText(j.url || 'https://www.youtube.com/watch?v=' + j.vid); toast(tr('Посилання скопійовано')); }
       if (k === 'remove') { const r = await api.call('job:remove', j.id); if (!r.ok && r.message) toast(r.message, 'bad'); else toast(tr('Прибрано зі списку. Файли залишились у папці.')); }
@@ -317,6 +321,7 @@ const D = { job: null, hits: [], words: [], dirty: false, raf: 0, wordEls: [], h
 async function openDetail(id) {
   const r = await api.call('job:detail', id);
   if (!r.ok) return toast(tr('Не вдалося відкрити'), 'bad');
+  $('#dLang').value = LANGS_OK.includes(r.job.lang) ? r.job.lang : LANGS_OK.includes(S.settings.language) ? S.settings.language : 'auto';
   D.job = r.job; D.hits = r.hits.map((h) => ({ ...h })); D.words = r.words || []; D.dirty = false; D.lastHitCount = r.job.hitCount;
   S.detail = id;
   if (r.retimed) toast(tr('Виправлено зсув часу: у звуці цього файлу є пропуски, тому старий очищений файл глушив не там. Натисніть «Створити очищений файл», щоб зібрати його заново.'));
@@ -1214,6 +1219,7 @@ function initDrawer() {
   bind('#sGemKey', 'geminiKey', 'change', (el) => el.value.trim());
   bind('#sGemTier', 'geminiTier');
   bind('#sModel', 'model'); bind('#sLang', 'language');
+  $('#sLang').addEventListener('change', (e) => { $('#jobLang').value = e.target.value; });
   // мова програми: зберігаємо й перезавантажуємо вікно, щоб усі тексти взяли нову мову
   $('#sUiLang').addEventListener('change', async (e) => {
     if (S.detail && D.dirty && !confirm(tr('Зміни ще не збережено у файл. Вийти без збереження?'))) { e.target.value = S.settings.uiLang || ''; return; }
@@ -1326,6 +1332,12 @@ async function boot() {
   for (const j of st.jobs) S.jobs.set(j.id, j);
   S.storage = st.storage; S.update = st.update; S.packaged = st.packaged;
   viewMode = seg($('#viewToggle'), 'preview', (v) => setView(v));
+  $('#dLang').addEventListener('change', async (e) => {
+    if (!D.job) return;
+    const r = await api.call('job:set-lang', D.job.id, e.target.value);
+    if (r && r.ok) toast(tr('Мову змінено. Щоб розпізнати відео з нею, виберіть у меню «Очистити заново» (Groq розпізнає його ще раз).'));
+    else { toast((r && r.message) || tr('Не вдалося змінити мову'), 'bad'); e.target.value = D.job.lang || 'auto'; }
+  });
   $('#dDiagBtn').addEventListener('click', () => { if (D.diag) dDiagStop(); else dDiagStart(); });
   $$('.lib-tabs button').forEach((b) => b.addEventListener('click', () => showView(b.dataset.view)));
   $('#subsRefresh').addEventListener('click', () => loadFeed(true));

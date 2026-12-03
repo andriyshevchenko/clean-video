@@ -213,7 +213,6 @@
     "Перемістити в кошик оригінал і очищену версію?": "Move the original and the clean version to the Recycle Bin?",
     "Перемістити в кошик файл?": "Move the file to the Recycle Bin?",
     "Переміщено в кошик": "Moved to the Recycle Bin",
-    "Знайти мати заново з поточними налаштуваннями? Ручні зміни у списку слів буде скинуто. Розпізнаний текст береться з кешу, Groq повторно не платиться.": "Find swear words again with the current settings? Manual changes to the word list will be reset. The recognised text comes from the cache, so Groq is not charged again.",
     "Посилання скопійовано": "Link copied",
     "Прибрано зі списку. Файли залишились у папці.": "Removed from the list. The files stay in the folder.",
     "Не вдалося відкрити": "Could not open",
@@ -431,6 +430,17 @@
     "Моменти для шортсів": "Moments for Shorts",
     "Взято {a} · пропущено {b} · залишилось {c}": "Kept {a} · skipped {b} · left {c}",
     "пропущено": "skipped",
+    "Якщо мова відома, Whisper розпізнає точніше й не плутає її з іншою (наприклад, з китайською)": "If the language is known, Whisper is more accurate and does not mistake it for another one (such as Chinese)",
+    "визначати автоматично": "detect automatically",
+    "українська": "Ukrainian",
+    "російська": "Russian",
+    "англійська": "English",
+    "Знайти мати заново з поточними налаштуваннями? Ручні зміни у списку слів буде скинуто. Якщо мову відео не змінювали, розпізнаний текст береться з кешу і Groq повторно не платиться.": "Find swear words again with the current settings? Manual changes to the word list will be reset. If you did not change the video language, the recognized text comes from the cache and Groq is not charged again.",
+    "З цією мовою відео розпізнається під час наступного очищення": "The video will be recognized in this language the next time it is cleaned",
+    "Мову змінено. Щоб розпізнати відео з нею, виберіть у меню «Очистити заново» (Groq розпізнає його ще раз).": "Language changed. To recognize the video in it, choose “Clean again” in the menu (Groq will recognize it again).",
+    "Не вдалося змінити мову": "Could not change the language",
+    "Відео зараз в роботі - мову можна змінити, коли закінчиться.": "The video is being processed; you can change the language when it is done.",
+    "Мова": "Language",
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = D;
   else root.CV_EN = D;
