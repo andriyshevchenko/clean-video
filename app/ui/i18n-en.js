@@ -378,9 +378,6 @@
     "Знайти моменти": "Find moments",
     "Gemini прочитає текст відео, потім подивиться й послухає кожен знайдений шматок і залишить лише справжні моменти: смішне й постіронію, бомбьожки, переляки, епічне.": "Gemini reads the video's transcript, then watches and listens to every candidate and keeps only the real moments: funny and post-irony, rage, scares, epic.",
     "Пошук моментів для шортсів (Gemini)": "Finding moments for Shorts (Gemini)",
-    "Pro: найкраща якість, приблизно $1 за годину відео": "Pro: best quality, about $1 per hour of video",
-    "Flash: дешевше, приблизно $0.30 за годину відео": "Flash: cheaper, about $0.30 per hour of video",
-    "Gemini читає текст відео, а потім дивиться й слухає кожен знайдений шматок і відкидає хибні.": "Gemini reads the transcript, then watches and listens to each candidate and drops the false ones.",
     "Спершу додайте ключ Gemini у налаштуваннях.": "Add a Gemini key in Settings first.",
     "Шукаю…": "Searching…",
     "Новий пошук замінить поточний список разом із вашими позначками. Продовжити?": "A new search replaces the current list and your marks. Continue?",
@@ -465,6 +462,13 @@
     "справді списується": "actually charged",
     "З них {usd} - за модель Pro, у якої немає безкоштовного тарифу: ці гроші справді списуються з рахунку Google. Дешевше - модель Flash (вкладка «Очищення»).": "Of this, {usd} is for the Pro model, which has no free tier: this money is actually charged to your Google account. The Flash model is cheaper (Cleaning tab).",
     "Для частини запитів ціна невідома (нова модель): вони не враховані.": "The price of some requests is unknown (new model): they are not counted.",
+    "Pro: найкраща якість": "Pro: best quality",
+    "Flash: дешевше": "Flash: cheaper",
+    "Скільки найсильніших кандидатів дивитися й слухати": "How many of the strongest candidates to watch and listen to",
+    "8: найдешевше": "8: cheapest",
+    "40: найповніше": "40: most thorough",
+    "Gemini читає текст відео, порівнює всіх кандидатів між собою, а дивиться й слухає лише найсильніших. Саме перегляд коштує найбільше.": "Gemini reads the transcript, compares all candidates with each other and watches and listens only to the strongest. Watching is what costs the most.",
+    "Порівнюю {n} кандидатів і відбираю найсильніших…": "Comparing {n} candidates and picking the strongest…",
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = D;
   else root.CV_EN = D;

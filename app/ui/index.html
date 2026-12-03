@@ -195,8 +195,10 @@
         <small id="gemStatus">Ключ створюється на <button class="link" data-href="https://aistudio.google.com/apikey">aistudio.google.com/apikey</button>. Він зберігається лише на цьому комп'ютері.</small>
       </label>
       <label class="field"><span>Модель</span>
-        <select id="sGemTier"><option value="pro">Pro: найкраща якість, приблизно $1 за годину відео</option><option value="flash">Flash: дешевше, приблизно $0.30 за годину відео</option></select>
-        <small>Gemini читає текст відео, а потім дивиться й слухає кожен знайдений шматок і відкидає хибні.</small></label>
+        <select id="sGemTier"><option value="pro">Pro: найкраща якість</option><option value="flash">Flash: дешевше</option></select></label>
+      <label class="field"><span>Скільки найсильніших кандидатів дивитися й слухати</span>
+        <select id="sGemChecks"><option value="8">8: найдешевше</option><option value="12">12</option><option value="20">20</option><option value="40">40: найповніше</option></select>
+        <small>Gemini читає текст відео, порівнює всіх кандидатів між собою, а дивиться й слухає лише найсильніших. Саме перегляд коштує найбільше.</small></label>
     </section>
     <section data-stab="clean">
       <h3>Що глушити</h3>

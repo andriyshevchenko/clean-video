@@ -729,6 +729,7 @@ $('#momCancel').addEventListener('click', () => { M.again = false; momFindBox();
 api.on('moments:progress', (p) => {
   if (p.id !== M.job) return;
   if (p.stage === 'text') momBusy(true, tr('Читаю текст відео: {a} з {b}', { a: p.done, b: p.total }), 0.03 + 0.27 * (p.done / (p.total || 1)));
+  else if (p.stage === 'rank') momBusy(true, tr('Порівнюю {n} кандидатів і відбираю найсильніших…', { n: p.total }), 0.3);
   else if (p.stage === 'check') momBusy(true, tr('Дивлюсь і слухаю кандидатів: {a} з {b}. Підходять: {c}', { a: p.done, b: p.total, c: p.found || 0 }), 0.3 + 0.7 * (p.done / (p.total || 1)));
   else momBusy(true, tr('Готуюсь…'), 0.02);
 });
@@ -1260,7 +1261,7 @@ let segReplace, segFormat, segUnchecked;
 function fillDrawer() {
   const s = S.settings;
   $('#sKey').value = s.groqKey || '';
-  $('#sGemKey').value = s.geminiKey || ''; $('#sGemTier').value = s.geminiTier || 'pro';
+  $('#sGemKey').value = s.geminiKey || ''; $('#sGemTier').value = s.geminiTier || 'pro'; $('#sGemChecks').value = String(s.geminiChecks || 12);
   $('#sModel').value = s.model; $('#sLang').value = s.language; $('#sUiLang').value = s.uiLang || '';
   $('#sMild').checked = !!s.mild; $('#sCustom').value = s.customWords || '';
   segReplace.set(s.replaceWith); segFormat.set(s.cleanFormat);
@@ -1356,6 +1357,7 @@ function initDrawer() {
   bind('#sKey', 'groqKey', 'change', (el) => el.value.trim());
   bind('#sGemKey', 'geminiKey', 'change', (el) => el.value.trim());
   bind('#sGemTier', 'geminiTier');
+  bind('#sGemChecks', 'geminiChecks', 'change', (el) => Number(el.value));
   bind('#sModel', 'model'); bind('#sLang', 'language');
   // мова програми: зберігаємо й перезавантажуємо вікно, щоб усі тексти взяли нову мову
   $('#sUiLang').addEventListener('change', async (e) => {

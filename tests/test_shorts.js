@@ -95,6 +95,39 @@ const M = require(path.join(__dirname, '..', 'app', 'lib', 'moments'));
   const ac = new AbortController(); ac.abort();
   await assert.rejects(S.findMoments({ fetcher, key: 'KEY', job: { id: 'j', duration: 1200 }, workDir: dir, cutClip, signal: ac.signal }), (e) => e.kind === 'abort');
 
+  // відбір перед переглядом: кандидатів більше за бюджет - дивимось лише «top»; думання - низьке; смак - у підказках
+  const seen = { rank: 0, checkedAt: [], thinking: [], tastes: 0 };
+  const fetch2 = async (url, init) => {
+    if (/\/models\?/.test(url)) return { ok: true, status: 200, json: async () => ({ models: ids.map((n) => ({ name: n, supportedGenerationMethods: ['generateContent'] })) }) };
+    const body = JSON.parse(init.body), parts = body.contents[0].parts, text = parts.map((p) => p.text || '').join('');
+    if (/KEPT \(want more like these\)/.test(text) && /Кабани/.test(text) && /SKIPPED/.test(text)) seen.tastes++;
+    if (body.generationConfig.thinkingConfig) seen.thinking.push(body.generationConfig.thinkingConfig.thinkingLevel);
+    if (/Compare the candidates WITH EACH OTHER/.test(text)) {
+      seen.rank++;
+      const idsIn = [...text.matchAll(/^(c\d+) \|/gm)].map((m) => m[1]);
+      assert.strictEqual(idsIn.length, 4);
+      return reply({ ranked: idsIn.map((id) => ({ id, tier: id === 'c3' || id === 'c4' ? 'top' : 'banal' })) });
+    }
+    if (parts.some((p) => p.inline_data)) {
+      const a = Number(/clip time 0 s = (\d+) s/.exec(text)[1]);
+      seen.checkedAt.push(a);
+      return reply({ keep: true, cat: 'funny', start: 10, end: 30, title: 'x', why: 'y', score: a > 500 ? 8 : 7 });   // 7 - «звичайне», не береться
+    }
+    const from = Number(/between (\d+) s/.exec(text)[1]);
+    const all = [[100, 'funny', 0.9], [300, 'rage', 0.8], [450, 'funny', 0.5], [800, 'epic', 0.4]].filter(([t]) => t >= from && t < from + 840);
+    return reply({ moments: all.map(([t, cat, c]) => ({ cat, start: t, end: t + 25, title: 'm' + t, why: 'w', confidence: c })) });
+  };
+  const taste = { liked: [{ cat: 'funny', title: 'Кабани', why: 'NPC злякався' }], skipped: [{ cat: 'funny', title: 'Консерви', why: 'історія' }] };
+  const r2 = await S.findMoments({ fetcher: fetch2, key: 'KEY', tier: 'pro', lang: 'uk', job: { id: 'j', duration: 1200 }, workDir: dir, cutClip, checks: 2, taste });
+  assert.strictEqual(seen.rank, 1);
+  assert.deepStrictEqual(seen.checkedAt.sort((x, y) => x - y), [450 - 25, 800 - 25], 'на перевірку пішли лише «top», а не найупевненіші');
+  assert.strictEqual(r2.checked, 2);
+  assert.strictEqual(r2.moments, 1, 'оцінка 7 не проходить');
+  assert.deepStrictEqual(seen.thinking.filter((t) => t === 'low').length, 3, 'відбір і перевірка - з низьким думанням');
+  assert.ok(seen.thinking.includes('medium'), 'текст - із середнім');
+  assert.ok(seen.tastes >= 3, 'смак людини є у відборі й перевірці');
+  assert.strictEqual(M.load(dir, 1200).moments.length, 1);
+
   fs.rmSync(dir, { recursive: true, force: true }); fs.rmSync(empty, { recursive: true, force: true });
   console.log('shorts ok');
 })().catch((e) => { console.error(e); process.exit(1); });
