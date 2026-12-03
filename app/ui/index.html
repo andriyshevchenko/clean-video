@@ -107,28 +107,27 @@
       </div>
       <p class="hint" id="dStatus"></p>
       <div class="mom-bar" id="momBar" hidden>
-        <div class="mom-clip" id="momClip" title="Перемотати в межах моменту"><i id="momFill"></i><span id="momL"></span><span id="momR"></span></div>
-        <div class="mom-info">
-          <div class="mom-cat" id="momCat"></div>
+        <div class="mom-head">
+          <span class="mom-cat" id="momCat"></span>
           <h3 id="momTitle"></h3>
-          <p id="momWhy"></p>
+        </div>
+        <div class="mom-trim" id="momTrim" title="Тягніть краї, щоб змінити початок і кінець">
+          <div class="mt-track" id="mtTrack">
+            <div class="mt-sel" id="mtSel"><i class="mt-h" data-h="s"></i><i class="mt-h" data-h="e"></i></div>
+            <div class="mt-head" id="mtHead"></div>
+          </div>
+          <div class="mt-labels"><span id="momL"></span><span class="mt-len" id="momLen"></span><span id="momR"></span></div>
         </div>
         <div class="mom-ctl">
-          <button class="ghost" id="momPrev">← Попередній</button>
-          <button class="primary" id="momPlay">Грати момент</button>
-          <button class="ghost" id="momNext">Наступний →</button>
+          <button class="mc-btn" id="momPrev" title="Попередній момент (←)" aria-label="Попередній момент"><svg viewBox="0 0 24 24" width="18" height="18"><path d="M15 6l-6 6 6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+          <button class="mc-btn play" id="momPlay" title="Грати момент (пробіл)" aria-label="Грати момент"><svg class="i-play" viewBox="0 0 24 24" width="18" height="18"><path d="M8 5.5v13l10.5-6.5z" fill="currentColor"/></svg><svg class="i-pause" viewBox="0 0 24 24" width="18" height="18"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z" fill="currentColor"/></svg></button>
+          <button class="mc-btn" id="momNext" title="Наступний момент (→)" aria-label="Наступний момент"><svg viewBox="0 0 24 24" width="18" height="18"><path d="M9 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+          <span class="mom-pos" id="momPos"></span>
           <span class="grow"></span>
-          <button class="ghost mom-ok" id="momOk">✓ Беру</button>
-          <button class="ghost mom-no" id="momNo">✕ Ні</button>
+          <button class="mc-btn txt" id="mom916" title="Показати, як момент виглядатиме вертикально (обрізка по центру)">9:16</button>
+          <button class="mom-no" id="momNo" title="Не брати (N)">Пропустити</button>
+          <button class="mom-ok" id="momOk" title="Взяти в шортси (Y)"><svg viewBox="0 0 24 24" width="16" height="16"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>Беру</button>
         </div>
-        <div class="mom-trim">
-          <span>Початок</span><button class="ghost" data-d="s,-2">−2 с</button><button class="ghost" data-d="s,2">+2 с</button>
-          <span>Кінець</span><button class="ghost" data-d="e,-2">−2 с</button><button class="ghost" data-d="e,2">+2 с</button>
-          <span class="mom-len" id="momLen"></span>
-          <span class="grow"></span>
-          <button class="ghost" id="mom916" title="Показати, як момент виглядатиме вертикально (обрізка по центру)">Кадр 9:16</button>
-        </div>
-        <p class="hint">Пробіл: грати · ← →: моменти · Y: беру · N: ні</p>
       </div>
     </div>
     <aside class="side">
@@ -143,16 +142,21 @@
         <div class="transcript" id="transcript"></div>
       </div>
       <div class="tab-pane" id="paneMoments" hidden>
-        <div class="chips mom-chips" id="momChips"></div>
+        <div class="mom-top" id="momTop" hidden>
+          <div class="mom-sum"><span id="momStat"></span><button class="link" id="momAgain">Шукати заново</button></div>
+          <div class="mom-meter"><i class="ok" id="momMeterOk"></i><i class="no" id="momMeterNo"></i></div>
+          <div class="mom-chips" id="momChips"></div>
+        </div>
         <ol class="moms" id="moms"></ol>
         <div class="mom-foot" id="momFoot" hidden>
-          <button class="ghost" id="momCopy">Скопіювати взяті моменти</button>
-          <span class="hint" id="momStat"></span>
+          <button class="ghost" id="momCopy">Скопіювати взяті</button>
         </div>
-        <div class="mom-find">
-          <input id="momExtra" type="text" maxlength="500" placeholder="Що ще шукати? Необов'язково">
-          <div class="row"><button class="primary" id="momFindBtn">Знайти моменти</button><button class="ghost" id="momStopBtn" hidden>Зупинити</button></div>
+        <div class="mom-find" id="momFindBox">
+          <h4>Моменти для шортсів</h4>
           <p class="hint" id="momProg">Gemini прочитає текст відео, потім подивиться й послухає кожен знайдений шматок і залишить лише справжні моменти: смішне й постіронію, бомбьожки, переляки, епічне.</p>
+          <div class="mom-busy" id="momBusyBar" hidden><i id="momBusyFill"></i></div>
+          <input id="momExtra" type="text" maxlength="500" placeholder="Що ще шукати? Необов'язково">
+          <div class="row"><button class="primary" id="momFindBtn">Знайти моменти</button><button class="ghost" id="momStopBtn" hidden>Зупинити</button><button class="link" id="momCancel" hidden>Скасувати</button></div>
         </div>
       </div>
     </aside>

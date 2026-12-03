@@ -605,14 +605,15 @@ document.addEventListener('keydown', (e) => {
 });
 
 // ---------------------------------------------------------------- моменти для шортсів
-// Список лежить у work/<id>/moments.json; тут - перегляд, рішення «беру / ні» і підрізання меж
+// Список лежить у work/<id>/moments.json; тут - пошук, перегляд, рішення «беру / пропустити» і підрізання меж
 const MCAT = { all: 'Усі', funny: 'Смішне й постіронія', rage: 'Бомбьожка', scare: 'Переляк', epic: 'Епічне', custom: 'Ваш запит' };   // i18n-keys
-const MCHK = { frames: 'перевірено відео й звук', text: 'знайдено лише за текстом' };   // i18n-keys
-const M = { list: [], cur: -1, filter: 'all', stop: null, advT: 0, on: false, job: null, busy: false };
+const MOM_HINT = 'Gemini прочитає текст відео, потім подивиться й послухає кожен знайдений шматок і залишить лише справжні моменти: смішне й постіронію, бомбьожки, переляки, епічне.';   // i18n-keys
+const M = { list: [], cur: -1, filter: 'all', stop: null, advT: 0, on: false, job: null, busy: false, again: false, drag: null, win: null };
+const CHECK_SVG = '<svg viewBox="0 0 24 24" width="13" height="13"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
 async function momLoad(id, keepMsg) {
   clearTimeout(M.advT);
-  Object.assign(M, { list: [], cur: -1, filter: 'all', stop: null, job: id });
+  Object.assign(M, { list: [], cur: -1, filter: 'all', stop: null, job: id, again: false });
   momRender();
   const r = await api.call('moments:get', id);
   if (S.detail !== id) return;
@@ -624,13 +625,24 @@ async function momLoad(id, keepMsg) {
   if (run && run.running) momBusy(true);
   else momBusy(false, keepMsg ? undefined : tr(MOM_HINT));
 }
+
 // ---- пошук: кнопка, хід, зупинка
-const MOM_HINT = 'Gemini прочитає текст відео, потім подивиться й послухає кожен знайдений шматок і залишить лише справжні моменти: смішне й постіронію, бомбьожки, переляки, епічне.';   // i18n-keys
-function momBusy(on, text) {
+function momBusy(on, text, frac) {
   M.busy = on;
   $('#momFindBtn').hidden = on; $('#momStopBtn').hidden = !on; $('#momExtra').disabled = on;
+  $('#momBusyBar').hidden = !on;
+  if (!on) $('#momBusyFill').style.width = '0';
+  else if (frac !== undefined) $('#momBusyFill').style.width = Math.round(frac * 100) + '%';
   if (text !== undefined) $('#momProg').textContent = text;
   else if (on) $('#momProg').textContent = tr('Шукаю…');
+  momFindBox();
+}
+function momFindBox() {
+  const n = M.list.length;
+  $('#momFindBox').hidden = n > 0 && !M.again && !M.busy;
+  $('#momFindBox').classList.toggle('again', n > 0);
+  $('#momCancel').hidden = !(n > 0 && M.again && !M.busy);
+  $('#momFindBtn').textContent = n ? tr('Шукати заново') : tr('Знайти моменти');
 }
 $('#momFindBtn').addEventListener('click', async () => {
   const id = M.job;
@@ -641,15 +653,16 @@ $('#momFindBtn').addEventListener('click', async () => {
     if (r && /Gemini/.test(r.message || '')) { openDrawer(false); setTimeout(() => $('#sGemKey').focus(), 60); }
     return;
   }
-  if (S.detail === id) momBusy(true);
+  if (S.detail === id) momBusy(true, undefined, 0.02);
 });
 $('#momStopBtn').addEventListener('click', () => api.call('moments:stop', M.job));
+$('#momAgain').addEventListener('click', () => { M.again = true; momFindBox(); $('#momFindBox').scrollIntoView({ block: 'nearest', behavior: 'smooth' }); $('#momExtra').focus(); });
+$('#momCancel').addEventListener('click', () => { M.again = false; momFindBox(); });
 api.on('moments:progress', (p) => {
   if (p.id !== M.job) return;
-  const txt = p.stage === 'text' ? tr('Читаю текст відео: {a} з {b}', { a: p.done, b: p.total })
-    : p.stage === 'check' ? tr('Дивлюсь і слухаю кандидатів: {a} з {b}. Підходять: {c}', { a: p.done, b: p.total, c: p.found || 0 })
-      : tr('Готуюсь…');
-  momBusy(true, txt);
+  if (p.stage === 'text') momBusy(true, tr('Читаю текст відео: {a} з {b}', { a: p.done, b: p.total }), 0.03 + 0.27 * (p.done / (p.total || 1)));
+  else if (p.stage === 'check') momBusy(true, tr('Дивлюсь і слухаю кандидатів: {a} з {b}. Підходять: {c}', { a: p.done, b: p.total, c: p.found || 0 }), 0.3 + 0.7 * (p.done / (p.total || 1)));
+  else momBusy(true, tr('Готуюсь…'), 0.02);
 });
 api.on('moments:done', (d) => {
   if (d.id !== M.job) { if (d.ok) toast(tr('Пошук моментів завершено: знайдено {n}.', { n: d.moments })); return; }
@@ -659,6 +672,8 @@ api.on('moments:done', (d) => {
   } else momBusy(false, d.stopped ? tr('Пошук зупинено.') : d.message);
   if (!d.ok && !d.stopped) toast(d.message, 'bad');
 });
+
+// ---- список
 const momVis = () => M.list.filter((m) => M.filter === 'all' || m.cat === M.filter);
 // зберігаємо одразу: запис крихітний, а відкладений міг загубитися при перезавантаженні чи закритті вікна
 function momSave() {
@@ -669,21 +684,23 @@ function momSave() {
 function momRender() {
   const n = M.list.length;
   $('#momCount').textContent = n ? String(n) : '';
+  $('#momTop').hidden = !n; $('#momFoot').hidden = !n;
+  const ok = M.list.filter((m) => m.verdict === 'ok').length, no = M.list.filter((m) => m.verdict === 'no').length;
+  $('#momStat').textContent = n ? tr('Взято {a} · пропущено {b} · залишилось {c}', { a: ok, b: no, c: n - ok - no }) : '';
+  $('#momMeterOk').style.width = (n ? ok / n * 100 : 0) + '%';
+  $('#momMeterNo').style.width = (n ? no / n * 100 : 0) + '%';
   $('#momChips').innerHTML = n ? Object.keys(MCAT).map((k) => {
     const c = k === 'all' ? n : M.list.filter((m) => m.cat === k).length;
-    return c ? `<button class="chip${k === M.filter ? ' on' : ''}" data-k="${k}">${esc(tr(MCAT[k]))} · ${c}</button>` : '';
+    return c ? `<button class="${k === M.filter ? 'on' : ''}" data-k="${k}">${esc(tr(MCAT[k]))}<b>${c}</b></button>` : '';
   }).join('') : '';
-  $('#moms').innerHTML = n ? momVis().map((m) => {
+  $('#moms').innerHTML = momVis().map((m) => {
     const i = M.list.indexOf(m);
-    return `<li data-i="${i}" class="${i === M.cur ? 'cur' : ''} ${m.verdict || ''}">
-      <span class="t">${fmtTime(m.s)}</span>
-      <span><span class="w">${esc(m.title)}</span><span class="k">${esc(tr(MCAT[m.cat]))} · ${fmtTime(m.e - m.s)} · ${esc(tr(MCHK[m.checked]))}</span></span>
-      <span class="v">${m.verdict === 'ok' ? '✓' : m.verdict === 'no' ? '✕' : ''}</span></li>`;
-  }).join('') : `<li class="hits-empty">${tr('Для цього відео моменти ще не знайдено.')}</li>`;
-  const ok = M.list.filter((m) => m.verdict === 'ok').length, no = M.list.filter((m) => m.verdict === 'no').length;
-  $('#momFoot').hidden = !n;
-  $('#momFindBtn').textContent = n ? tr('Шукати заново') : tr('Знайти моменти');
-  $('#momStat').textContent = n ? tr('Взято {a}, відхилено {b}, не переглянуто {c}', { a: ok, b: no, c: n - ok - no }) : '';
+    return `<li data-i="${i}" class="mc${i === M.cur ? ' cur' : ''}${m.verdict ? ' ' + m.verdict : ''}">
+      <span class="mc-time"><b>${fmtTime(m.s)}</b><span>${fmtTime(m.e - m.s)}</span></span>
+      <span><span class="mc-title">${esc(m.title)}</span><span class="mc-meta">${esc(tr(MCAT[m.cat]))}${m.verdict === 'no' ? ' · ' + esc(tr('пропущено')) : ''}</span>${m.why ? `<span class="mc-why">${esc(m.why)}</span>` : ''}</span>
+      <span class="mc-state">${m.verdict === 'ok' ? CHECK_SVG : ''}</span></li>`;
+  }).join('');
+  momFindBox();
   const active = M.on && n > 0;
   $('#detail').classList.toggle('mom', active);
   $('#tlMoms').hidden = !active; $('#tlMarks').hidden = active;
@@ -694,18 +711,79 @@ function momRender() {
   const c = $('#moms li.cur');
   if (c && M.on) c.scrollIntoView({ block: 'nearest' });
 }
+
+// ---- панель під плеєром: назва, межі, керування
 function momBar() {
   const m = M.list[M.cur];
   $('#momBar').hidden = !M.on || !m;
   if (!m) return;
-  $('#momCat').textContent = tr(MCAT[m.cat]) + ' · ' + tr(MCHK[m.checked]);
-  $('#momTitle').textContent = m.title;
-  $('#momWhy').textContent = m.why;
-  $('#momL').textContent = fmtTime(m.s); $('#momR').textContent = fmtTime(m.e);
-  $('#momLen').textContent = tr('Довжина {t}', { t: fmtTime(m.e - m.s) }) + (m.s !== m.s0 || m.e !== m.e0 ? ' · ' + tr('межі змінено') : '');
+  $('#momCat').textContent = tr(MCAT[m.cat]);
+  $('#momTitle').textContent = m.title; $('#momTitle').title = m.why || m.title;
+  const v = momVis(), k = v.indexOf(m);
+  $('#momPos').textContent = k >= 0 ? tr('{a} з {b}', { a: k + 1, b: v.length }) : '';
   $('#momOk').classList.toggle('on', m.verdict === 'ok');
   $('#momNo').classList.toggle('on', m.verdict === 'no');
+  if (!M.drag) M.win = momWin(m);
+  momTrimDraw();
 }
+// вікно підрізання: момент і по 12 с навколо (і навколо початкових меж, якщо їх зсунули)
+function momWin(m) {
+  const dur = momDur();
+  return [Math.max(0, Math.min(m.s, m.s0 ?? m.s) - 12), Math.min(dur, Math.max(m.e, m.e0 ?? m.e) + 12)];
+}
+function momTrimDraw() {
+  const m = M.list[M.cur]; if (!m || !M.win) return;
+  const [a, b] = M.win, w = Math.max(1, b - a), pct = (t) => ((t - a) / w * 100).toFixed(3) + '%';
+  const sel = $('#mtSel');
+  sel.style.left = pct(m.s); sel.style.width = ((m.e - m.s) / w * 100).toFixed(3) + '%';
+  sel.classList.toggle('ok', m.verdict === 'ok');
+  // підписи під краями й посередині; біля країв смуги не вилазять за неї
+  const lab = (el, t, txt) => { el.textContent = txt; el.style.left = `clamp(18px, ${pct(t)}, calc(100% - 18px))`; };
+  lab($('#momL'), m.s, fmtTime(m.s)); lab($('#momR'), m.e, fmtTime(m.e));
+  lab($('#momLen'), (m.s + m.e) / 2, fmtTime(m.e - m.s));
+  $('#momLen').hidden = (m.e - m.s) / w < 0.18;   // коротка виділена ділянка - тривалість не влазить між краями
+  momHead($('#video').currentTime);
+}
+function momHead(t) {
+  if (!M.win) return;
+  const [a, b] = M.win, h = $('#mtHead');
+  h.hidden = !(t >= a && t <= b);
+  h.style.left = ((t - a) / Math.max(1, b - a) * 100).toFixed(3) + '%';
+}
+const mtTime = (e) => { const r = $('#mtTrack').getBoundingClientRect(), [a, b] = M.win; return a + Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * (b - a); };
+$('#mtTrack').addEventListener('pointerdown', (e) => {
+  const m = M.list[M.cur]; if (!m || !M.win) return;
+  const h = e.target.closest('.mt-h');
+  if (!h) {   // клік по смузі: перейти туди; всередині моменту - грати до кінця моменту
+    const t = mtTime(e);
+    seek(t, false);
+    if (t >= m.s && t < m.e) { M.stop = m.e; $('#video').play().catch(() => {}); }
+    return;
+  }
+  e.preventDefault();
+  $('#video').pause();
+  M.drag = { h: h.dataset.h, m };
+  $('#mtTrack').setPointerCapture(e.pointerId);
+});
+$('#mtTrack').addEventListener('pointermove', (e) => {
+  const d = M.drag; if (!d) return;
+  const m = d.m, t = Math.round(mtTime(e) * 2) / 2, dur = momDur();
+  if (d.h === 's') m.s = Math.max(0, Math.min(m.e - 3, t));
+  else m.e = Math.min(dur, Math.max(m.s + 3, t));
+  momTrimDraw();
+  seek(d.h === 's' ? m.s : m.e, false);   // кадр на межі видно одразу
+});
+const mtUp = () => {
+  const d = M.drag; if (!d) return;
+  M.drag = null;
+  const m = d.m;
+  M.list.sort((x, y) => x.s - y.s); M.cur = M.list.indexOf(m);
+  momSave(); momRender();
+  seek(d.h === 's' ? m.s : Math.max(m.s, m.e - 4), false); momPlay();
+};
+$('#mtTrack').addEventListener('pointerup', mtUp);
+$('#mtTrack').addEventListener('pointercancel', mtUp);
+
 // тривалість для шкали: з даних завдання, з плеєра або хоча б з кінця останнього моменту
 const momDur = () => (D.job && D.job.duration) || $('#video').duration || Math.max(1, ...M.list.map((m) => m.e * 1.02));
 function momShow(on) {
@@ -753,41 +831,24 @@ function momVerdict(x) {
 }
 function momTick(t) {
   if (!M.on) return;
-  const m = M.list[M.cur];
-  if (m) $('#momFill').style.width = Math.max(0, Math.min(100, (t - m.s) / (m.e - m.s) * 100)) + '%';
+  momHead(t);
   if (M.stop !== null && t >= M.stop) { $('#video').pause(); M.stop = null; }
 }
 $('#moms').addEventListener('click', (e) => { const li = e.target.closest('li[data-i]'); if (li) momGo(Number(li.dataset.i), true); });
 $('#momChips').addEventListener('click', (e) => {
-  const b = e.target.closest('.chip'); if (!b) return;
+  const b = e.target.closest('button[data-k]'); if (!b) return;
   M.filter = b.dataset.k;
   const v = momVis();
   if (v.length && !v.includes(M.list[M.cur])) M.cur = M.list.indexOf(v[0]);
   momRender();
 });
 $('#tlMoms').addEventListener('click', (e) => { const i = e.target.closest('i[data-i]'); if (i) { e.stopPropagation(); momGo(Number(i.dataset.i), true); } });
-$('#momClip').addEventListener('click', (e) => {
-  const m = M.list[M.cur]; if (!m) return;
-  const r = e.currentTarget.getBoundingClientRect();
-  seek(m.s + (e.clientX - r.left) / r.width * (m.e - m.s), false);
-  momPlay();
-});
 $('#momPrev').addEventListener('click', () => momStep(-1));
 $('#momNext').addEventListener('click', () => momStep(1));
 $('#momPlay').addEventListener('click', momToggle);
 $('#momOk').addEventListener('click', () => momVerdict('ok'));
 $('#momNo').addEventListener('click', () => momVerdict('no'));
 $('#mom916').addEventListener('click', (e) => { $('#detail .player-wrap').classList.toggle('v916'); e.currentTarget.classList.toggle('on'); });
-$('.mom-trim').addEventListener('click', (e) => {
-  const b = e.target.closest('[data-d]'), m = M.list[M.cur];
-  if (!b || !m) return;
-  const [k, d] = b.dataset.d.split(','), dur = (D.job && D.job.duration) || Infinity;
-  if (k === 's') m.s = Math.max(0, Math.min(m.e - 3, m.s + Number(d)));
-  else m.e = Math.min(dur, Math.max(m.s + 3, m.e + Number(d)));
-  M.list.sort((a, b) => a.s - b.s); M.cur = M.list.indexOf(m);
-  momSave(); momRender();
-  seek(k === 's' ? m.s : Math.max(m.s, m.e - 4), false); momPlay();
-});
 $('#momCopy').addEventListener('click', () => {
   const kept = M.list.filter((m) => m.verdict === 'ok');
   if (!kept.length) return toast(tr('Ще немає взятих моментів.'));
@@ -797,9 +858,9 @@ $('#momCopy').addEventListener('click', () => {
   navigator.clipboard.writeText(JSON.stringify({ title: D.job.title, moments: out }, null, 2))
     .then(() => toast(tr('Скопійовано моментів: {n}', { n: kept.length })), () => toast(tr('Не вдалося скопіювати'), 'bad'));
 });
-$('#video').addEventListener('play', () => { $('#momPlay').textContent = tr('Пауза'); });
+$('#video').addEventListener('play', () => { $('#momPlay').classList.add('playing'); });
+$('#video').addEventListener('pause', () => { $('#momPlay').classList.remove('playing'); });
 $('#video').addEventListener('loadedmetadata', () => { if (M.on && M.list.length) momRender(); });
-$('#video').addEventListener('pause', () => { $('#momPlay').textContent = tr('Грати момент'); });
 
 // ---------------------------------------------------------------- нове з підписок
 const SUBS = { channel: null, items: [], loading: false, channels: new Map() };

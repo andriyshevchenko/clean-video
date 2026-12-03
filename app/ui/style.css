@@ -292,54 +292,87 @@ input[type="range"] { accent-color: var(--amber); width: 100%; }
 .ch-add { display: flex; gap: 8px; margin: -4px 0 14px; max-width: 520px; }
 .ch-add input { flex: 1; background: var(--ink-2); border: 1px solid var(--line); border-radius: 10px; padding: 6px 12px; outline: none; user-select: text; }
 
-/* ---- моменти для шортсів: м'ятний - колір «беру», бурштин лишається за матами */
-.tl-moms i { position: absolute; top: 3px; bottom: 3px; min-width: 3px; background: var(--text-3); border-radius: 2px; cursor: pointer; }
-.tl-moms i.ok { background: var(--mint); }
-.tl-moms i.no { background: var(--ink-3); box-shadow: inset 0 0 0 1px var(--text-3); }
-.tl-moms i.cur { top: -2px; bottom: -2px; outline: 2px solid var(--text); }
-.mom-bar { margin-top: 12px; background: var(--ink-2); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
-.mom-clip { position: relative; height: 28px; background: var(--ink-3); cursor: pointer; display: flex; justify-content: space-between; align-items: center; padding: 0 10px; font-size: 12px; color: var(--text-2); font-variant-numeric: tabular-nums; }
-.mom-clip i { position: absolute; inset: 0 auto 0 0; background: rgba(127, 220, 178, .18); pointer-events: none; }
-.mom-clip span { position: relative; pointer-events: none; }
-.mom-info { padding: 12px 16px 2px; }
-.mom-cat { font-size: 12px; font-weight: 600; color: var(--text-3); }
-.mom-info h3 { margin: 2px 0 4px; font-size: 18px; line-height: 1.25; font-weight: 700; }
-.mom-info p { margin: 0; color: var(--text-2); font-size: 14px; }
-.mom-ctl, .mom-trim { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 16px 0; }
-.mom-trim { font-size: 13px; color: var(--text-2); }
-.mom-trim .ghost { padding: 4px 10px; }
-.mom-len { font-variant-numeric: tabular-nums; margin-left: 6px; }
-.mom-bar > .hint { padding: 0 16px 6px; margin-top: 10px; }
-.mom-ok.on { background: rgba(127, 220, 178, .16); border-color: var(--mint); color: var(--mint); }
-.mom-no.on { background: var(--ink-3); color: var(--text-2); }
-#mom916.on { border-color: var(--text-2); background: var(--ink-3); }
+/* ---- моменти для шортсів. Нейтрально; єдиний колір - м'ятний для «беру» (бурштин лишається за матами) */
+.tl-moms i { position: absolute; top: 7px; bottom: 7px; min-width: 3px; background: var(--text-3); opacity: .55; border-radius: 2px; cursor: pointer; }
+.tl-moms i.ok { background: var(--mint); opacity: .9; }
+.tl-moms i.no { opacity: .2; }
+.tl-moms i.cur { top: 2px; bottom: 2px; background: var(--text); opacity: 1; }
+
+.mom-bar { margin-top: 10px; padding: 14px 16px 14px; background: var(--ink-2); border: 1px solid var(--line); border-radius: 14px; display: grid; gap: 12px; }
+.mom-head { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.mom-cat { flex: none; font-size: 12px; font-weight: 600; color: var(--text-3); }
+.mom-head h3 { margin: 0; min-width: 0; font-size: 16px; font-weight: 700; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mt-track { position: relative; height: 36px; border-radius: 9px; background: var(--ink-3); cursor: pointer; touch-action: none; }
+.mt-sel { position: absolute; top: 0; bottom: 0; background: rgba(255, 255, 255, .06); border: 2px solid var(--text-2); border-radius: 9px; }
+.mt-sel.ok { border-color: var(--mint); background: rgba(127, 220, 178, .08); }
+.mt-h { position: absolute; top: -3px; bottom: -3px; width: 16px; cursor: ew-resize; }
+.mt-h[data-h="s"] { left: -9px; } .mt-h[data-h="e"] { right: -9px; }
+.mt-h::after { content: ''; position: absolute; left: 6px; top: 9px; bottom: 9px; width: 4px; border-radius: 2px; background: var(--text); }
+.mt-head { position: absolute; top: -4px; bottom: -4px; width: 2px; margin-left: -1px; background: var(--text); border-radius: 1px; pointer-events: none; }
+.mt-labels { position: relative; height: 16px; margin-top: 6px; font-size: 12px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.mt-labels span { position: absolute; top: 0; white-space: nowrap; transform: translateX(-50%); }
+.mt-len { color: var(--text-3); }
+.mom-chips { -webkit-mask-image: linear-gradient(90deg, #000 85%, transparent); mask-image: linear-gradient(90deg, #000 85%, transparent); padding-right: 24px; }
+.mom-ctl { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.mc-btn { width: 38px; height: 38px; padding: 0; border-radius: 10px; border: 1px solid var(--line); background: transparent; color: var(--text); display: grid; place-items: center; }
+.mc-btn:hover { background: var(--ink-3); }
+.mc-btn.play { width: 46px; background: var(--text); border-color: var(--text); color: var(--ink); }
+.mc-btn.play:hover { opacity: .9; }
+.mc-btn .i-pause, .mc-btn.playing .i-play { display: none; }
+.mc-btn.playing .i-pause { display: block; }
+.mc-btn.txt { width: auto; padding: 0 12px; font-size: 13px; font-weight: 600; }
+.mc-btn.txt.on { background: var(--ink-3); border-color: var(--text-2); }
+.mom-pos { margin-left: 4px; font-size: 13px; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.mom-no, .mom-ok { min-height: 38px; padding: 0 16px; border-radius: 10px; font-weight: 700; font-size: 14px; display: inline-flex; align-items: center; gap: 6px; }
+.mom-no { background: transparent; border: 1px solid var(--line); color: var(--text-2); }
+.mom-no:hover { background: var(--ink-3); color: var(--text); }
+.mom-no.on { background: var(--ink-3); border-color: var(--text-3); color: var(--text); }
+.mom-ok { background: transparent; border: 1px solid var(--mint); color: var(--mint); }
+.mom-ok:hover { background: rgba(127, 220, 178, .1); }
+.mom-ok.on { background: var(--mint); color: var(--ink); }
 .player-wrap.v916 { aspect-ratio: 9 / 16; height: 62vh; width: calc(62vh * 9 / 16); }
 .player-wrap.v916 video { object-fit: cover; }
-.mom-chips { padding: 6px 8px 0; margin: 0 0 6px; }
-.moms { list-style: none; margin: 0; padding: 0; }
-.moms li { display: grid; grid-template-columns: 58px 1fr 18px; gap: 10px; align-items: start; padding: 9px 10px; border-radius: 10px; cursor: pointer; border-left: 3px solid transparent; }
-.moms li:hover { background: var(--ink-2); }
-.moms li.cur { background: var(--ink-2); border-left-color: var(--mint); }
-.moms li.no { opacity: .5; }
-.moms .t { color: var(--text-3); font-size: 13px; font-variant-numeric: tabular-nums; padding-top: 1px; }
-.moms .w { display: block; font-weight: 700; font-size: 14px; line-height: 1.3; }
-.moms .k { display: block; font-size: 12px; color: var(--text-3); margin-top: 2px; }
-.moms .v { color: var(--mint); font-weight: 700; text-align: center; }
-.moms li.no .v { color: var(--text-3); }
-.mom-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 12px 10px 0; }
-.mom-foot .hint { margin: 0; }
 /* у режимі моментів плеєр нижчий, щоб панель моменту вміщалась без прокрутки */
-.detail.mom .player-wrap { max-height: 46vh; }
-.detail.mom .player-wrap.v916 { height: 46vh; width: calc(46vh * 9 / 16); }
+.detail.mom .player-wrap { max-height: 48vh; }
+.detail.mom .player-wrap.v916 { height: 48vh; width: calc(48vh * 9 / 16); }
 .detail.mom #dStatus { display: none; }
-.mom-find { margin-top: 14px; padding: 12px 10px 4px; border-top: 1px solid var(--line); display: grid; gap: 8px; }
-/* поле запиту - як поля в налаштуваннях: темне, з тонкою рамкою */
+
+.mom-top { display: grid; gap: 10px; padding: 2px 4px 12px; margin-bottom: 6px; border-bottom: 1px solid var(--line); }
+.mom-sum { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; font-size: 13px; color: var(--text-2); }
+.mom-meter { display: flex; height: 4px; border-radius: 2px; background: var(--ink-3); overflow: hidden; }
+.mom-meter i { display: block; height: 100%; transition: width .2s; }
+.mom-meter .ok { background: var(--mint); } .mom-meter .no { background: var(--text-3); }
+.mom-chips { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; }
+.mom-chips::-webkit-scrollbar { display: none; }
+.mom-chips button { flex: none; height: 30px; padding: 0 12px; border-radius: 99px; border: 1px solid var(--line); background: transparent; color: var(--text-2); font-size: 12px; font-weight: 600; white-space: nowrap; }
+.mom-chips button:hover { color: var(--text); }
+.mom-chips button b { margin-left: 5px; font-weight: 600; color: var(--text-3); }
+.mom-chips button.on { background: var(--text); border-color: var(--text); color: var(--ink); }
+.mom-chips button.on b { color: inherit; opacity: .55; }
+.moms { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.moms li.mc { display: grid; grid-template-columns: 50px minmax(0, 1fr) 22px; gap: 10px; padding: 10px; border-radius: 12px; border: 1px solid transparent; cursor: pointer; }
+.moms li.mc:hover { background: var(--ink-2); }
+.moms li.mc.cur { background: var(--ink-2); border-color: var(--line); }
+.mc-time b { display: block; font-size: 13px; font-weight: 600; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.mc-time span { display: block; margin-top: 2px; font-size: 12px; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.mc-title { font-size: 14px; font-weight: 700; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.mc-meta { margin-top: 3px; font-size: 12px; color: var(--text-3); }
+.mc-why { display: none; margin: 6px 0 0; font-size: 13px; line-height: 1.45; color: var(--text-2); }
+.mc.cur .mc-why { display: block; }
+.mc-state { width: 22px; height: 22px; margin-top: 1px; border-radius: 50%; display: grid; place-items: center; }
+.mc.ok .mc-state { background: var(--mint); color: var(--ink); }
+.mc.no { opacity: .45; }
+.mc.no.cur { opacity: .75; }
+.mc.no .mc-title { text-decoration: line-through; text-decoration-color: var(--text-3); }
+.mom-foot { display: flex; gap: 8px; padding: 12px 4px 0; }
+.mom-find { display: grid; gap: 12px; padding: 18px 4px 6px; }
+.mom-find.again { margin-top: 14px; border-top: 1px solid var(--line); }
+.mom-find h4 { margin: 0; font-size: 15px; font-weight: 700; }
+.mom-find .hint { margin: 0; line-height: 1.5; }
 .mom-find input { width: 100%; background: var(--ink-2); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; color: var(--text); font-size: 14px; outline: none; user-select: text; }
 .mom-find input::placeholder { color: var(--text-3); }
 .mom-find input:focus { border-color: #5a5d8c; }
 .mom-find input:disabled { opacity: .5; }
-/* «моментів ще немає» - на всю ширину, а не в колонці часу */
-.moms li.hits-empty { display: block; cursor: default; }
-.moms li.hits-empty:hover { background: none; }
-.mom-find .row { display: flex; gap: 8px; flex-wrap: wrap; }
-.mom-find .hint { margin: 0; }
+.mom-find .row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+.mom-busy { height: 4px; border-radius: 2px; background: var(--ink-3); overflow: hidden; }
+.mom-busy i { display: block; width: 0; height: 100%; background: var(--text-2); transition: width .3s; }
