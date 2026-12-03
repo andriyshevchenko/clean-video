@@ -63,14 +63,11 @@ function initComposer() {
   quality = seg($('#quality'), S.settings.quality || 'max', (v) => saveSetting({ quality: v }));
   $('#autoClean').checked = !!S.settings.autoClean;
   $('#autoClean').addEventListener('change', (e) => saveSetting({ autoClean: e.target.checked }));
-  // мова відео: вибір тут і стає звичною (та сама, що в налаштуваннях)
-  $('#jobLang').value = LANGS_OK.includes(S.settings.language) ? S.settings.language : 'auto';
-  $('#jobLang').addEventListener('change', (e) => saveSetting({ language: e.target.value }));
   $('#addForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     const url = $('#url').value.trim();
     if (!url) { $('#url').focus(); return; }
-    const r = await api.call('job:add-url', { url, quality: quality.get(), autoClean: $('#autoClean').checked, lang: $('#jobLang').value,
+    const r = await api.call('job:add-url', { url, quality: quality.get(), autoClean: $('#autoClean').checked,
       liveFromStart: $('#liveFromStart').checked, waitLive: $('#waitLive').checked });
     if (r.ok) { $('#url').value = ''; $('#checkResult').hidden = true; }
     else toast(r.message, 'bad');
@@ -78,7 +75,9 @@ function initComposer() {
   $('#watchBtn').addEventListener('click', async () => {
     const url = $('#url').value.trim();
     if (!url) { $('#url').focus(); return; }
-    const r = await api.call('job:add-url', { url, watch: true, lang: $('#jobLang').value });
+    const lang = await askLang(url, null, null, tr('Дивитися'));
+    if (!lang) return;
+    const r = await api.call('job:add-url', { url, watch: true, lang });
     if (r.ok) { $('#url').value = ''; $('#checkResult').hidden = true; openLive(r.id); }
     else { toast(r.message, 'bad'); if (needsKey(r.message)) openDrawer(true); }
   });
@@ -99,16 +98,81 @@ function initComposer() {
 
 // кнопка «Очистити файл…» завжди чистить; перетягнуті файли - лише з увімкненим автоочищенням
 async function addFiles(paths, clean = true) {
-  const r = await api.call('job:add-files', paths || null, $('#jobLang').value);
+  const r = await api.call('job:add-files', paths || null);
   if (!r.ok || !r.ids) return;
   if (!r.ids.length) return toast(tr('Ці файли не схожі на відео чи аудіо.'), 'bad');
   if (!clean) return toast(r.ids.length > 1 ? tr('Файли додано до списку') : tr('Файл додано до списку'));
   if (!S.settings.groqKey) return toast(tr('Файл додано. Щоб очистити, додайте ключ Groq.'));
-  for (const id of r.ids) {
-    const j = S.jobs.get(id);
-    if (j && (j.clean || ACTIVE.includes(j.status))) continue;   // уже очищений чи в роботі
-    api.call('job:clean', id);
+  const todo = r.ids.filter((id) => { const j = S.jobs.get(id); return !(j && (j.clean || ACTIVE.includes(j.status))); });   // не очищені й не в роботі
+  if (!todo.length) return;
+  const first = S.jobs.get(todo[0]);
+  const lang = await askLang(todo.length > 1 ? tr('Файлів: {n}', { n: todo.length }) : (first && first.title) || '', first && first.lang);
+  if (!lang) return;
+  for (const id of todo) {
+    const c = await api.call('job:clean', id, lang);
+    if (!c.ok && c.message) { toast(c.message, 'bad'); break; }
   }
+}
+
+// «Очистити»: питаємо, якою мовою говорять у відео. Повертає мову або null (скасували).
+// Одне вікно за раз: наступні запити чекають у черзі
+let askChain = Promise.resolve();
+function askLang(title, current, note, okLabel) {
+  const p = askChain.then(() => askLangOnce(title, current, note, okLabel));
+  askChain = p.catch(() => null);
+  return p;
+}
+function askLangOnce(title, current, note, okLabel) {
+  return new Promise((resolve) => {
+    $('#langAskOk').textContent = okLabel || tr('Очистити');
+    const box = $('#langAsk'), btns = [...$('#langAskList').children];
+    const behind = ['#home', '#detail', '#live', '#drawer', '.titlebar'].map((s) => $(s)).filter(Boolean);
+    let v = LANGS_OK.includes(current) ? current : LANGS_OK.includes(S.settings.language) ? S.settings.language : 'auto';
+    const pick = (x) => { v = x; for (const b of btns) b.setAttribute('aria-checked', String(b.dataset.v === v)); };
+    pick(v);
+    $('#langAskSub').textContent = title || '';
+    $('#langAskNote').hidden = !note; $('#langAskNote').textContent = note || '';
+    box.hidden = false;
+    for (const el of behind) el.inert = true;   // поки вікно відкрите, решта програми не реагує ні на мишу, ні на клавіші
+    const prevFocus = document.activeElement;
+    $('#langAskOk').focus();   // Enter - одразу очистити з запропонованою мовою
+    let downOnBox = false;
+    const done = (res) => {
+      box.hidden = true; box.onclick = null; box.onmousedown = null; document.removeEventListener('keydown', onKey, true);
+      for (const el of behind) el.inert = false;
+      if (prevFocus && prevFocus.isConnected && prevFocus.focus) try { prevFocus.focus(); } catch { }
+      resolve(res);
+    };
+    const onKey = (e) => {
+      if (e.key === 'Tab') return;
+      e.stopPropagation();   // клавіші не йдуть далі (відео, «моменти» тощо)
+      if (e.repeat) { e.preventDefault(); return; }   // затиснутий Enter не підтверджує одразу
+      if (e.key === 'Escape') { e.preventDefault(); done(null); }
+      else if (e.key === 'Enter' && !e.target.closest('#langAskCancel')) {
+        e.preventDefault();
+        const b = e.target.closest('#langAskList button'); if (b) pick(b.dataset.v);
+        done(v);
+      }
+    };
+    document.addEventListener('keydown', onKey, true);
+    box.onmousedown = (e) => { downOnBox = e.target === box; };
+    box.onclick = (e) => {
+      const b = e.target.closest('#langAskList button');
+      if (b) { pick(b.dataset.v); if (e.detail === 2) done(v); return; }   // подвійний клік - одразу очистити
+      if (e.target.closest('#langAskOk')) done(v);
+      else if (e.target.closest('#langAskCancel')) done(null);
+      else if (e.target === box && downOnBox && e.detail === 1) done(null);   // клік повз вікно (не подвійний, не виділення)
+    };
+  });
+}
+async function cleanWithLang(j, note) {
+  // мова, з якою відео вже розпізнавали (у старих відео програма бере її з тексту)
+  const cur = await api.call('job:lang', j.id).catch(() => null);
+  const lang = await askLang(j.title || j.url || '', (cur && cur.lang) || j.lang, note);
+  if (!lang) return null;
+  const r = await api.call('job:clean', j.id, lang);
+  if (!r.ok && r.message) { toast(r.message, 'bad'); if (needsKey(r.message)) openDrawer(true); }
+  return r;
 }
 
 function renderBanners() {
@@ -270,8 +334,9 @@ async function onRowClick(e) {
   if (act === 'stop') api.call('job:stop', j.id);
   if (act === 'open') openDetail(j.id);
   if (act === 'live') openLive(j.id);
-  if (act === 'clean' || act === 'retry') {
-    const r = await api.call(act === 'clean' ? 'job:clean' : 'job:retry', j.id);
+  if (act === 'clean') { cleanWithLang(j); return; }
+  if (act === 'retry') {
+    const r = await api.call('job:retry', j.id);
     if (!r.ok && r.message) { toast(r.message, 'bad'); if (needsKey(r.message)) openDrawer(true); }
     else if (act === 'retry' && j.watch) openLive(j.id);   // трансляція знову: одразу показуємо
   }
@@ -303,9 +368,7 @@ async function onRowClick(e) {
         const r = await api.call('job:delete-files', j.id);
         if (!r.ok && r.message) toast(r.message, 'bad'); else toast(tr('Переміщено в кошик'));
       }
-      if (k === 'reclean') {
-        if (!confirm(tr('Знайти мати заново з поточними налаштуваннями? Ручні зміни у списку слів буде скинуто. Якщо мову відео не змінювали, розпізнаний текст береться з кешу і Groq повторно не платиться.'))) return;
-        const r = await api.call('job:clean', j.id); if (!r.ok && r.message) toast(r.message, 'bad'); }
+      if (k === 'reclean') await cleanWithLang(j, tr('Мати шукаються заново, ручні зміни у списку слів буде скинуто. Якщо мова та сама, що й минулого разу, текст береться з кешу і Groq повторно не платиться.'));
       if (k === 'copy') { navigator.clipboard.writeText(j.url || 'https://www.youtube.com/watch?v=' + j.vid); toast(tr('Посилання скопійовано')); }
       if (k === 'remove') { const r = await api.call('job:remove', j.id); if (!r.ok && r.message) toast(r.message, 'bad'); else toast(tr('Прибрано зі списку. Файли залишились у папці.')); }
     });
@@ -321,7 +384,6 @@ const D = { job: null, hits: [], words: [], dirty: false, raf: 0, wordEls: [], h
 async function openDetail(id) {
   const r = await api.call('job:detail', id);
   if (!r.ok) return toast(tr('Не вдалося відкрити'), 'bad');
-  $('#dLang').value = LANGS_OK.includes(r.job.lang) ? r.job.lang : LANGS_OK.includes(S.settings.language) ? S.settings.language : 'auto';
   D.job = r.job; D.hits = r.hits.map((h) => ({ ...h })); D.words = r.words || []; D.dirty = false; D.lastHitCount = r.job.hitCount;
   S.detail = id;
   if (r.retimed) toast(tr('Виправлено зсув часу: у звуці цього файлу є пропуски, тому старий очищений файл глушив не там. Натисніть «Створити очищений файл», щоб зібрати його заново.'));
@@ -482,8 +544,7 @@ function renderHits() {
 }
 $('#hits').addEventListener('click', async (e) => {
   if (e.target.closest('[data-a="detail-clean"]')) {
-    const r = await api.call('job:clean', D.job.id);
-    if (!r.ok && r.message) { toast(r.message, 'bad'); if (needsKey(r.message)) openDrawer(true); }
+    cleanWithLang(D.job);
     return;
   }
   const li = e.target.closest('li[data-i]');
@@ -957,7 +1018,7 @@ function renderFeed() {
       <div class="thumb" style="background-image:url('https://i.ytimg.com/vi/${esc(x.vid)}/mqdefault.jpg')">${x.duration ? `<span class="dur">${fmtTime(x.duration)}</span>` : ''}</div>
       <h4 title="${esc(x.title)}">${esc(x.title)}</h4>
       <div class="ch">${x.channel && !SUBS.channel ? `<span>${esc(x.channel)}</span>` : ''}${x.ts ? `<span>${ago(x.ts)}</span>` : ''}${badges.join('')}</div>
-      <div class="acts">${inLib ? `<button class="ghost" data-s="lib">${tr('У бібліотеці')}</button>` : `<button class="ghost" data-s="dl">${tr('Скачати')}</button>`}${x.live === 'is_live' ? `<button class="primary" data-s="watch">${tr('Дивитися наживо')}</button>` : ''}</div>
+      <div class="acts">${inLib ? `<button class="ghost" data-s="lib">${tr('У бібліотеці')}</button>` : `<button class="ghost" data-s="dl">${tr('Скачати')}</button>`}${x.live === 'is_upcoming' ? '' : `<button class="primary" data-s="watch">${x.live === 'is_live' ? tr('Дивитися наживо') : tr('Дивитися одразу')}</button>`}</div>
     </article>`;
   }).join('');
 }
@@ -969,7 +1030,9 @@ $('#subsList').addEventListener('click', async (e) => {
   const act = b ? b.dataset.s : null;
   if (act === 'lib') { const j = [...S.jobs.values()].find((x) => x.vid === vid); showView('lib'); if (j) openDetail(j.id); return; }
   if (act === 'watch') {
-    const r = await api.call('job:add-url', { url, watch: true });
+    const lang = await askLang(card.querySelector('h4') ? card.querySelector('h4').textContent : url, null, null, tr('Дивитися'));
+    if (!lang) return;
+    const r = await api.call('job:add-url', { url, watch: true, lang });
     if (!r.ok) { toast(r.message, 'bad'); if (needsKey(r.message)) openDrawer(true); return; }
     return openLive(r.id);
   }
@@ -995,8 +1058,11 @@ function loadHls() {
 }
 function liveNote(text) { $('#liveNote').textContent = text || ''; $('#liveNote').hidden = !text; }
 function detachLive() {
+  const v = $('#liveVideo');
+  // звичайне відео: запам'ятовуємо, де зупинились - відкриють знову, продовжить звідти
+  if (LV.vod && LV.url && v.currentTime > 1) (LV.pos || (LV.pos = {}))[LV.url] = v.currentTime;
   if (LV.hls) { LV.hls.destroy(); LV.hls = null; }
-  const v = $('#liveVideo'); v.pause(); v.removeAttribute('src'); v.load();
+  v.pause(); v.removeAttribute('src'); v.load();
   LV.url = null; LV.ourSeekAt = 0; LV.lastT = null;
 }
 async function openLive(id) {
@@ -1022,7 +1088,8 @@ function liveEdge() {
   return v.seekable.length ? v.seekable.end(v.seekable.length - 1) - 4 : null;
 }
 // трансляція ще йде (а не вже закінчений запис, який можна передивитися)
-const isLiveNow = () => !!(LV.url && LV.hls && LV.hls.latestLevelDetails && LV.hls.latestLevelDetails.live);
+// (звичайне відео в цьому ж вікні - не «наживо»: його дивляться з початку й можна перемотувати)
+const isLiveNow = () => !!(LV.url && !LV.vod && LV.hls && LV.hls.latestLevelDetails && LV.hls.latestLevelDetails.live);
 const JUMP_BEHIND = 6;   // на стільки секунд відстав - перескакуємо (менше - наздоганяємо швидшим відтворенням)
 // свої перескоки позначаємо (на 2 с), щоб обробник «seeking» не вважав їх спробою перемотати
 const ourSeek = (t) => { LV.ourSeekAt = Date.now(); $('#liveVideo').currentTime = t; };
@@ -1121,7 +1188,8 @@ async function renderLive() {
   if (!j) return closeLive();
   $('#liveTitle').textContent = j.title || j.url || '';
   $('#liveStop').hidden = !ACTIVE.includes(j.status);
-  $('#liveCtl').hidden = !j.live;
+  $('#liveCtl').hidden = !j.live || !!j.vod;   // у звичайного відео затримки немає
+  LV.vod = !!j.vod;
   LV.ending = !!j.liveEnding;
   if (LV.unchecked) LV.unchecked.set(S.settings.uncheckedAudio || 'mute');
   if (segUnchecked) segUnchecked.set(S.settings.uncheckedAudio || 'mute');
@@ -1142,7 +1210,7 @@ async function renderLive() {
   try {
     if (!(await liveReady(j.liveUrl))) {
       if (LV.url) detachLive();
-      liveNote(tr('Трансляція з\'явиться приблизно за {d} с: програма спершу перевіряє звук.', { d: delay }));
+      liveNote(j.vod ? tr('Відео почнеться за кілька секунд: програма спершу перевіряє звук.') : tr('Трансляція з\'явиться приблизно за {d} с: програма спершу перевіряє звук.', { d: delay }));
       return;
     }
     if (LV.id !== j.id) return;
@@ -1152,13 +1220,15 @@ async function renderLive() {
     // наскільки стояти позаду кінця, плеєр бере з плейлиста (HOLD-BACK) - на це розрахована затримка в програмі
     // liveDurationInfinity: стандартні кнопки показують трансляцію без смуги перемотки;
     // maxLiveSyncPlaybackRate: відстав на секунду-дві - плеєр трохи пришвидшується, поки не наздожене (звук не змінюється)
-    const h = new window.Hls({ enableWorker: false, maxBufferLength: 30, liveDurationInfinity: true, maxLiveSyncPlaybackRate: 1.08 });
+    // звичайне відео: з самого початку, без погоні за «живим» краєм
+    const h = new window.Hls(j.vod ? { enableWorker: false, maxBufferLength: 60, startPosition: (LV.pos && LV.pos[j.liveUrl]) || 0 }
+      : { enableWorker: false, maxBufferLength: 30, liveDurationInfinity: true, maxLiveSyncPlaybackRate: 1.08 });
     LV.hls = h;
     h.on(window.Hls.Events.ERROR, (_e, d) => {
       if (!d.fatal) return;
       // мережа чи шматок не вчасно: пробуємо ще раз з «живого» краю
       if (d.type === window.Hls.ErrorTypes.MEDIA_ERROR) h.recoverMediaError();
-      else setTimeout(() => { if (LV.hls === h) h.startLoad(-1); }, 2000);
+      else setTimeout(() => { if (LV.hls === h) h.startLoad(j.vod ? v.currentTime : -1); }, 2000);
     });
     // після зменшення затримки: щойно плеєр побачить нові шматки - перескакуємо ближче до «наживо»
     h.on(window.Hls.Events.LEVEL_UPDATED, (_e, d) => {
@@ -1232,7 +1302,6 @@ function initDrawer() {
   bind('#sGemKey', 'geminiKey', 'change', (el) => el.value.trim());
   bind('#sGemTier', 'geminiTier');
   bind('#sModel', 'model'); bind('#sLang', 'language');
-  $('#sLang').addEventListener('change', (e) => { $('#jobLang').value = e.target.value; });
   // мова програми: зберігаємо й перезавантажуємо вікно, щоб усі тексти взяли нову мову
   $('#sUiLang').addEventListener('change', async (e) => {
     if (S.detail && D.dirty && !confirm(tr('Зміни ще не збережено у файл. Вийти без збереження?'))) { e.target.value = S.settings.uiLang || ''; return; }
@@ -1345,12 +1414,6 @@ async function boot() {
   for (const j of st.jobs) S.jobs.set(j.id, j);
   S.storage = st.storage; S.update = st.update; S.packaged = st.packaged;
   viewMode = seg($('#viewToggle'), 'preview', (v) => setView(v));
-  $('#dLang').addEventListener('change', async (e) => {
-    if (!D.job) return;
-    const r = await api.call('job:set-lang', D.job.id, e.target.value);
-    if (r && r.ok) toast(tr('Мову змінено. Щоб розпізнати відео з нею, виберіть у меню «Очистити заново» (Groq розпізнає його ще раз).'));
-    else { toast((r && r.message) || tr('Не вдалося змінити мову'), 'bad'); e.target.value = D.job.lang || 'auto'; }
-  });
   $('#dDiagBtn').addEventListener('click', () => { if (D.diag) dDiagStop(); else dDiagStart(); });
   $$('.lib-tabs button').forEach((b) => b.addEventListener('click', () => showView(b.dataset.view)));
   $('#subsRefresh').addEventListener('click', () => loadFeed(true));

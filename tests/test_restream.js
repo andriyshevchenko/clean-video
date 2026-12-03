@@ -41,7 +41,8 @@ const t = setInterval(() => { if (buf.length) { process.stdout.write(Buffer.conc
 process.stdin.on('end', () => { clearInterval(t); process.stdout.write(Buffer.concat(buf)); });`);
 fs.writeFileSync(MOCK, `#!/bin/sh
 SRC='${path.join(SRC_DIR, 'S.mp4')}'
-if [ -n "$RS_BURST" ]; then ffmpeg -v error -readrate 1 -i "$SRC" -c copy -f mpegts - | "${process.execPath}" '${BURSTER}'
+if [ -n "$RS_FAST" ]; then exec ffmpeg -v error -i "$SRC" -c copy -f mpegts -
+elif [ -n "$RS_BURST" ]; then ffmpeg -v error -readrate 1 -i "$SRC" -c copy -f mpegts - | "${process.execPath}" '${BURSTER}'
 else exec ffmpeg -v error -readrate 1 -i "$SRC" -c copy -f mpegts -; fi
 `);
 fs.chmodSync(MOCK, 0o755);
@@ -94,8 +95,9 @@ const gz = (p, t0, t1, f) => {
 };
 const firstPts = (file, sel) => Number(execFileSync('ffprobe', ['-v', 'error', '-select_streams', sel, '-show_entries', 'packet=pts_time', '-read_intervals', '%+#1', '-of', 'csv=p=0', file]).toString().trim().split('\n')[0].replace(/,+$/, ''));
 
-async function runOnce(label, { delay, groq, burst, schedule = [], delays = [], unchecked, diagAt }) {
+async function runOnce(label, { delay, groq, burst, schedule = [], delays = [], unchecked, diagAt, vod, vodAhead }) {
   if (burst) process.env.RS_BURST = String(burst); else delete process.env.RS_BURST;
+  if (vod) process.env.RS_FAST = '1'; else delete process.env.RS_FAST;
   const timers = schedule.map(([ms, mode]) => setTimeout(() => { groqMode = mode; }, ms));
   const restream = require(path.join(LIB, 'restream.js'));
   const { toolPaths } = require(path.join(LIB, 'tools.js'));
@@ -106,7 +108,8 @@ async function runOnce(label, { delay, groq, burst, schedule = [], delays = [], 
   const states = [], seen = [];
   const settings = { padBefore: 60, padAfter: 60, language: 'auto', uncheckedAudio: unchecked || 'mute' };
   const rs = restream.start({ t, ytArgs: [], url: 'x', workDir: wd, delay, settings, fetcher: fetch, key: 'k', signal: ac.signal,
-    onState: (s) => { if (s.ingest !== undefined) states.push(s); }, onLine: () => {} });
+    onState: (s) => { if (s.ingest !== undefined) states.push({ ...s, at: Date.now() }); }, onLine: () => {}, vod, vodAhead });
+  const tStart = Date.now();
   // «телефон»: раз на 0.5 с бере плейлисти, як плеєр; відео ніколи не має випереджати звук
   let videoAhead = 0;
   // затримку міняють посеред перегляду
@@ -121,7 +124,7 @@ async function runOnce(label, { delay, groq, burst, schedule = [], delays = [], 
     const seqStart = (txt) => 0;
     const ae = end(a), ve = end(v);
     if (ve > ae + 2.5 + seqStart(v)) { videoAhead++; }
-    seen.push({ ae, ve, s: states.length ? states[states.length - 1] : null });
+    seen.push({ ae, ve, at: Date.now() - tStart, s: states.length ? states[states.length - 1] : null });
   }, 500);
   const r = await rs.done;
   clearInterval(poll); timers.forEach(clearTimeout); dTimers.forEach(clearTimeout); dTimers0.forEach(clearTimeout);
@@ -135,7 +138,7 @@ async function runOnce(label, { delay, groq, burst, schedule = [], delays = [], 
   // начало шкали: перший пакет першого шматка (з тими самими зсувами, що бачить плеєр)
   const firstSeg = (pl) => path.join(rs.dir, rs.playlist(pl).split('\n').find((l) => /\.ts$/.test(l)));
   const aStart = firstPts(firstSeg('audio.m3u8'), 'a:0'), vStart = firstPts(firstSeg('video.m3u8'), 'v:0');
-  return { rs, r, st, states, seen, videoAhead, pa, aStart, vStart, switches, diagFiles };
+  return { rs, r, st, states, seen, videoAhead, pa, aStart, vStart, switches, diagFiles, tStart };
 }
 
 server.listen(0, async () => {
@@ -258,6 +261,25 @@ server.listen(0, async () => {
         out[name] = data; off += 46 + nl + el + cl;
       }
       assert(n === F.length && F.every((f) => Buffer.compare(out[f.name], Buffer.isBuffer(f.data) ? f.data : Buffer.from(f.data)) === 0), 'zip archive round-trips');
+    }
+
+    // 1в. Звичайне відео («Дивитися одразу»): качається швидше за реальний час, але не далі ніж на vodAhead с наперед;
+    // у плеєр іде лише перевірене (жодної тиші через «Groq не встиг»), плейлист - EVENT від самого початку
+    {
+      const V = await runOnce('vod', { vod: true, vodAhead: 30 });
+      assert(V.r.ok && V.st.until === -1, 'vod: completed and fully checked');
+      const heardV = BEEPS.filter((b) => gz(V.pa, b + 0.06, b + 0.19, 1000) > 0.01);
+      let okV = 0, totV = 0;
+      for (let x = 1; x < DUR - 1; x += 0.25) { if (BEEPS.some((b) => x > b - 0.5 && x < b + 0.75)) continue; totV++; if (gz(V.pa, x, x + 0.2, 440) > 0.02) okV++; }
+      const firstAt = (V.seen.find((x) => x.ae >= 8) || {}).at;
+      const overAhead = Math.max(...V.states.map((s) => s.ingest - (s.at - V.tStart) / 1000));
+      const pl = V.rs.playlist('audio.m3u8');
+      console.log('vod: beeps heard', heardV.length, '| normal sound', okV, '/', totV, '| first 8 s playable after', firstAt, 'ms | max ingest ahead of clock', overAhead.toFixed(1), 's | audio', (V.pa.length / 8000).toFixed(1), 's');
+      assert.strictEqual(heardV.length, 0, 'vod: every swear word muted');
+      assert(okV / totV > 0.97, 'vod: no silence from unchecked audio');
+      assert(firstAt != null && firstAt < 20000, 'vod: starts within seconds');
+      assert(overAhead < 30 + 4, 'vod: downloads only a little ahead');
+      assert(/#EXT-X-PLAYLIST-TYPE:EVENT/.test(pl) && /#EXT-X-MEDIA-SEQUENCE:0\n/.test(pl) && Math.abs(V.pa.length / 8000 - DUR) < 3, 'vod: whole video from the start');
     }
 
     // 2. Groq не працює: мати не звучать (тиша), затримка не росте

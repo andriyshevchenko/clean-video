@@ -244,28 +244,39 @@ function forgetLive(id) {
   const job = jobs.find((x) => x.id === id);
   if (job) update(job, {});   // плеєр бачить, що адреси більше немає
 }
-async function runRestream(job, t, proxy) {
+async function runRestream(job, t, proxy, vod = false) {
   const r = track(job.id);
-  try { await restreamBody(job, r, t, proxy); }
+  try { await restreamBody(job, r, t, proxy, vod); }
   catch (e) { log('job', job.id, 'restream crash', e.stack || e); update(job, { status: 'error', live: false, error: String(e.message || e), stage: '' }); }
   finally { untrack(job.id, r); }
 }
-async function restreamBody(job, r, t, proxy) {
+// vod: звичайне відео («Дивитися одразу») - той самий плеєр, але з початку й без затримки за годинником
+async function restreamBody(job, r, t, proxy, vod) {
   const wd = workDir(job);
   fs.mkdirSync(wd, { recursive: true });
   const height = 1080;
   const ytArgs = restream.args(yt.baseArgs(t, settings, { proxy, profile: P.profile }), { height });
   log('job', job.id, 'restream >', ytArgs.join(' ').replace(t.bin, '<bin>'), job.url);
   const rs = restream.start({ t, ytArgs, url: job.url, workDir: wd, delay: settings.restreamDelay, settings: jobSettings(job), fetcher, key: settings.groqKey,
-    signal: r.abort.signal, register: (c) => r.children.add(c), onLine: (l) => log('job', job.id, l) });
+    signal: r.abort.signal, register: (c) => r.children.add(c), onLine: (l) => log('job', job.id, l), vod });
   restreams.set(job.id, rs);
-  update(job, { status: 'downloading', live: true, error: null, pct: 0, rsGen: Date.now(), rsDelay: rs.plan.delay, mutedWords: 0, marks: [],
-    stage: tr('Підключаюсь до трансляції…') });
+  update(job, { status: 'downloading', live: true, vod: !!vod, liveEnding: false, error: null, pct: 0, rsGen: Date.now(), rsDelay: rs.plan.delay, mutedWords: 0, marks: [],
+    stage: vod ? tr('Готую відео…') : tr('Підключаюсь до трансляції…') });
   const show = () => {
     const s = rs.state();
     if (!s.ingest) return;
+    if (vod) {
+      // звичайне відео: скільки вже перевірено (стільки й можна дивитися)
+      const ok = s.until === -1 ? s.ingest : Math.max(0, s.until);
+      const parts = [job.duration ? tr('Перевірено {a} з {b}', { a: fmtT(ok), b: fmtT(job.duration) }) : tr('Перевірено {a}', { a: fmtT(ok) })];
+      if (s.waiting && Date.now() - s.waiting.at < ((s.waiting.s || 0) + 15) * 1000) parts.push(s.waiting.code === 429 ? tr('ліміт Groq, чекаю') : tr('Groq не відповідає, чекаю'));
+      else if (s.analysisError) parts.push(tr('пошук матів перезапускається'));
+      parts.push(tr('приглушено слів: {n}', { n: s.muted }));
+      update(job, { stage: parts.join(', '), mutedWords: s.muted, pct: job.duration ? Math.min(100, ok / job.duration * 100) : 0, liveEnding: false });
+      return;
+    }
     const parts = [tr('Трансляція: затримка {d} с, записано {a}', { d: rs.plan.delay, a: fmtT(s.ingest) })];
-    if (s.waiting && Date.now() - s.waiting.at < 15000) {
+    if (s.waiting && Date.now() - s.waiting.at < ((s.waiting.s || 0) + 15) * 1000) {
       const asIs = settings.uncheckedAudio === 'play';
       parts.push(s.waiting.code === 429 ? (asIs ? tr('ліміт Groq, неперевірене звучить як є') : tr('ліміт Groq, неперевірене йде без звуку'))
         : (asIs ? tr('Groq не відповідає, неперевірене звучить як є') : tr('Groq не відповідає, неперевірене йде без звуку')));
@@ -279,7 +290,14 @@ async function restreamBody(job, r, t, proxy) {
   let res;
   try { res = await rs.done; } finally {
     clearInterval(timer);
-    rs.forget = setTimeout(() => { if (restreams.get(job.id) === rs) forgetLive(job.id); }, 15 * 60000);
+    // забуваємо через 15 хв; звичайне відео - через 15 хв після того, як плеєр востаннє щось просив (його могли поставити на паузу)
+    const later = () => {
+      if (restreams.get(job.id) !== rs) return;
+      const idle = Date.now() - (rs.lastServed || 0);
+      if (vod && idle < 15 * 60000) { rs.forget = setTimeout(later, 15 * 60000 - idle + 1000); return; }
+      forgetLive(job.id);
+    };
+    rs.forget = setTimeout(later, 15 * 60000);
   }
   log('job', job.id, 'restream end', JSON.stringify({ ok: res.ok, stopped: res.stopped, seconds: res.seconds, analysisError: res.analysisError }));
   if (r.stopped) return update(job, { status: 'stopped', live: false, stage: tr('Зупинено.') });
@@ -287,6 +305,14 @@ async function restreamBody(job, r, t, proxy) {
   if (res.seconds < 1) {
     const lines = res.ytLines.concat(res.ffLines);
     return update(job, { status: 'error', live: false, error: yt.explain(lines, 1), stage: '' });
+  }
+  if (vod) {
+    const whole = res.ok && !res.truncated && !res.analysisError && (!job.duration || res.seconds >= job.duration - 5);
+    if (!whole) {
+      const lines = res.ytLines.concat(res.ffLines);
+      return update(job, { status: 'error', live: false, stage: '', error: res.analysisError ? tr('Groq не зміг перевірити кінець відео: {e}', { e: res.analysisError }) : tr('Відео обірвалося на {a}: {e}', { a: fmtT(res.seconds), e: yt.explain(lines, 1) }) });
+    }
+    return update(job, { status: 'stopped', live: false, stage: tr('Відео перевірено до кінця. Подивитися його ще раз можна протягом 15 хв; щоб зберегти - «Скачати».') });
   }
   update(job, { status: 'stopped', live: false, stage: tr('Трансляція закінчилась (записано {a}).', { a: fmtT(res.seconds) }) });
 }
@@ -302,22 +328,21 @@ async function downloadBody(job, r) {
   const proxy = await proxyFor();
   if (r.stopped) return update(job, { status: 'stopped', stage: tr('Зупинено.') });
   if (job.watch) {
-    // «Дивитися наживо»: лише трансляція, що йде зараз
-    update(job, { status: 'downloading', stage: tr('Перевіряю трансляцію…'), pct: 0, error: null });
+    // «Дивитися одразу»: трансляція - із затримкою наживо; звичайне відео - з початку, поки Groq перевіряє наперед
+    update(job, { status: 'downloading', stage: tr('Перевіряю відео…'), pct: 0, error: null });
     const pr = run(t.ytdlp, yt.probeArgs(t, settings, { proxy, profile: P.profile }, job.url), { cwd: HOME });
     r.children.add(pr.child);
     const res0 = await pr.done;
     if (r.stopped) return update(job, { status: 'stopped', stage: tr('Зупинено.') });
     const line = res0.lines.find((x) => x.startsWith('CVPROBE\t'));
     if (res0.code || !line) return update(job, { status: 'error', error: yt.explain(res0.lines, res0.code), stage: '' });
-    const [, vid, title, thumb, , , , liveSt] = line.split('\t');
-    update(job, { vid, title, thumb: thumb !== 'NA' ? thumb : null, duration: 0 });
+    const [, vid, title, thumb, dur, , , liveSt] = line.split('\t');
+    update(job, { vid, title, thumb: thumb !== 'NA' ? thumb : null, duration: liveSt === 'is_live' ? 0 : Number(dur) || 0 });
     log('job', job.id, 'watch probe', liveSt);
     if (liveSt === 'is_upcoming') return update(job, { status: 'error', error: tr('Трансляція ще не почалася. Натисніть «Повторити», коли вона почнеться.'), stage: '' });
-    if (liveSt !== 'is_live') return update(job, { status: 'error', error: tr('Це не жива трансляція. Щоб подивитися відео без матів, натисніть «Скачати».'), stage: '' });
     if (!settings.groqKey) return update(job, { status: 'error', error: tr('Спершу додайте ключ Groq у налаштуваннях.'), stage: '' });
-    // трансляція може йти годинами: окремо від черги, щоб інші скачування не чекали
-    runRestream(job, t, proxy);
+    // окремо від черги, щоб інші скачування не чекали (трансляція може йти годинами)
+    runRestream(job, t, proxy, liveSt !== 'is_live');
     return;
   }
   const args = yt.downloadArgs(t, settings, { proxy, profile: P.profile }, job.url, job);
@@ -678,18 +703,22 @@ H('settings:set', (patch) => {
 });
 H('setup:run', () => { runSetup(); return { ok: true }; });
 // трансляцію перевіряємо й запускаємо одразу, не чекаючи черги скачувань; попередня спроба забувається
-// налаштування для цього відео: мова - та, що вибрали, коли його додавали (решта - спільні й живі)
+// налаштування для цього відео: мова - та, що вибрали при «Очистити» (решта - спільні й живі)
 const LANG_OK = ['auto', 'uk', 'ru', 'en'];
 const okLang = (l) => (LANG_OK.includes(l) ? l : null);
 // Мова закріплюється за відео: у старих відео - та, з якою його вже розпізнали (інакше зміна мови для нового відео
 // змусила б Groq розпізнавати старе заново), у решти - поточна з налаштувань на момент першого розбору
+function usedLang(job) {   // з якою мовою відео вже розпізнали (null - ще ні)
+  if (okLang(job.lang)) return job.lang;
+  try { return okLang(JSON.parse(fs.readFileSync(path.join(workDir(job), 'transcript.json'), 'utf8')).lang); } catch { return null; }
+}
 function jobLang(job) {
   if (okLang(job.lang)) return job.lang;
-  let l = null;
-  try { l = JSON.parse(fs.readFileSync(path.join(workDir(job), 'transcript.json'), 'utf8')).lang; } catch { }
-  job.lang = okLang(l) || okLang(settings.language) || 'auto';
+  job.lang = usedLang(job) || okLang(settings.language) || 'auto';
   return job.lang;
 }
+// для вікна «Якою мовою говорять у відео?»: що запропонувати
+H('job:lang', (id) => { const job = jobs.find((j) => j.id === id); return { lang: job ? usedLang(job) : null }; });
 function jobSettings(job) {
   if (!job) return settings;
   const s = Object.create(settings);   // читання решти ключів іде в settings, тож зміни налаштувань діють і тут
@@ -714,6 +743,8 @@ H('job:add-url', ({ url, quality, autoClean, liveFromStart, waitLive, watch, lan
   const oldWatch = watch && same.find((j) => j.watch && !running.has(j.id));
   if (oldWatch) {
     if (!settings.groqKey) return { ok: false, message: tr('Спершу додайте ключ Groq у налаштуваннях.') };
+    // звичайне відео, перевірене до кінця щойно: просто відкриваємо його знову (без повторного скачування й Groq)
+    if (oldWatch.vod && restreams.has(oldWatch.id) && oldWatch.status === 'stopped' && (!okLang(lang) || lang === oldWatch.lang)) return { ok: true, id: oldWatch.id, existing: true };
     if (okLang(lang)) oldWatch.lang = lang;
     startWatch(oldWatch);
     return { ok: true, id: oldWatch.id };
@@ -743,7 +774,7 @@ H('job:add-files', async (files, lang) => {
     if (!isFile) continue;
     const known = jobs.find((x) => x.source && library.norm(x.source) === library.norm(f));
     if (known) {
-      // уже очищене чи в роботі - мову не міняємо (її можна змінити у вікні відео)
+      // уже очищене чи в роботі - мову не міняємо (її питають при «Очистити заново»)
       if (okLang(lang) && lang !== known.lang && !known.clean && !ACTIVE_ST.includes(known.status)) update(known, { lang });
       ids.push(known.id); continue;
     }
@@ -754,19 +785,14 @@ H('job:add-files', async (files, lang) => {
   }
   return { ok: true, ids };
 });
-// мова відео (у вікні відео): діє з наступного очищення
-H('job:set-lang', (id, lang) => {
-  const job = jobs.find((j) => j.id === id);
-  if (!job || !okLang(lang)) return { ok: false };
-  if (ACTIVE_ST.includes(job.status)) return { ok: false, message: tr('Відео зараз в роботі - мову можна змінити, коли закінчиться.') };
-  update(job, { lang });
-  return { ok: true };
-});
-H('job:clean', (id) => {
+// «Очистити»: lang - мова, яку вибрали в цей момент (закріплюється за відео)
+H('job:clean', (id, lang) => {
   const job = jobs.find((j) => j.id === id);
   if (!job) return { ok: false };
   if (!settings.groqKey) return { ok: false, message: tr('Спершу додайте ключ Groq у налаштуваннях.') };
-  update(job, { status: 'waiting', stage: tr('Чекає на очищення'), error: null });
+  // поки питали мову, відео могло вже піти в роботу (автоочищення після скачування)
+  if (running.has(id) || ['downloading', 'analyzing', 'rendering'].includes(job.status)) return { ok: false, message: tr('Зачекайте завершення поточної обробки.') };
+  update(job, { status: 'waiting', stage: tr('Чекає на очищення'), error: null, ...(okLang(lang) ? { lang } : {}) });
   enqueue('clean', id);
   return { ok: true };
 });
@@ -926,7 +952,7 @@ H('update:install', (force) => {
 // змінити затримку трансляції просто під час перегляду; запам'ятовуємо і для наступних
 H('live:delay', (id, d) => {
   const rs = restreams.get(id), job = jobs.find((x) => x.id === id);
-  if (!rs || !job || !job.live) return { ok: false };
+  if (!rs || !job || !job.live || job.vod) return { ok: false };
   const p = rs.setDelay(d);
   settings.restreamDelay = p.delay; saveSettings();
   update(job, { rsDelay: p.delay });
@@ -1081,6 +1107,7 @@ function serveLive(req) {
   const job = jobs.find((x) => x.id === id);
   const rs = u.hostname === 's' && job && String(job.rsGen || 0) === gen ? restreams.get(id) : null;
   if (!rs || !/^((master|video|audio)\.m3u8|[av]_\d{6}\.ts)$/.test(name || '')) return new Response(null, { status: 404 });
+  rs.lastServed = Date.now();
   if (name.endsWith('.m3u8')) return new Response(rs.playlist(name), { headers: { 'content-type': 'application/vnd.apple.mpegurl', 'cache-control': 'no-store' } });
   return fs.promises.readFile(path.join(rs.dir, name))
     .then((b) => new Response(b, { headers: { 'content-type': 'video/mp2t' } }))

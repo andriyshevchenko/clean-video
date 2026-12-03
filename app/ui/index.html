@@ -31,13 +31,11 @@
         <button type="button" data-v="720" role="radio" title="До 720p, H.264, файл MP4: удвічі менше місця за 1080p">720p</button>
         <button type="button" data-v="audio" role="radio" title="Лише звукова доріжка, M4A">Лише звук</button>
       </div>
-      <button class="ghost watch-btn" id="watchBtn" type="button" title="Жива трансляція без матів: програма показує її із затримкою, поки вирізає мати">Дивитися наживо</button>
+      <button class="ghost watch-btn" id="watchBtn" type="button" title="Дивитися без матів, не чекаючи скачування: звичайне відео - з початку, трансляцію - наживо із затримкою">Дивитися одразу</button>
       <button class="primary" id="addBtn" type="submit" title="Скачати відео на комп'ютер і створити очищений файл">Скачати</button>
     </form>
     <div class="composer-opts">
       <label class="switch"><input type="checkbox" id="autoClean"><span></span>Очистити від матів після скачування</label>
-      <label class="lang-pick" title="Якщо мова відома, Whisper розпізнає точніше й не плутає її з іншою (наприклад, з китайською)">Мова відео
-        <select id="jobLang"><option value="auto">визначати автоматично</option><option value="uk">українська</option><option value="ru">російська</option><option value="en">англійська</option></select></label>
       <details class="live">
         <summary>Трансляція</summary>
         <div class="pop">
@@ -98,8 +96,6 @@
           <button type="button" data-v="clean">Готовий файл</button>
           <button type="button" data-v="orig">Оригінал</button>
         </div>
-        <label class="lang-pick" title="З цією мовою відео розпізнається під час наступного очищення">Мова
-          <select id="dLang"><option value="auto">визначати автоматично</option><option value="uk">українська</option><option value="ru">російська</option><option value="en">англійська</option></select></label>
         <span class="grow"></span>
         <span class="diag-rec" id="dDiagRec" hidden></span>
         <button type="button" class="ghost" id="dDiagBtn" title="Запише останні 10 с і далі, доки не натиснете «Зупинити запис»">Мат проскочив</button>
@@ -269,7 +265,7 @@
     <button class="back" id="liveBack">Назад</button>
     <h2 id="liveTitle"></h2>
     <span class="grow"></span>
-    <button class="ghost" id="liveStop" hidden>Зупинити трансляцію</button>
+    <button class="ghost" id="liveStop" hidden>Зупинити</button>
   </div>
   <div class="live-body">
     <div class="player-wrap">
@@ -297,6 +293,24 @@
 </section>
 
 <div class="drop" id="drop" hidden><p>Відпустіть, щоб додати файли для очищення</p></div>
+<!-- «Очистити»: якою мовою говорять у відео (Whisper тоді не плутає її з іншою) -->
+<div class="ask-wrap" id="langAsk" hidden>
+  <div class="ask" role="dialog" aria-modal="true" aria-labelledby="langAskTitle">
+    <h2 id="langAskTitle">Якою мовою говорять у відео?</h2>
+    <p class="ask-sub" id="langAskSub"></p>
+    <div class="ask-langs" id="langAskList" role="radiogroup" aria-labelledby="langAskTitle">
+      <button type="button" role="radio" data-v="uk">Українська</button>
+      <button type="button" role="radio" data-v="ru">Російська</button>
+      <button type="button" role="radio" data-v="en">Англійська</button>
+      <button type="button" role="radio" data-v="auto">Не знаю</button>
+    </div>
+    <p class="ask-note" id="langAskNote" hidden></p>
+    <div class="ask-btns">
+      <button type="button" class="ghost" id="langAskCancel">Скасувати</button>
+      <button type="button" class="primary" id="langAskOk">Очистити</button>
+    </div>
+  </div>
+</div>
 <div class="toasts" id="toasts"></div>
 <script src="i18n-ru.js"></script>
 <script src="i18n-en.js"></script>

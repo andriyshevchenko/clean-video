@@ -12,6 +12,11 @@
 //   того місця, до якого вже є очищений звук, тож випереджати звук плеєр не може.
 //
 // Якщо Groq не встигає - звук того місця просто тихий: затримка не росте, а мат не проскакує.
+//
+// Звичайне відео («Дивитися одразу», vod): той самий конвеєр, але звук випускається не за годинником, а щойно
+// Groq його перевірив (неперевіреного в плеєрі не буває: якщо Groq відстав, плеєр просто чекає). Відео качається
+// трохи наперед (LOOKAHEAD), не все одразу - щоб не витрачати ліміт Groq на те, що, може, й не дивитимуться.
+// Плейлист - EVENT від самого початку: можна перемотувати назад.
 const fs = require('fs');
 const path = require('path');
 const { run, killTree } = require('./proc');
@@ -33,6 +38,8 @@ const WINDOW = 600;            // скільки секунд тримаємо �
 // менше 25 с - для експерименту: частіше неперевірене (тиша або як є - налаштування), не мати і більше запитів до Groq; шматок не менший за 6 с,
 // інакше безкоштовний Groq не витримає годинної трансляції (обмеження на кількість запитів)
 const MIN_DELAY = 20, BURST = 5, GROQ = 3;
+const VOD_CHUNK = 15;          // звичайне відео: шматок перевірки (довший - точніше, але довше чекати початку)
+const VOD_AHEAD = 120;         // звичайне відео: на скільки секунд наперед від початку перегляду качаємо й перевіряємо
 function plan(delay) {
   const d = Math.max(MIN_DELAY, Math.min(60, Number(delay) || 30));
   const lag = d - HOLD;
@@ -127,12 +134,13 @@ function pcmRing(keepBytes) {
   };
 }
 
-function start({ t, ytArgs, url, workDir, delay, settings, fetcher, key, signal, register, onState, onLine }) {
+function start({ t, ytArgs, url, workDir, delay, settings, fetcher, key, signal, register, onState, onLine, vod = false, vodAhead = VOD_AHEAD }) {
   const dir = path.join(workDir, 'restream');
   fs.rmSync(dir, { recursive: true, force: true });
   fs.mkdirSync(dir, { recursive: true });
   const pcm = pcmRing(PCM_KEEP * PCM_BPS), decimate = makeDecimator();
-  const P = plan(delay);
+  const P = vod ? { delay: 0, lag: 0, chunk: VOD_CHUNK } : plan(delay);
+  const t0 = Date.now();
   const ALIGN = clean.ALIGN;
   const kids = [];
   const reg = (c) => { kids.push(c); register && register(c); };
@@ -147,7 +155,7 @@ function start({ t, ytArgs, url, workDir, delay, settings, fetcher, key, signal,
   reg(yt.child); reg(rec.child);
   yt.child.stdout.pipe(rec.child.stdin);
   rec.child.stdin.on('error', () => killTree(yt.child));
-  rec.child.on('exit', () => { if (yt.child.exitCode === null) killTree(yt.child); });
+  rec.child.on('exit', () => { if (yt.child.exitCode === null) killTree(yt.child); try { rec.child.stdout.resume(); } catch { } });
 
   // ---------------- кодер очищеного звуку (якщо впав посеред трансляції - зупиняємо все й кажемо чому)
   const enc = run(t.ffmpeg, ['-y', '-v', 'error', '-f', 'f32le', '-ar', String(SR), '-ac', '2', '-i', 'pipe:0',
@@ -176,6 +184,7 @@ function start({ t, ytArgs, url, workDir, delay, settings, fetcher, key, signal,
       chunks.push(frames); inFrames += whole / FRAME;
       pcm.append(decimate(frames));
     }
+    pace();   // звичайне відео приходить у рази швидше за реальний час - пригальмовуємо одразу, а не за таймером
   });
   let recEnded = false;
   const recDone = Promise.all([yt.done, rec.done]).then(([a, b]) => { recEnded = true; return { a, b }; });
@@ -190,7 +199,7 @@ function start({ t, ytArgs, url, workDir, delay, settings, fetcher, key, signal,
   // уже розпізнані шматки беруться з кешу, тож вона швидко наздоганяє
   const aborted = () => signal && signal.aborted;
   // затримку можна міняти під час перегляду: інший розмір шматка - перевірка перезапускається з того самого місця
-  let runAbort = null;
+  let runAbort = null, failAt = -1, fails = 0;
   const an = (async () => {
     for (;;) {
       const ac = runAbort = new AbortController();
@@ -215,7 +224,11 @@ function start({ t, ytArgs, url, workDir, delay, settings, fetcher, key, signal,
         onLine && onLine('restream analysis: ' + e.message);
         // ключ не приймають чи денний ліміт вичерпано - чекати марно: зупиняємо трансляцію з поясненням
         if (['auth', 'quota', 'size'].includes(e.kind)) { fatal = e; killTree(yt.child); killTree(rec.child); return; }
-        if (recEnded) return;   // трансляція скінчилась - неперевірений хвіст лишиться тихим
+        // звичайне відео: плеєр чекає на перевірене - пробуємо далі, але якщо те саме місце не виходить ~хвилину, кажемо чому
+        if (vod) {
+          fails = failAt === startChunk ? fails + 1 : 1; failAt = startChunk;
+          if (fails >= 12) { fatal = e; killTree(yt.child); killTree(rec.child); return; }
+        } else if (recEnded) return;   // трансляція скінчилась - неперевірений хвіст лишиться тихим
         await new Promise((r) => setTimeout(r, 5000));
       }
     }
@@ -225,7 +238,7 @@ function start({ t, ytArgs, url, workDir, delay, settings, fetcher, key, signal,
   let ivIdx = 0;
   function gainAt(x) {
     // неперевірене (Groq не встиг): за замовчуванням тиша; можна пропускати як є (налаштування «Неперевірене»)
-    const edge = until === Infinity || settings.uncheckedAudio === 'play' ? Infinity : until - GUARD;
+    const edge = until === Infinity || (!vod && settings.uncheckedAudio === 'play') ? Infinity : until - GUARD;   // звичайне відео - лише перевірене
     let g = x >= edge ? 0 : x >= edge - RAMP ? 0.5 * (1 + Math.cos(Math.PI * (x - (edge - RAMP)) / RAMP)) : 1;
     while (ivIdx < iv.length && iv[ivIdx][1] + RAMP < x) ivIdx++;
     for (let j = ivIdx; j < iv.length && iv[j][0] - RAMP <= x; j++) {
@@ -239,10 +252,12 @@ function start({ t, ytArgs, url, workDir, delay, settings, fetcher, key, signal,
     return g;
   }
 
-  // випускаємо звук у кодер: на lag секунд позаду того, що надійшло; наприкінці - усе
+  // випускаємо звук у кодер: на lag секунд позаду того, що надійшло (звичайне відео - лише перевірене); наприкінці - усе
   let finishing = false, encEnded = false, encClosed = false, mutedFrames = 0;
   function release(all) {
-    const target = all ? inFrames : Math.floor(inFrames - P.lag * SR);
+    const target = all ? inFrames
+      : vod ? (until === Infinity ? inFrames : Math.min(inFrames, Math.floor(Math.max(0, until - GUARD) * SR)))
+        : Math.floor(inFrames - P.lag * SR);
     let n = target - outFrames;
     if (n <= 0) return;
     const parts = [];
@@ -262,14 +277,28 @@ function start({ t, ytArgs, url, workDir, delay, settings, fetcher, key, signal,
     }
     if (parts.length && !encEnded) enc.child.stdin.write(Buffer.concat(parts));
   }
+  // звичайне відео: не качаємо далі, ніж на VOD_AHEAD с від початку перегляду (yt-dlp і ffmpeg просто чекають)
+  // і не далі ніж на 200 с від перевіреного: якщо Groq довго стоїть, неперевірений звук не випадає з пам'яті (її 10 хв)
+  let recPaused = false;
+  function pace() {
+    if (!vod || recEnded || aborted() || rec.child.exitCode !== null) {
+      if (recPaused) { recPaused = false; rec.child.stdout.resume(); }   // зупинили - даємо дочитати, інакше процес не закриється
+      return;
+    }
+    const ing = inFrames / SR;
+    const over = ing > (Date.now() - t0) / 1000 + vodAhead || (until !== Infinity && ing > Math.max(0, until) + 200);
+    if (over && !recPaused) { rec.child.stdout.pause(); recPaused = true; }
+    else if (!over && recPaused) { rec.child.stdout.resume(); recPaused = false; }
+  }
   const timer = setInterval(() => {
     if (signal && signal.aborted) return;
+    pace();
     release(false);
     onState && onState(state());
   }, 100);
 
   function state() {
-    return { ingest: inFrames / SR, released: outFrames / SR, until: until === Infinity ? -1 : until, hits: hits.length,
+    return { vod, ingest: inFrames / SR, released: outFrames / SR, until: until === Infinity ? -1 : until, recEnded, hits: hits.length,
       muted: hits.filter((h) => h.on).length, delay: P.delay, chunk: P.chunk, ended: encClosed, finishing, analysisError: anErr && anErr.message, waiting };
   }
 
@@ -279,8 +308,10 @@ function start({ t, ytArgs, url, workDir, delay, settings, fetcher, key, signal,
     const stopped = signal && signal.aborted;
     if (!stopped) {
       finishing = true;
-      const t0 = Date.now();
-      while (!anDone && Date.now() - t0 < Math.max(P.lag, 10) * 1000 && !(signal && signal.aborted)) await new Promise((r) => setTimeout(r, 200));
+      const tf = Date.now();
+      // звичайне відео: чекаємо, поки Groq перевірить усе (неперевіреного в плеєрі не буває), трансляція - не довше lag
+      const waitMax = vod ? 3600 : Math.max(P.lag, 10);
+      while (!anDone && Date.now() - tf < waitMax * 1000 && !(signal && signal.aborted)) await new Promise((r) => setTimeout(r, 200));
       release(true);
     }
     clearInterval(timer);
@@ -315,16 +346,17 @@ function start({ t, ytArgs, url, workDir, delay, settings, fetcher, key, signal,
     // відео - лише туди, де вже є очищений звук
     let list = name === 'audio.m3u8' ? au : v.filter((s) => s.start + s.dur <= aEnd + 0.5 || ended);
     const lastEnd = list.length ? list[list.length - 1].start + list[list.length - 1].dur : 0;
-    list = list.filter((s) => s.start + s.dur >= lastEnd - WINDOW);
+    if (!vod) list = list.filter((s) => s.start + s.dur >= lastEnd - WINDOW);   // звичайне відео - від самого початку
     const seq = list.length ? Number(/(\d+)\.ts$/.exec(list[0].name)[1]) : 0;
     const lines = ['#EXTM3U', '#EXT-X-VERSION:6', `#EXT-X-TARGETDURATION:${target}`, `#EXT-X-MEDIA-SEQUENCE:${seq}`,
-      '#EXT-X-INDEPENDENT-SEGMENTS', `#EXT-X-SERVER-CONTROL:HOLD-BACK=${(HOLD + 0.5).toFixed(1)}`];
+      '#EXT-X-INDEPENDENT-SEGMENTS'].concat(vod ? ['#EXT-X-PLAYLIST-TYPE:EVENT'] : [`#EXT-X-SERVER-CONTROL:HOLD-BACK=${(HOLD + 0.5).toFixed(1)}`]);
     for (const s of list) lines.push(`#EXTINF:${s.dur.toFixed(6)},`, s.name);
     if (ended) lines.push('#EXT-X-ENDLIST');
     return lines.join('\n') + '\n';
   }
   // старі шматки, що випали з плейлиста, прибираємо (за хвилину після того)
   const sweep = setInterval(() => {
+    if (vod) return;   // звичайне відео тримаємо цілим: можна перемотати назад
     for (const kind of ['v', 'a']) {
       const list = readList(path.join(dir, kind + '.m3u8'));
       if (!list.length) continue;
@@ -337,6 +369,7 @@ function start({ t, ytArgs, url, workDir, delay, settings, fetcher, key, signal,
   // нова затримка діє одразу: більша - звук притримується довше (картинка на мить стане), менша - плеєр перескакує ближче до «наживо».
   // Неперевірене йде без звуку (або як є, якщо так вибрано в налаштуваннях) - менша затримка дає більше такого
   function setDelay(d) {
+    if (vod) return { ...P };   // у звичайного відео затримки немає
     const np = plan(d);
     if (np.delay === P.delay) return { ...P };
     const chunkChanged = np.chunk !== P.chunk;
