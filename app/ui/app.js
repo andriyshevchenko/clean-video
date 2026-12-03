@@ -266,6 +266,7 @@ function updateRow(el, j) {
   if (j.size) meta.push(`<span>${tr('Оригінал {size}', { size: fmtSize(j.size) })}</span>`);
   if (j.cleanSize) meta.push(`<span class="cleaned">${tr('Очищене {size}', { size: fmtSize(j.cleanSize) })}</span>`);
   if (j.source && !j.inLib) meta.push(`<span>${tr('Не з папки з відео')}</span>`);
+  if (j.cost && costTitle(j.cost)) meta.push(`<span title="${esc(costTitle(j.cost))}">${esc(costShort(j.cost))}</span>`);
   $('.job-meta', el).innerHTML = ACTIVE.includes(j.status) ? '' : meta.join('');
   const bar = $('.bar', el);
   const showBar = ['downloading', 'analyzing', 'rendering'].includes(j.status);
@@ -384,6 +385,7 @@ const D = { job: null, hits: [], words: [], dirty: false, raf: 0, wordEls: [], h
 async function openDetail(id) {
   const r = await api.call('job:detail', id);
   if (!r.ok) return toast(tr('Не вдалося відкрити'), 'bad');
+  renderDCost(r.job);
   D.job = r.job; D.hits = r.hits.map((h) => ({ ...h })); D.words = r.words || []; D.dirty = false; D.lastHitCount = r.job.hitCount;
   S.detail = id;
   if (r.retimed) toast(tr('Виправлено зсув часу: у звуці цього файлу є пропуски, тому старий очищений файл глушив не там. Натисніть «Створити очищений файл», щоб зібрати його заново.'));
@@ -1273,7 +1275,59 @@ function fillDrawer() {
   const t = S.tools || {};
   $('#toolsInfo').textContent = [tr('Версія {v}.', { v: S.version }), t.core ? tr('Інструменти готові.') : tr('Інструменти ще не завантажені.'), t.pot ? tr('Генератор PO-токенів є.') : tr('Генератора PO-токенів немає.'), t.firefox ? tr('Вбудований Firefox є.') : tr('Вбудованого Firefox немає.')].join(' ');
 }
+// ---- витрати: $ - скільки коштувало б на платному тарифі
+function fmtUsd(x) {
+  if (!x) return '$0';
+  return x < 0.001 ? '< $0.001' : x < 0.1 ? '$' + x.toFixed(3) : '$' + x.toFixed(2);
+}
+function fmtDur(sec) {
+  sec = Math.round(sec || 0);
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60);
+  return h ? (m ? tr('{h} год {m} хв', { h, m }) : tr('{h} год', { h })) : m ? tr('{m} хв', { m }) : tr('{s} с', { s: sec });
+}
+const costUsd = (c) => (c.groq || 0) + (c.gemini || 0);
+function costShort(c) { const x = costUsd(c); return x > 0 && x < 0.001 ? fmtUsd(x) : '≈ ' + fmtUsd(x); }
+function costTitle(c) {
+  const parts = [];
+  if (c.groqSec) parts.push(tr('Groq: {d} звуку, {usd}', { d: fmtDur(c.groqSec), usd: fmtUsd(c.groq) }));
+  if (c.gemini) parts.push(tr('Gemini: {usd}', { usd: fmtUsd(c.gemini) }) + (c.geminiPaid ? ' - ' + tr('справді списується') : ''));
+  if (!parts.length) return '';
+  return parts.join(' · ') + ' (' + tr('скільки коштувало б на платному тарифі') + ')';
+}
+const MODEL_NAME = { 'whisper-large-v3': 'Large v3', 'whisper-large-v3-turbo': 'Turbo' };
+async function renderCost() {
+  const box = $('#costBox'); if (!box) return;
+  const u = await api.call('usage:summary').catch(() => null);
+  if (!u) return;
+  const meter = (used, lim) => { const p = Math.min(100, used / lim * 100); return `<span class="meter"><i class="${p >= 100 ? 'full' : p >= 80 ? 'warn' : ''}" style="width:${p.toFixed(1)}%"></i></span>`; };
+  const lims = Object.entries(u.groqModels).map(([m, x]) => `
+    <div class="row"><span>${esc(MODEL_NAME[m] || m)} · ${tr('за останню годину')}</span><b>${fmtDur(x.hourSec)} ${tr('з')} ${fmtDur(u.groqFree.ash)}</b>${meter(x.hourSec, u.groqFree.ash)}</div>
+    <div class="row"><span>${esc(MODEL_NAME[m] || m)} · ${tr('за останню добу')}</span><b>${fmtDur(x.daySec)} ${tr('з')} ${fmtDur(u.groqFree.asd)}</b>${meter(x.daySec, u.groqFree.asd)}</div>
+    <div class="row"><span>${esc(MODEL_NAME[m] || m)} · ${tr('запитів за добу')}</span><b>${x.dayReq} ${tr('з')} ${u.groqFree.rpd}</b>${meter(x.dayReq, u.groqFree.rpd)}</div>`).join('');
+  box.innerHTML = `
+    <div class="cost-svc"><h4>${tr('Groq (розпізнавання мовлення)')}</h4>
+      <div class="big">≈ ${fmtUsd(u.total.groq)}</div>
+      <div class="sub">${tr('усього {d} звуку', { d: fmtDur(u.total.groqSec) })}</div>
+      <div class="cost-lim">${lims || `<div class="sub">${tr('За останню добу запитів не було.')}</div>`}</div>
+      <div class="sub" style="margin-top:6px">${tr('Безкоштовний ліміт - для кожної моделі окремо. Програма рахує його сама; точні цифри - на console.groq.com, розділ Limits.')}</div>
+    </div>
+    <div class="cost-svc"><h4>${tr('Gemini (моменти для шортсів)')}</h4>
+      <div class="big">≈ ${fmtUsd(u.total.gemini)}</div>
+      <div class="sub">${tr('сьогодні запитів: {n}, ≈ {usd}', { n: u.geminiToday, usd: fmtUsd(u.geminiTodayUsd) })}</div>
+      ${u.total.geminiPaid ? `<div class="sub" style="margin-top:6px;color:var(--amber)">${tr('З них {usd} - за модель Pro, у якої немає безкоштовного тарифу: ці гроші справді списуються з рахунку Google. Дешевше - модель Flash (вкладка «Очищення»).', { usd: fmtUsd(u.total.geminiPaid) })}</div>` : ''}
+      ${u.total.unpriced ? `<div class="sub" style="margin-top:6px">${tr('Для частини запитів ціна невідома (нова модель): вони не враховані.')}</div>` : ''}
+    </div>
+    ${u.since ? `<p class="hint">${tr('Рахується з {d}.', { d: new Date(u.since).toLocaleDateString() })}</p>` : ''}`;
+}
+// у вікні відео: скільки пішло саме на це відео
+function renderDCost(j) {
+  const el = $('#dCost'), c = j && j.cost, t = c ? costTitle(c) : '';
+  el.hidden = !t;
+  if (t) el.textContent = tr('Витрати на це відео: {t}', { t });
+}
 function showSettingsTab(tab) {
+  LV.costTab = tab === 'cost';
+  if (tab === 'cost') renderCost();
   $$('.drawer-tabs button').forEach((b) => b.classList.toggle('on', b.dataset.stab === tab));
   let first = true;
   $$('.drawer section[data-stab]').forEach((sec) => {
@@ -1283,6 +1337,7 @@ function showSettingsTab(tab) {
   });
   $('.drawer-body').scrollTop = 0;
 }
+setInterval(() => { if (LV.costTab && !$('#drawer').hidden) renderCost(); }, 5000);   // підсумок оновлюється, поки відкритий
 function initDrawer() {
   $$('.drawer-tabs button').forEach((b) => b.addEventListener('click', () => showSettingsTab(b.dataset.stab)));
   showSettingsTab('clean');
@@ -1454,6 +1509,7 @@ async function boot() {
         D.lastHitCount = j.hitCount; D.lastRefresh = Date.now(); refreshDetailData();
       } else if (ACTIVE.includes(j.status) && !D.words.length) renderHits();
       if (j.status === 'done' && j.cleanUrl && !D.dirty) $('#dStatus').textContent = tr('Очищений файл збережено.');
+      renderDCost(j);
     }
   });
   api.on('removed', (id) => { S.jobs.delete(id); renderJobs(); if (S.detail === id) { D.dirty = false; closeDetail(); } if (LV.id === id) closeLive(); });

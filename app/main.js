@@ -26,6 +26,7 @@ const P = {
   work: path.join(HOME, 'work'),
   thumbs: path.join(HOME, 'work', 'thumbs'),
   log: path.join(HOME, 'log.txt'),
+  usage: path.join(HOME, 'usage.jsonl'),   // витрати на Groq і Gemini
   profile: path.join(HOME, 'firefox-profile'),
 };
 fs.mkdirSync(P.work, { recursive: true });
@@ -124,6 +125,7 @@ function update(job, patch) {
 function pub(j) {
   return { ...j, sourceUrl: j.source && fs.existsSync(j.source) ? pathToFileURL(j.source).href : null,
     cleanUrl: j.clean && fs.existsSync(j.clean) ? pathToFileURL(j.clean).href : null,
+    cost: usageLog.forJob(j.id),   // скільки звуку пішло в Groq і скільки це коштувало б ($)
     // нова трансляція (повтор) - нова адреса, плеєр почне з «живого» краю
     liveUrl: restreams.has(j.id) ? `cvlive://s/${encodeURIComponent(j.id)}/${j.rsGen || 0}/master.m3u8` : null };
 }
@@ -148,6 +150,9 @@ async function proxyFor() {
   } catch { return null; }
 }
 const fetcher = (url, init) => net.fetch(url, init);   // мережа Chromium: системний проксі, як у браузері
+// той самий fetch, але кожен запит до Groq/Gemini записується на рахунок відео (скільки звуку, токенів, $)
+const usageLog = require('./lib/usage').create(P.usage);
+const jobFetcher = (job) => usageLog.wrap(fetcher, job.id);
 
 function track(id) {
   const r = { children: new Set(), abort: new AbortController(), stopped: false };
@@ -257,7 +262,7 @@ async function restreamBody(job, r, t, proxy, vod) {
   const height = 1080;
   const ytArgs = restream.args(yt.baseArgs(t, settings, { proxy, profile: P.profile }), { height });
   log('job', job.id, 'restream >', ytArgs.join(' ').replace(t.bin, '<bin>'), job.url);
-  const rs = restream.start({ t, ytArgs, url: job.url, workDir: wd, delay: settings.restreamDelay, settings: jobSettings(job), fetcher, key: settings.groqKey,
+  const rs = restream.start({ t, ytArgs, url: job.url, workDir: wd, delay: settings.restreamDelay, settings: jobSettings(job), fetcher: jobFetcher(job), key: settings.groqKey,
     signal: r.abort.signal, register: (c) => r.children.add(c), onLine: (l) => log('job', job.id, l), vod });
   restreams.set(job.id, rs);
   update(job, { status: 'downloading', live: true, vod: !!vod, liveEnding: false, error: null, pct: 0, rsGen: Date.now(), rsDelay: rs.plan.delay, mutedWords: 0, marks: [],
@@ -447,7 +452,7 @@ async function cleanBody(job, { renderOnly = false } = {}, r) {
       update(job, { analyzed: false });   // продовжуємо з частин, розпізнаних ще до 0.7
       try {
         const dur0 = job.duration || 0;
-        const a = await clean.analyzeFileLive({ t, fetcher, key: settings.groqKey, settings: jobSettings(job), file: job.source, workDir: wdir, signal: r.abort.signal, register,
+        const a = await clean.analyzeFileLive({ t, fetcher: jobFetcher(job), key: settings.groqKey, settings: jobSettings(job), file: job.source, workDir: wdir, signal: r.abort.signal, register,
           onWait: (s, code) => update(job, { stage: code === 429 ? tr('Ліміт безкоштовного Groq: чекаю {s} с…', { s }) : tr('Groq зайнятий, повтор через {s} с…', { s }) }),
           onUpdate: ({ hits: h, until }) => update(job, { hitCount: h.length, mutedWords: h.filter((x) => x.on).length, marks: marksFor(job, h),
             pct: dur0 && until !== Infinity ? Math.min(99, until / dur0 * 100) : job.pct, stage: until === Infinity ? '' : tr('мати перевірено до {t}', { t: fmtT(until) }) }) });
@@ -460,7 +465,7 @@ async function cleanBody(job, { renderOnly = false } = {}, r) {
       }
     } else try {
       const a = await clean.analyze({
-        t, fetcher, key: settings.groqKey, settings: jobSettings(job), file: job.source, workDir: workDir(job), signal: r.abort.signal, register,
+        t, fetcher: jobFetcher(job), key: settings.groqKey, settings: jobSettings(job), file: job.source, workDir: workDir(job), signal: r.abort.signal, register,
         onProgress: (d, n) => update(job, { pct: (d / n) * 100, stage: tr('Розпізнаю мовлення: {d} з {n} частин', { d, n }) }),
         onWait: (s, code) => update(job, { stage: code === 429 ? tr('Ліміт безкоштовного Groq: чекаю {s} с…', { s }) : tr('Groq зайнятий, повтор через {s} с…', { s }) }),
       });
@@ -702,6 +707,7 @@ H('settings:set', (patch) => {
   return settings;
 });
 H('setup:run', () => { runSetup(); return { ok: true }; });
+H('usage:summary', () => usageLog.summary());
 // трансляцію перевіряємо й запускаємо одразу, не чекаючи черги скачувань; попередня спроба забувається
 // налаштування для цього відео: мова - та, що вибрали при «Очистити» (решта - спільні й живі)
 const LANG_OK = ['auto', 'uk', 'ru', 'en'];
@@ -880,11 +886,11 @@ H('moments:find', (id, extra) => {
     ac.signal.removeEventListener('abort', onAbort);
     if (r.code !== 0 || !fs.existsSync(out)) throw new Error('ffmpeg: ' + r.lines.slice(-2).join(' '));
   };
-  shorts.findMoments({ fetcher, key: settings.geminiKey, tier: settings.geminiTier, extra, lang: I18N.lang(), job, workDir: workDir(job), cutClip,
+  shorts.findMoments({ fetcher: jobFetcher(job), key: settings.geminiKey, tier: settings.geminiTier, extra, lang: I18N.lang(), job, workDir: workDir(job), cutClip,
     signal: ac.signal, log, onProgress: (p) => send('moments:progress', { id, ...p }) })
     .then((r) => send('moments:done', { id, ok: true, ...r }))
     .catch((e) => { log('shorts', id, 'error', e.stack || e); send('moments:done', { id, ok: false, stopped: e.kind === 'abort', message: e.message }); })
-    .finally(() => shortsRuns.delete(id));
+    .finally(() => { shortsRuns.delete(id); send('job', pub(job)); });   // у списку й у вікні відео - нова сума за Gemini
   return { ok: true };
 });
 H('moments:stop', (id) => { const ac = shortsRuns.get(id); if (ac) ac.abort(); return { ok: true }; });

@@ -106,6 +106,7 @@
         <div class="tl-head" id="tlHead"></div>
       </div>
       <p class="hint" id="dStatus"></p>
+      <p class="hint cost-line" id="dCost" hidden></p>
       <div class="mom-bar" id="momBar" hidden>
         <div class="mom-head">
           <span class="mom-cat" id="momCat"></span>
@@ -171,6 +172,7 @@
     <button role="tab" data-stab="clean" class="on">Очищення</button>
     <button role="tab" data-stab="yt">YouTube</button>
     <button role="tab" data-stab="store">Сховище</button>
+    <button role="tab" data-stab="cost">Витрати</button>
     <button role="tab" data-stab="app">Програма</button>
   </div>
   <div class="drawer-body">
@@ -233,6 +235,11 @@
           <button type="button" data-v="play">Як є</button>
         </div>
         <small>«Тиша» - мат не проскочить, але інколи на кілька секунд пропадає звук. «Як є» - звук не пропадає, але те, що Groq не встиг перевірити, звучить без змін. Перемикати можна й просто під час перегляду.</small></div>
+    </section>
+    <section data-stab="cost">
+      <h3>Витрати на Groq і Gemini</h3>
+      <p class="hint">Groq на безкоштовному тарифі нічого не коштує. Тут видно, скільки це коштувало б на платному, і скільки безкоштовного ліміту вже використано.</p>
+      <div id="costBox" class="cost-box"></div>
     </section>
     <section data-stab="store">
       <h3>Сховище</h3>

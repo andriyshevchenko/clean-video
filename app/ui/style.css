@@ -31,6 +31,18 @@ button { cursor: pointer; }
 [hidden] { display: none !important; }
 .grow { flex: 1; }
 .hint { color: var(--text-2); font-size: 13px; margin: 8px 0; }
+/* витрати: підсумок у налаштуваннях */
+.cost-box { display: flex; flex-direction: column; gap: 14px; }
+.cost-svc h4 { margin: 0 0 6px; font-size: 14px; font-weight: 700; }
+.cost-svc .big { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.cost-svc .sub { color: var(--text-2); font-size: 13px; }
+.cost-lim { margin-top: 10px; display: grid; gap: 8px; }
+.cost-lim .row { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; font-size: 13px; color: var(--text-2); }
+.cost-lim .row b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+.cost-lim .meter { grid-column: 1 / -1; height: 4px; background: var(--ink-3); border-radius: 2px; overflow: hidden; }
+.cost-lim .meter i { display: block; height: 100%; background: var(--mint); }
+.cost-lim .meter i.warn { background: var(--amber); }
+.cost-lim .meter i.full { background: var(--red); }
 
 /* ---------- заголовок вікна */
 .titlebar {
