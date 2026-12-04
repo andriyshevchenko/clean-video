@@ -120,6 +120,13 @@ server.listen(0, async () => {
 
     // 6. Справжній повтор мату (8 разів «сука») - не застрягання: без зайвих запитів, усе глушиться
     assert.strictEqual(clean.findLoops(Array.from({ length: 10 }, (_, k) => ({ word: 'сука,', start: k * 0.7, end: k * 0.7 + 0.4 }))).length, 0);
+    // 7. Whisper «повторив» підказку з матами на тиші - не глушимо; справжня коротка фраза з тими ж словами лишається
+    const ws = (txt) => txt.split(' ').map((w, k) => ({ word: w, start: k, end: k + 0.5 }));
+    const left = (txt) => clean.dropPromptEcho(ws(txt)).map((x) => x.word).join(' ');
+    assert.strictEqual(left('Ну, блядь, короче. Блин, капец, писец. Да ну'), '');
+    assert.strictEqual(left('привет Сука, блять, заебал уже, блядская хуйня пока'), 'привет пока');
+    assert.strictEqual(left('ну блядь короче я пошёл, сука, блять, заебал уже'), 'ну блядь короче я пошёл, сука, блять, заебал уже');
+    assert.strictEqual(left('Та ну нахуй, бля, це піздєц.'), '');
     console.log('ALL OK');
   } catch (e) { console.error(e); process.exitCode = 1; }
   finally { server.close(); fs.rmSync(FIX, { recursive: true, force: true }); }

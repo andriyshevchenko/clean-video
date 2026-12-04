@@ -1083,7 +1083,7 @@ H('job:diag', async (id, from, to, view, uiHits, extra) => {
   const cleanErr = await cut(job.clean, 'clean_file_16k.wav', 'очищений файл ще не створено');
   // відповіді Groq для шматків, що зачіпають це місце
   let names = [];
-  // asr_* - звичайний розбір (шматки по 10 хв), live*_* - розбір ще під час завантаження
+  // asr_* - звичайний розбір (шматки по 27 с, до 0.7.19 - по 10 хв), live*_* - розбір ще під час завантаження
   try { names = fs.readdirSync(wd).filter((n) => /^(asr|live\d*)_\d+(_\d+)?(\.[\w-]+)?\.json$/.test(n)).sort(); } catch { }
   for (const n of names) {
     try {

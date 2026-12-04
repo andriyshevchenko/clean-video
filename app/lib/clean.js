@@ -9,7 +9,12 @@ const { cleanTarget } = require('./library');
 const L = require('./lang');
 const { t: tr } = require('../ui/i18n');
 
-const CHUNK = Number(process.env.CV_CHUNK) || 600;      // 10 хв ≈ 11 МБ FLAC 16 кГц моно: менше за ліміт 25 МБ безкоштовного тарифу
+// 27 с + 1 с на початку + 2 с в кінці = 30 с: рівно одне «вікно» Whisper. Довгий шматок Whisper слухає по 30 с,
+// і підказка з матами діє лише на перше вікно, а далі він підглядає у свій же текст і «пом'якшує» мати до кінця шматка.
+// Платимо за секунди звуку: +11% на перекриття. Запитів більше: 2 год ≈ 270 запитів, при ліміті 20/хв це ≥ 14 хв;
+// а безкоштовно Groq дає 7200 с звуку на годину, тож відео довше ~1 год 45 хв під кінець ще й чекатиме ліміт
+const CHUNK = Number(process.env.CV_CHUNK) || 27;
+const OLD_CHUNK = Number(process.env.CV_CHUNK) || 600;   // так різали до 0.7.19: потрібно, щоб перевести час зі старих кешів
 const OVERLAP = 2;
 const SR = 48000;
 const RAMP = 0.015;     // м'які краї приглушення, щоб не клацало
@@ -103,8 +108,8 @@ async function migrateOnce({ t, file, workDir, register, signal }) {
   const live = mt('live_0.json') > mt('asr_0.json');
   const map = (x, mid) => {
     if (live) return toPlayerTime(x, tl, tl.start, 0);
-    const k = Math.max(0, Math.floor(mid / CHUNK));
-    const from = Math.max(0, k * CHUNK - PRE);
+    const k = Math.max(0, Math.floor(mid / OLD_CHUNK));
+    const from = Math.max(0, k * OLD_CHUNK - PRE);
     return toPlayerTime(x, tl, originFor(from, tl), from);
   };
   let shift = 0;
@@ -271,6 +276,37 @@ async function fixLoops({ t, fetcher, key, flac, res, opts, register, signal }) 
   return { ...res, words, segments, loopsChecked: !retryLater, loopsFixed: loops.length - unclear.length, unclear };
 }
 
+// Whisper «соромиться» лайки: часом пише «капець» замість «пиздець» чи не пише нічого. Коли мова відома,
+// даємо підказку з матами: тоді він частіше пише їх як є. У підказці й «пристойні» замінники -
+// Whisper бачить обидві форми й не перетворює «блин» на «блядь»
+const MAT_PROMPT = {
+  // «блядь» між словами Whisper викидає як «е-е» чи «ну». Тому в підказці воно стоїть саме так, як вставне слово
+  ru: 'Ну, блядь, короче. Блин, капец, писец. Да ну нахуй, бля, это пиздец. Сука, блять, заебал уже, блядская хуйня какая-то, блядь.',
+  uk: 'Ну, блядь, коротше. Блін, капець, трясця. Та ну нахуй, бля, це піздєц. Сука, блять, заїбав уже, блядська хуйня якась, блядь.',
+};
+const matPrompt = (lang) => MAT_PROMPT[lang] || '';
+// На тиші чи музиці Whisper часом «повторює» підказку. Таке не глушимо: прибираємо 6+ слів поспіль, що йдуть
+// у підказці теж поспіль
+const promptKey = (x) => String(x || '').toLowerCase().replace(/[^\p{L}]+/gu, '');
+const PROMPT_WORDS = Object.values(MAT_PROMPT).map((p) => p.split(/\s+/).map(promptKey).filter(Boolean));
+function dropPromptEcho(words) {
+  const ws = words.map((x) => promptKey(x.word));
+  const drop = new Set();
+  for (let i = 0; i < ws.length; i++) {
+    let best = 0;
+    for (const pw of PROMPT_WORDS) {
+      for (let j = 0; j < pw.length; j++) {
+        let m = 0;
+        while (i + m < ws.length && j + m < pw.length && ws[i + m] && ws[i + m] === pw[j + m]) m++;
+        if (m > best) best = m;
+      }
+    }
+    if (best >= 6) for (let k = i; k < i + best; k++) drop.add(k);
+  }
+  return drop.size ? words.filter((_, k) => !drop.has(k)) : words;
+}
+const realWords = (r) => dropPromptEcho(L.dropHallucinations(r.words, r.segments));
+
 const PRE = 1;   // кожен шматок починається на 1 с раніше: слово на межі є в обох сусідніх шматках
 async function analyze({ t, fetcher, key, settings, file, workDir, signal, onProgress, onWait, register }) {
   if (!key) throw new Error(tr('Додайте ключ Groq у налаштуваннях.'));
@@ -279,7 +315,13 @@ async function analyze({ t, fetcher, key, settings, file, workDir, signal, onPro
   if (!info.hasAudio) throw new Error(tr('У файлі немає звукової доріжки.'));
   if (!info.duration) info.duration = await measureDuration(t, file, register);
   if (!info.duration) throw new Error(tr('Не вдалося визначити тривалість звуку у файлі.'));
-  const n = Math.max(1, Math.ceil(info.duration / CHUNK));
+  // шматки рахуємо за довжиною звукової доріжки: якщо звук коротший за відео, шматки після його кінця були б
+  // порожніми, і Groq міг би відмовити - а через один такий шматок зупинився б весь розбір
+  const ap = run(t.ffprobe, ['-v', 'error', '-select_streams', 'a:0', '-show_entries', 'stream=duration', '-of', 'csv=p=0', file]);
+  register && register(ap.child);
+  const aDur = Number(((await ap.done).lines || [])[0]);
+  const audioDur = isFinite(aDur) && aDur > 0 ? Math.min(info.duration, aDur) : info.duration;
+  const n = Math.max(1, Math.ceil(audioDur / CHUNK));   // останній шматок однаково йде до самого кінця файлу
   const model = settings.model || 'whisper-large-v3-turbo';
   const lang = settings.language || 'auto';
   const st = fs.statSync(file);
@@ -320,7 +362,7 @@ async function analyze({ t, fetcher, key, settings, file, workDir, signal, onPro
     if (sig.aborted) { fs.rmSync(flac, { force: true }); throw new groq.GroqError(tr('Зупинено'), 'abort'); }
     if (r.code) throw new Error(tr('ffmpeg не зміг витягти звук: {e}', { e: r.lines.slice(-2).join(' ') }));
     try {
-      const opts = { model, language: force || lang, prompt: settings.prompt, signal: sig, onWait };
+      const opts = { model, language: force || lang, prompt: settings.prompt || matPrompt(force || lang), signal: sig, onWait };
       const res = prior ? await fixLoops({ t, fetcher, key, flac, res: prior, opts, register, signal: sig })
         : await transcribeFit({ t, fetcher, key, flac, register, signal: sig, opts });
       const out = { ...meta, ...res };
@@ -369,7 +411,7 @@ async function analyze({ t, fetcher, key, settings, file, workDir, signal, onPro
   const words = [];
   results.forEach((r, k) => {
     const lo = k * CHUNK, hi = k === n - 1 ? Infinity : (k + 1) * CHUNK;
-    for (const wd of L.dropHallucinations(r.words, r.segments)) {
+    for (const wd of realWords(r)) {
       const s = conv(r, Number(wd.start)), e = conv(r, Number(wd.end));
       if (!isFinite(s) || !isFinite(e)) continue;
       const mid = (s + Math.max(e, s)) / 2;
@@ -386,9 +428,10 @@ async function analyze({ t, fetcher, key, settings, file, workDir, signal, onPro
 }
 
 // ---------------------------------------------------------------- пошук матів під час скачування
-// Звук приходить поступово (audio.pcm росте), тому шматки малі на початку: 20 с, 40 с, 2 хв, 4, 8, далі по 10.
-// Так перші таймкоди готові вже за кілька секунд після старту.
+// Звук приходить поступово (audio.pcm росте). Шматки по CHUNK (27 с), тож перші таймкоди готові вже за кілька секунд.
+// Якщо шматок задано довгим (CV_CHUNK у тестах): малі на початку - 20 с, 40 с, 2 хв, 4, 8, далі по CHUNK.
 function liveBounds(i) {
+  if (CHUNK <= 60) return [i * CHUNK, (i + 1) * CHUNK];   // короткі шматки однакові від початку
   const head = [0, 20, 60, 180, 420, 900];
   if (i + 1 < head.length) return [head[i], head[i + 1]];
   const k = i - (head.length - 1);
@@ -440,7 +483,7 @@ async function analyzeLive({ t, fetcher, key, settings, pcm, source, bps, workDi
     if (aborted()) { fs.rmSync(flac, { force: true }); throw new groq.GroqError(tr('Зупинено'), 'abort'); }
     if (r.code) throw new Error(tr('ffmpeg не зміг підготувати звук: {e}', { e: r.lines.slice(-2).join(' ') }));
     try {
-      const res = { ...meta, ...(await transcribeFit({ t, fetcher, key, flac, register, signal, noLoopFix: !!chunk, opts: { model, language, prompt: settings.prompt, signal, onWait, maxWait: chunk ? 10 : 60 } })) };
+      const res = { ...meta, ...(await transcribeFit({ t, fetcher, key, flac, register, signal, noLoopFix: !!chunk, opts: { model, language, prompt: settings.prompt || matPrompt(language), signal, onWait, maxWait: chunk ? 10 : 60 } })) };
       fs.writeFileSync(cache, JSON.stringify(res));
       return res;
     } finally { fs.rmSync(flac, { force: true }); }
@@ -449,7 +492,7 @@ async function analyzeLive({ t, fetcher, key, settings, pcm, source, bps, workDi
   const own = (c) => {
     if (c.words && c.wordsOf === c.res) return c.words;
     const ownHi = c.last ? Infinity : c.hi, out = [];
-    for (const wd of L.dropHallucinations(c.res.words, c.res.segments)) {
+    for (const wd of realWords(c.res)) {
       const s = c.from + Number(wd.start), e = c.from + Number(wd.end);
       if (!isFinite(s) || !isFinite(e)) continue;
       const mid = (s + Math.max(e, s)) / 2;
@@ -714,4 +757,4 @@ async function render({ t, settings, file, hits, signal, onProgress, register })
   return { out, intervals: iv };
 }
 
-module.exports = { findLoops, ALIGN, audioGaps, toPlayerTime, migrateTimeline, analyze, analyzeFileLive, analyzeLive, liveBounds, render, detect, intervals, probe, killTree };
+module.exports = { findLoops, matPrompt, dropPromptEcho, ALIGN, audioGaps, toPlayerTime, migrateTimeline, analyze, analyzeFileLive, analyzeLive, liveBounds, render, detect, intervals, probe, killTree };
