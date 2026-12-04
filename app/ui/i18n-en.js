@@ -9,6 +9,7 @@
     "Найвища якість YouTube (до 4K, AV1/VP9), файл MKV": "Highest YouTube quality (up to 4K, AV1/VP9), MKV file",
     "До 1080p, H.264, файл MP4: грає на будь-якому пристрої": "Up to 1080p, H.264, MP4 file: plays on any device",
     "До 720p, H.264, файл MP4: удвічі менше місця за 1080p": "Up to 720p, H.264, MP4 file: half the space of 1080p",
+    "До 480p, H.264, файл MP4: ще вдвічі менше місця, для повільного інтернету": "Up to 480p, H.264, MP4 file: half the space again, for slow internet",
     "Лише звукова доріжка, M4A": "Audio track only, M4A",
     "Скачати відео на комп'ютер і створити очищений файл": "Download the video to this computer and make a clean file",
     "Пошук за назвою": "Search by title",

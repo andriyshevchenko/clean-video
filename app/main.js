@@ -259,7 +259,8 @@ async function runRestream(job, t, proxy, vod = false) {
 async function restreamBody(job, r, t, proxy, vod) {
   const wd = workDir(job);
   fs.mkdirSync(wd, { recursive: true });
-  const height = 1080;
+  const q = job.quality || settings.quality;
+  const height = q === '480' ? 480 : q === '720' ? 720 : 1080;   // «Дивитися одразу» бере якість з перемикача
   const ytArgs = restream.args(yt.baseArgs(t, settings, { proxy, profile: P.profile }), { height });
   log('job', job.id, 'restream >', ytArgs.join(' ').replace(t.bin, '<bin>'), job.url);
   const rs = restream.start({ t, ytArgs, url: job.url, workDir: wd, delay: settings.restreamDelay, settings: jobSettings(job), fetcher: jobFetcher(job), key: settings.groqKey,
