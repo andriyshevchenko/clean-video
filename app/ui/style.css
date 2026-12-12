@@ -431,3 +431,23 @@ input[type="range"] { accent-color: var(--amber); width: 100%; }
 .mom-find .row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
 .mom-busy { height: 4px; border-radius: 2px; background: var(--ink-3); overflow: hidden; }
 .mom-busy i { display: block; width: 0; height: 100%; background: var(--text-2); transition: width .3s; }
+
+/* транскрипти каналів */
+.chan { max-width: 1040px; margin: 8px auto 0; }
+.chan-form { margin-top: 6px; }
+.chan-form select { background: var(--ink-2); border: 1px solid var(--line); border-radius: 10px; color: var(--text); padding: 0 10px; font: inherit; font-size: 14px; }
+.chan-opts { margin-top: 12px; }
+.chan-dir { color: var(--text-3); font-size: 13px; max-width: 55%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chan-note { color: var(--text-3); font-size: 13px; line-height: 1.5; margin: 10px 0 0; max-width: 78ch; }
+#chanList { margin-top: 22px; display: grid; gap: 14px; }
+.chan-card { border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; background: var(--ink-2); }
+.chan-top { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.chan-top b { font-family: var(--display); font-weight: 500; font-size: 16px; }
+.chan-st { color: var(--text-2); font-size: 13px; }
+.chan-card[data-status="error"] .chan-st { color: #e08a7a; }
+.chan-card[data-status="running"] .bar i, .chan-card[data-status="listing"] .bar i { background: var(--amber); }
+.chan-meta, .chan-cur { color: var(--text-3); font-size: 13px; margin-top: 8px; }
+.chan-cur b { color: var(--text-2); font-weight: 500; }
+.chan-card details { margin-top: 8px; font-size: 13px; color: var(--text-2); }
+.chan-card details li { margin: 4px 0; }
+.chan-card details small { color: var(--text-3); }

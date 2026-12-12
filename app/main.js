@@ -13,6 +13,8 @@ const tr = I18N.t;
 const updater = require('./lib/updater');
 const restream = require('./lib/restream');
 const { zipAsync } = require('./lib/zip');
+const channel = require('./lib/channel');
+const speakers = require('./lib/speakers');
 
 // ---------------------------------------------------------------- папки: спільна папка даних для всіх копій програми
 const os = require('os');
@@ -23,6 +25,7 @@ const HOME = process.env.CV_HOME || path.join(os.homedir(), '.cleanvideo');
 const P = {
   settings: path.join(HOME, 'settings.json'),
   jobs: path.join(HOME, 'work', 'jobs.json'),
+  chans: path.join(HOME, 'work', 'channels.json'),   // «Транскрипти каналу»
   work: path.join(HOME, 'work'),
   thumbs: path.join(HOME, 'work', 'thumbs'),
   log: path.join(HOME, 'log.txt'),
@@ -66,6 +69,7 @@ const DEFAULTS = {
   careful: true, pot: true, proxy: '', autoClean: true,
   mild: false, customWords: '', padBefore: 60, padAfter: 60, replaceWith: 'silence', cleanFormat: 'mp4', phoneCompat: false,
   restreamDelay: 30, uncheckedAudio: 'mute', channels: [],
+  chanLang: 'auto', chanSpeakers: false, chanDir: '',   // «Транскрипти каналу»: останній вибір у формі
   uiLang: '',   // порожньо: за мовою Windows
 };
 let settings = { ...DEFAULTS };
@@ -1184,6 +1188,103 @@ H('yt:feed', async ({ channelUrl, force } = {}) => {
   feedCache.set(key, { at: Date.now(), items });
   return { ok: true, items, at: Date.now() };
 });
+// ---------------------------------------------------------------- транскрипти каналу
+// Канал - окреме завдання: йде годинами чи днями (ліміт Groq), тож живе поруч зі списком відео, а не в ньому.
+let chans = [];
+try { chans = JSON.parse(fs.readFileSync(P.chans, 'utf8')); } catch { }
+for (const c of chans) if (['listing', 'running', 'waiting'].includes(c.status)) { c.status = 'stopped'; c.wait = null; c.current = null; }
+const saveChans = () => { try { writeAtomic(P.chans, JSON.stringify(chans, null, 1)); } catch { } };
+let chanSaveT = null;
+function chanUpdate(c, patch) {
+  Object.assign(c, patch);
+  send('chan', c);
+  clearTimeout(chanSaveT); chanSaveT = setTimeout(saveChans, 500);
+}
+const CHAN_LANGS = ['auto', ...LANG_OK.filter((l) => l !== 'auto')];
+H('chan:list', () => ({ ok: true, list: chans, speakersSupported: speakers.supported(), speakersReady: speakers.ready(HOME),
+  defaultDir: settings.chanDir || path.join(settings.outDir, tr('Транскрипти')) }));
+H('chan:start', ({ url, lang, speakers: spk, dir } = {}) => {
+  const ch = channel.parseChannel(url);
+  if (!ch) return { ok: false, message: tr('Це не посилання на канал YouTube. Приклад: https://www.youtube.com/@назва') };
+  if (!settings.groqKey) return { ok: false, message: tr('Спершу додайте ключ Groq у налаштуваннях.') };
+  if (!tools.status(HOME).core) return { ok: false, message: tr('Інструменти ще завантажуються.') };
+  if (spk && !speakers.supported()) return { ok: false, message: tr('Визначення спікерів працює лише на 64-бітній Windows.') };
+  const rootDir = String(dir || '').trim() || path.join(settings.outDir, tr('Транскрипти'));
+  const root = path.join(rootDir, ch.slug);
+  settings.chanLang = CHAN_LANGS.includes(lang) ? lang : 'auto'; settings.chanSpeakers = !!spk; settings.chanDir = rootDir; saveSettings();
+  const same = (a, b) => library.norm(path.resolve(a)) === library.norm(path.resolve(b));   // на Windows регістр і «/» в кінці не важать
+  let c = chans.find((x) => same(x.root, root));
+  if (c && running.has(c.id)) return { ok: false, message: tr('Цей канал уже обробляється.') };
+  if (!c) { c = { id: 'ch' + newId(), createdAt: Date.now() }; chans.unshift(c); }
+  // ті самі налаштування для всього каналу: повторний запуск з іншими - нові застосуються до ще не готових відео
+  Object.assign(c, { url: ch.base, slug: ch.slug, root, lang: settings.chanLang, speakers: !!spk, status: 'listing', error: null, wait: null, current: null });
+  runChan(c);
+  return { ok: true, id: c.id };
+});
+H('chan:resume', (id) => {
+  const c = chans.find((x) => x.id === id);
+  if (!c) return { ok: false };
+  if (running.has(c.id)) return { ok: true };
+  if (!settings.groqKey) return { ok: false, message: tr('Спершу додайте ключ Groq у налаштуваннях.') };
+  if (!tools.status(HOME).core) return { ok: false, message: tr('Інструменти ще завантажуються.') };
+  if (c.speakers && !speakers.supported()) return { ok: false, message: tr('Визначення спікерів працює лише на 64-бітній Windows.') };
+  chanUpdate(c, { status: 'listing', error: null, wait: null });
+  runChan(c);
+  return { ok: true };
+});
+H('chan:stop', (id) => {
+  const r = running.get(id);
+  if (r) { r.stopped = true; r.abort.abort(); for (const k of r.children) killTree(k); }
+  return { ok: true };
+});
+H('chan:remove', (id) => {   // лише зі списку: файли на диску лишаються
+  const r = running.get(id);
+  if (r) { r.stopped = true; r.abort.abort(); for (const k of r.children) killTree(k); }
+  chans = chans.filter((x) => x.id !== id);
+  saveChans();
+  return { ok: true };
+});
+H('chan:open', (id) => {
+  const c = chans.find((x) => x.id === id);
+  if (!c) return { ok: false };
+  fs.mkdirSync(c.root, { recursive: true });
+  shell.openPath(c.root);
+  return { ok: true };
+});
+async function runChan(c) {
+  const r = track(c.id);
+  const t = tp();
+  let lastSend = 0;
+  const ctx = {
+    t, ffmpeg: t.ffmpeg, key: settings.groqKey, fetcher: usageLog.wrap(fetcher, c.id), home: HOME,
+    root: c.root, url: c.url, base: c.url, lang: c.lang, speakers: c.speakers,
+    signal: r.abort.signal, register: (k) => r.children.add(k), log: (...a) => log('chan', c.id, ...a),
+    listArgs: (u) => yt.chanListArgs(t, settings, ctx.yctx, u),
+    audioArgs: (u, dir, skip) => yt.chanAudioArgs(t, settings, ctx.yctx, u, dir, skip),
+    state: (p) => chanUpdate(c, { ...p, status: 'running', wait: null }),
+    stage: (v, kind, extra = {}) => {
+      const now = Date.now();
+      if (kind === c.current?.stage && now - lastSend < 400) return;   // прогрес не частіше ніж 2-3 рази на секунду
+      lastSend = now;
+      chanUpdate(c, { status: 'running', wait: null, current: { vid: v.vid, title: v.title || c.current?.title || v.vid, stage: kind, ...extra } });
+    },
+    onWait: (sec, kind) => chanUpdate(c, { status: 'waiting', wait: { until: Date.now() + sec * 1000, kind } }),
+  };
+  try {
+    ctx.yctx = { proxy: await proxyFor(), profile: P.profile };
+    if (c.speakers && !speakers.ready(HOME)) {
+      chanUpdate(c, { current: { stage: 'speakers-dl', pct: 0 } });
+      await speakers.ensure(fetcher, HOME, { signal: r.abort.signal, onProgress: (got, total) => chanUpdate(c, { current: { stage: 'speakers-dl', pct: Math.min(100, Math.round(got / total * 100)) } }) });
+    }
+    const st = await channel.runChannel(ctx);
+    log('chan', c.id, 'finished', JSON.stringify({ total: st.total, done: st.done, skipped: st.skipped, failed: st.failed.length }));
+    chanUpdate(c, { status: 'done', current: null, wait: null, finishedAt: Date.now() });
+  } catch (e) {
+    if (r.stopped || e instanceof channel.Stop) chanUpdate(c, { status: 'stopped', current: null, wait: null });
+    else { log('chan', c.id, 'error', e.stack || e); chanUpdate(c, { status: 'error', error: String(e.message || e), current: null, wait: null }); }
+  } finally { untrack(c.id, r); saveChans(); }
+}
+
 H('library:sync', () => syncLibrary().then(() => ({ ok: true })));
 H('storage', () => { refreshStorage(); return storage; });
 H('open-folder', (which) => shell.openPath(which === 'data' ? HOME : settings.outDir));
@@ -1267,5 +1368,5 @@ if (gotLock) app.whenReady().then(() => {
 function stopAll() { for (const r of running.values()) { r.stopped = true; r.abort.abort(); for (const c of r.children) killTree(c); } }
 app.on('window-all-closed', () => app.quit());
 // і при закритті вікна, і при встановленні оновлення (quitAndInstall не викликає window-all-closed)
-app.on('before-quit', () => { stopAll(); clearTimeout(saveTimer); saveJobs(); });
+app.on('before-quit', () => { stopAll(); clearTimeout(saveTimer); saveJobs(); for (const c of chans) if (['listing', 'running', 'waiting'].includes(c.status)) { c.status = 'stopped'; c.wait = null; c.current = null; } saveChans(); });
 process.on('uncaughtException', (e) => { log('uncaught', e.stack || e); });

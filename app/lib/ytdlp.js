@@ -57,6 +57,20 @@ function feedArgs(t, s, ctx, url, max) {
     '--', url]);
 }
 
+// «Транскрипти каналу»: увесь список вкладки каналу (без ліміту), лише id/назва/тривалість/статус
+function chanListArgs(t, s, ctx, url) {
+  return baseArgs(t, s, ctx).concat(['--flat-playlist', '--ignore-errors',
+    '--print', 'CVLIST\t%(id)s\t%(title)s\t%(duration)s\t%(live_status)s\t%(availability)s', '--', url]);
+}
+// звук в оригіналі (без перекодування) + метадані одним рядком JSON. skip: звук уже є, потрібні лише метадані
+function chanAudioArgs(t, s, ctx, url, dir, skip) {
+  const meta = 'CVMETA\t%(.{id,title,description,channel,channel_id,upload_date,duration,webpage_url,live_status})j';
+  // трансляції, що йдуть зараз, і прем'єри не качаємо: був би неповний запис
+  const a = baseArgs(t, s, ctx).concat(['-f', 'ba/b', '-o', path.join(dir, 'audio.%(ext)s'), '--match-filter', 'live_status!=is_live & live_status!=is_upcoming']);
+  if (skip) return a.concat(['--skip-download', '-O', meta, '--', url]);
+  return a.concat(['--no-simulate', '--no-quiet', '-O', 'before_dl:' + meta, '-O', 'after_move:CVFILE\t%(filepath)s', '--', url]);
+}
+
 function loginArgs(t, s, ctx) {
   return baseArgs(t, s, ctx).concat(['--flat-playlist', '-I', '1', '--print', 'id', ':ytsubs']);
 }
@@ -108,4 +122,4 @@ async function netDiag(lines) {
   return out;
 }
 
-module.exports = { downloadArgs, checkArgs, loginArgs, probeArgs, feedArgs, baseArgs, parseProgress, explain, netDiag };
+module.exports = { downloadArgs, checkArgs, loginArgs, chanListArgs, chanAudioArgs, probeArgs, feedArgs, baseArgs, parseProgress, explain, netDiag };

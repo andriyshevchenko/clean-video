@@ -1043,12 +1043,104 @@ function ago(ts) {
 }
 function showView(v) {
   $$('.lib-tabs button').forEach((b) => b.classList.toggle('on', b.dataset.view === v));
-  const subs = v === 'subs';
-  $('#subs').hidden = !subs; $('#subsRefresh').hidden = !subs;
-  $('#jobs').hidden = subs; $('#search').hidden = subs; $('#libFolder').hidden = subs;
+  const subs = v === 'subs', chan = v === 'chan';
+  $('#subs').hidden = !subs; $('#subsRefresh').hidden = !subs; $('#chanView').hidden = !chan;
+  $('#jobs').hidden = subs || chan; $('#search').hidden = subs || chan; $('#libFolder').hidden = subs || chan;
   if (subs) { $('#empty').hidden = true; if (!SUBS.items.length && !SUBS.loading) loadFeed(); renderChips(); }
+  else if (chan) { $('#empty').hidden = true; loadChans(); }
   else renderJobs();
 }
+
+// ---------------------------------------------------------------- транскрипти каналів
+const CH = { list: new Map(), dir: '', loaded: false };
+async function loadChans() {
+  const r = await api.call('chan:list');
+  if (!r || !r.ok) return;
+  CH.list = new Map(r.list.map((c) => [c.id, c]));
+  if (!CH.loaded) {
+    CH.loaded = true;
+    CH.dir = r.defaultDir;
+    $('#chanLang').value = S.settings.chanLang || 'auto';
+    $('#chanSpk').checked = !!S.settings.chanSpeakers && r.speakersSupported;
+    $('#chanSpk').disabled = !r.speakersSupported;
+    if (!r.speakersSupported) $('#chanSpkRow').title = tr('Визначення спікерів працює лише на 64-бітній Windows.');
+    else if (!r.speakersReady) $('#chanSpkRow').title = tr('Першого разу програма скачає модуль спікерів (~42 МБ).');
+  }
+  renderChanDir();
+  renderChans();
+}
+function renderChanDir() { $('#chanDir').textContent = CH.dir; $('#chanDir').title = CH.dir; }
+const clock = (ms) => new Date(ms).toLocaleTimeString({ uk: 'uk-UA', ru: 'ru-RU', en: 'en-GB' }[I18N.lang()], { hour: '2-digit', minute: '2-digit' });
+function chanStatus(c) {
+  if (c.status === 'listing') return tr('Отримую список відео…');
+  if (c.status === 'waiting' && c.wait) {
+    const left = Math.max(0, Math.round((c.wait.until - Date.now()) / 1000));
+    if (c.wait.kind === 'quota') return tr('Денний ліміт Groq вичерпано. Перевірю знову о {t}', { t: clock(c.wait.until) });
+    if (c.wait.kind === 'network' || c.wait.kind === 'retry') return tr('Немає зв\'язку з Groq. Повторю за {s} с', { s: left });
+    return tr('Чекаю ліміт Groq: {s} с', { s: left });
+  }
+  const cur = c.current || {};
+  if (c.status === 'running') {
+    if (cur.stage === 'speakers-dl') return tr('Скачую модуль спікерів: {p}%', { p: cur.pct || 0 });
+    if (cur.stage === 'audio') return tr('Скачую звук: {p}%', { p: Math.round(cur.pct || 0) });
+    if (cur.stage === 'scan') return tr('Шукаю паузи');
+    if (cur.stage === 'lang') return tr('Визначаю мову');
+    if (cur.stage === 'asr') return tr('Розпізнаю: {a} з {b} шматків', { a: cur.done || 0, b: cur.total || 0 });
+    if (cur.stage === 'speakers') return tr('Визначаю спікерів');
+    return tr('Працюю…');
+  }
+  if (c.status === 'stopped') return tr('Зупинено. Натисніть «Продовжити»: готове не робитиметься вдруге.');
+  if (c.status === 'done') return tr('Готово');
+  if (c.status === 'error') return c.error || tr('Помилка');
+  return '';
+}
+function renderChans() {
+  const el = $('#chanList');
+  const list = [...CH.list.values()].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  el.innerHTML = list.map((c) => {
+    const busy = ['listing', 'running', 'waiting'].includes(c.status);
+    const fin = (c.done || 0) + (c.skipped || 0);
+    const handled = fin + (c.nFailed || 0) + (c.live || 0);
+    const pct = c.total ? Math.round(handled / c.total * 100) : 0;
+    const langName = { auto: tr('визначати'), uk: 'Українська', ru: 'Русский', en: 'English' }[c.lang] || c.lang;
+    const meta = [c.total != null ? tr('Готово {a} з {b}', { a: fin, b: c.total }) : null,
+      c.nFailed ? tr('з помилкою: {n}', { n: c.nFailed }) : null,
+      c.live ? tr('ще не записані трансляції: {n}', { n: c.live }) : null,
+      tr('мова: {l}', { l: langName }), c.speakers ? tr('зі спікерами') : null].filter(Boolean).join(', ');
+    const cur = busy && c.current && c.current.vid ? `<div class="chan-cur">${tr('Зараз:')} <b>${esc(c.current.title || c.current.vid)}</b></div>` : '';
+    const fails = (c.failed || []).length ? `<details><summary>${tr('Відео з помилкою')}</summary><ul>${c.failed.map((f) => `<li>${esc(f.title)} <small>(${esc(f.vid)})</small><br><small>${esc(f.error)}</small></li>`).join('')}</ul></details>` : '';
+    return `<div class="chan-card" data-id="${esc(c.id)}" data-status="${esc(c.status)}">
+      <div class="chan-top"><b>${esc(c.slug)}</b><span class="chan-st">${esc(chanStatus(c))}</span><span class="grow"></span>
+        ${busy ? `<button class="ghost" data-ca="stop">${tr('Зупинити')}</button>` : `<button class="ghost" data-ca="resume">${c.status === 'done' ? tr('Перевірити нові відео') : tr('Продовжити')}</button>`}
+        <button class="link" data-ca="open">${tr('Відкрити папку')}</button>
+        ${busy ? '' : `<button class="link" data-ca="remove" title="${esc(tr('Прибрати зі списку. Файли на диску лишаться.'))}">${tr('Прибрати')}</button>`}</div>
+      <div class="bar"><i style="width:${pct}%"></i></div>
+      <div class="chan-meta">${esc(meta)}</div>${cur}${fails}</div>`;
+  }).join('');
+}
+setInterval(() => { if (!$('#chanView').hidden && [...CH.list.values()].some((c) => c.status === 'waiting')) renderChans(); }, 1000);
+api.on('chan', (c) => { CH.list.set(c.id, c); if (!$('#chanView').hidden) renderChans(); });
+$('#chanForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const url = $('#chanUrl').value.trim();
+  if (!url) { $('#chanUrl').focus(); return; }
+  const r = await api.call('chan:start', { url, lang: $('#chanLang').value, speakers: $('#chanSpk').checked, dir: CH.dir });
+  if (!r.ok) { toast(r.message, 'bad'); return; }
+  $('#chanUrl').value = '';
+  loadChans();
+});
+$('#chanDir').addEventListener('click', async () => {
+  const d = await api.call('pick-folder');
+  if (d) { CH.dir = d; renderChanDir(); }
+});
+$('#chanList').addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-ca]');
+  if (!b) return;
+  const id = b.closest('.chan-card').dataset.id, a = b.dataset.ca;
+  const r = await api.call('chan:' + a, id);
+  if (r && r.ok === false && r.message) toast(r.message, 'bad');
+  if (a === 'remove') { CH.list.delete(id); renderChans(); }
+});
 let feedReq = 0;
 async function loadFeed(force) {
   const my = ++feedReq;
