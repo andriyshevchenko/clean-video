@@ -64,12 +64,14 @@ if (app.isPackaged && !process.env.CV_HOME) {
 
 const DEFAULTS = {
   groqKey: '', model: 'whisper-large-v3-turbo', language: 'auto', prompt: '',
+  asrUrl: 'https://api.groq.com/openai/v1',   // сервіс розпізнавання (протокол OpenAI); ключ - у groqKey, модель - у model
+  asrKeys: {},   // ключі інших сервісів: при перемиканні сервісу ключ підставляється свій
   geminiKey: '', geminiTier: 'pro', geminiChecks: 12,   // пошук моментів для шортсів
   account: 'firefox', cookiesFile: '', quality: 'max', outDir: path.join(app.getPath('videos'), 'YouTube'),
   careful: true, pot: true, proxy: '', autoClean: true,
   mild: false, customWords: '', padBefore: 60, padAfter: 60, replaceWith: 'silence', cleanFormat: 'mp4', phoneCompat: false,
   restreamDelay: 30, uncheckedAudio: 'mute', channels: [],
-  chanLang: 'auto', chanSpeakers: false, chanDir: '',   // «Транскрипти каналу»: останній вибір у формі
+  chanLang: 'auto', chanSpeakers: false, chanDir: '', chanKeepAudio: false,   // «Транскрипти каналу»: останній вибір у формі
   uiLang: '',   // порожньо: за мовою Windows
 };
 let settings = { ...DEFAULTS };
@@ -83,6 +85,15 @@ try {
   // до 0.5 програма була лише українською - для тих, хто вже користується, так і лишаємо
   if (!('uiLang' in saved)) settings.uiLang = 'uk';
 } catch { }
+// адреса сервісу розпізнавання: https; http - лише для свого сервера в локальній мережі (ключ не йде відкритим в інтернет)
+function okAsrUrl(u) {
+  let x;
+  try { x = new URL(String(u || '').trim()); } catch { return false; }
+  if (x.protocol === 'https:') return true;
+  return x.protocol === 'http:' && /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[::1\]$)|\.local$/.test(x.hostname);
+}
+if (!okAsrUrl(settings.asrUrl)) settings.asrUrl = DEFAULTS.asrUrl;
+groq.setBase(settings.asrUrl);
 // мова потрібна вже тут (повідомлення при завантаженні списку); мову Windows уточнимо, коли програма буде готова
 I18N.setLang(settings.uiLang || 'uk');
 // запис через тимчасовий файл: збій посеред запису не зітре ключ чи список
@@ -267,7 +278,7 @@ async function restreamBody(job, r, t, proxy, vod) {
   const height = q === '480' ? 480 : q === '720' ? 720 : 1080;   // «Дивитися одразу» бере якість з перемикача
   const ytArgs = restream.args(yt.baseArgs(t, settings, { proxy, profile: P.profile }), { height });
   log('job', job.id, 'restream >', ytArgs.join(' ').replace(t.bin, '<bin>'), job.url);
-  const rs = restream.start({ t, ytArgs, url: job.url, workDir: wd, delay: settings.restreamDelay, settings: jobSettings(job), fetcher: jobFetcher(job), key: settings.groqKey,
+  const rs = restream.start({ t, ytArgs, url: job.url, workDir: wd, delay: settings.restreamDelay, settings: jobSettings(job), fetcher: jobFetcher(job), key: groq.cred(settings.groqKey),
     signal: r.abort.signal, register: (c) => r.children.add(c), onLine: (l) => log('job', job.id, l), vod });
   restreams.set(job.id, rs);
   update(job, { status: 'downloading', live: true, vod: !!vod, liveEnding: false, error: null, pct: 0, rsGen: Date.now(), rsDelay: rs.plan.delay, mutedWords: 0, marks: [],
@@ -279,7 +290,7 @@ async function restreamBody(job, r, t, proxy, vod) {
       // звичайне відео: скільки вже перевірено (стільки й можна дивитися)
       const ok = s.until === -1 ? s.ingest : Math.max(0, s.until);
       const parts = [job.duration ? tr('Перевірено {a} з {b}', { a: fmtT(ok), b: fmtT(job.duration) }) : tr('Перевірено {a}', { a: fmtT(ok) })];
-      if (s.waiting && Date.now() - s.waiting.at < ((s.waiting.s || 0) + 15) * 1000) parts.push(s.waiting.code === 429 ? tr('ліміт Groq, чекаю') : tr('Groq не відповідає, чекаю'));
+      if (s.waiting && Date.now() - s.waiting.at < ((s.waiting.s || 0) + 15) * 1000) parts.push(s.waiting.code === 429 ? tr('ліміт сервісу розпізнавання, чекаю') : tr('сервіс розпізнавання не відповідає, чекаю'));
       else if (s.analysisError) parts.push(tr('пошук матів перезапускається'));
       parts.push(tr('приглушено слів: {n}', { n: s.muted }));
       update(job, { stage: parts.join(', '), mutedWords: s.muted, pct: job.duration ? Math.min(100, ok / job.duration * 100) : 0, liveEnding: false });
@@ -288,8 +299,8 @@ async function restreamBody(job, r, t, proxy, vod) {
     const parts = [tr('Трансляція: затримка {d} с, записано {a}', { d: rs.plan.delay, a: fmtT(s.ingest) })];
     if (s.waiting && Date.now() - s.waiting.at < ((s.waiting.s || 0) + 15) * 1000) {
       const asIs = settings.uncheckedAudio === 'play';
-      parts.push(s.waiting.code === 429 ? (asIs ? tr('ліміт Groq, неперевірене звучить як є') : tr('ліміт Groq, неперевірене йде без звуку'))
-        : (asIs ? tr('Groq не відповідає, неперевірене звучить як є') : tr('Groq не відповідає, неперевірене йде без звуку')));
+      parts.push(s.waiting.code === 429 ? (asIs ? tr('ліміт сервісу розпізнавання, неперевірене звучить як є') : tr('ліміт сервісу розпізнавання, неперевірене йде без звуку'))
+        : (asIs ? tr('сервіс розпізнавання не відповідає, неперевірене звучить як є') : tr('сервіс розпізнавання не відповідає, неперевірене йде без звуку')));
     }
     else if (s.analysisError) parts.push(tr('пошук матів перезапускається'));
     parts.push(tr('приглушено слів: {n}', { n: s.muted }));
@@ -350,7 +361,7 @@ async function downloadBody(job, r) {
     update(job, { vid, title, thumb: thumb !== 'NA' ? thumb : null, duration: liveSt === 'is_live' ? 0 : Number(dur) || 0 });
     log('job', job.id, 'watch probe', liveSt);
     if (liveSt === 'is_upcoming') return update(job, { status: 'error', error: tr('Трансляція ще не почалася. Натисніть «Повторити», коли вона почнеться.'), stage: '' });
-    if (!settings.groqKey) return update(job, { status: 'error', error: tr('Спершу додайте ключ Groq у налаштуваннях.'), stage: '' });
+    if (!settings.groqKey) return update(job, { status: 'error', error: tr('Спершу додайте ключ розпізнавання мовлення в налаштуваннях.'), stage: '' });
     // окремо від черги, щоб інші скачування не чекали (трансляція може йти годинами)
     runRestream(job, t, proxy, liveSt !== 'is_live');
     return;
@@ -457,7 +468,7 @@ async function cleanBody(job, { renderOnly = false } = {}, r) {
       update(job, { analyzed: false });   // продовжуємо з частин, розпізнаних ще до 0.7
       try {
         const dur0 = job.duration || 0;
-        const a = await clean.analyzeFileLive({ t, fetcher: jobFetcher(job), key: settings.groqKey, settings: jobSettings(job), file: job.source, workDir: wdir, signal: r.abort.signal, register,
+        const a = await clean.analyzeFileLive({ t, fetcher: jobFetcher(job), key: groq.cred(settings.groqKey), settings: jobSettings(job), file: job.source, workDir: wdir, signal: r.abort.signal, register,
           onWait: (s, code) => update(job, { stage: code === 429 ? tr('Ліміт безкоштовного Groq: чекаю {s} с…', { s }) : tr('Groq зайнятий, повтор через {s} с…', { s }) }),
           onUpdate: ({ hits: h, until }) => update(job, { hitCount: h.length, mutedWords: h.filter((x) => x.on).length, marks: marksFor(job, h),
             pct: dur0 && until !== Infinity ? Math.min(99, until / dur0 * 100) : job.pct, stage: until === Infinity ? '' : tr('мати перевірено до {t}', { t: fmtT(until) }) }) });
@@ -470,7 +481,7 @@ async function cleanBody(job, { renderOnly = false } = {}, r) {
       }
     } else try {
       const a = await clean.analyze({
-        t, fetcher: jobFetcher(job), key: settings.groqKey, settings: jobSettings(job), file: job.source, workDir: workDir(job), signal: r.abort.signal, register,
+        t, fetcher: jobFetcher(job), key: groq.cred(settings.groqKey), settings: jobSettings(job), file: job.source, workDir: workDir(job), signal: r.abort.signal, register,
         onProgress: (d, n) => update(job, { pct: (d / n) * 100, stage: tr('Розпізнаю мовлення: {d} з {n} частин', { d, n }) }),
         onWait: (s, code) => update(job, { stage: code === 429 ? tr('Ліміт безкоштовного Groq: чекаю {s} с…', { s }) : tr('Groq зайнятий, повтор через {s} с…', { s }) }),
       });
@@ -705,6 +716,14 @@ H('state', () => ({ uiLang: I18N.lang(), settings, jobs: jobs.map(pub), tools: t
 H('settings:set', (patch) => {
   const before = { ...settings };
   for (const k of Object.keys(patch || {})) if (k in DEFAULTS) settings[k] = patch[k];
+  if (!okAsrUrl(settings.asrUrl)) { settings.asrUrl = DEFAULTS.asrUrl; settings.model = DEFAULTS.model; }
+  // свій ключ для кожного сервісу: ключ Groq не має піти в DeepInfra, коли перемкнули сервіс
+  if (before.asrUrl !== settings.asrUrl && !('groqKey' in (patch || {}))) {
+    settings.asrKeys = { ...(settings.asrKeys || {}), [before.asrUrl]: before.groqKey };
+    settings.groqKey = settings.asrKeys[settings.asrUrl] || '';
+  } else settings.asrKeys = { ...(settings.asrKeys || {}), [settings.asrUrl]: settings.groqKey };
+  if (!String(settings.model || '').trim()) settings.model = ((groq.preset(settings.asrUrl) || {}).models || [DEFAULTS.model])[0];
+  groq.setBase(settings.asrUrl);
   saveSettings();
   if (before.uiLang !== settings.uiLang) { applyLang(); if (win) win.webContents.reload(); }   // reload з самої сторінки блокує will-navigate
   if (['account', 'cookiesFile'].some((k) => before[k] !== settings[k])) checkLogin();
@@ -734,6 +753,7 @@ function jobSettings(job) {
   if (!job) return settings;
   const s = Object.create(settings);   // читання решти ключів іде в settings, тож зміни налаштувань діють і тут
   s.language = jobLang(job);
+  s.model = settings.model;   // модель - як і сервіс (groq.cred) - фіксуємо на старті: зміна сервісу не ламає завдання, що вже йде
   return s;
 }
 function startWatch(job) {
@@ -753,7 +773,7 @@ H('job:add-url', ({ url, quality, autoClean, liveFromStart, waitLive, watch, lan
   // ця трансляція вже була в списку (зупинена, закінчилась, помилка) - запускаємо її ж знову
   const oldWatch = watch && same.find((j) => j.watch && !running.has(j.id));
   if (oldWatch) {
-    if (!settings.groqKey) return { ok: false, message: tr('Спершу додайте ключ Groq у налаштуваннях.') };
+    if (!settings.groqKey) return { ok: false, message: tr('Спершу додайте ключ розпізнавання мовлення в налаштуваннях.') };
     // звичайне відео, перевірене до кінця щойно: просто відкриваємо його знову (без повторного скачування й Groq)
     if (oldWatch.vod && restreams.has(oldWatch.id) && oldWatch.status === 'stopped' && (!okLang(lang) || lang === oldWatch.lang)) return { ok: true, id: oldWatch.id, existing: true };
     if (okLang(lang)) oldWatch.lang = lang;
@@ -761,7 +781,7 @@ H('job:add-url', ({ url, quality, autoClean, liveFromStart, waitLive, watch, lan
     return { ok: true, id: oldWatch.id };
   }
   if (busyOne) return { ok: false, message: tr('Це відео вже в черзі.') };
-  if (watch && !settings.groqKey) return { ok: false, message: tr('Спершу додайте ключ Groq у налаштуваннях.') };
+  if (watch && !settings.groqKey) return { ok: false, message: tr('Спершу додайте ключ розпізнавання мовлення в налаштуваннях.') };
   const job = watch
     ? { id: newId(), kind: 'yt', url, title: url, watch: true, lang: okLang(lang) || undefined, status: 'queued', stage: tr('У черзі'), pct: 0, createdAt: Date.now() }
     : { id: newId(), kind: 'yt', url, title: url, quality: quality || settings.quality, autoClean: !!autoClean, lang: okLang(lang) || undefined,
@@ -800,7 +820,7 @@ H('job:add-files', async (files, lang) => {
 H('job:clean', (id, lang) => {
   const job = jobs.find((j) => j.id === id);
   if (!job) return { ok: false };
-  if (!settings.groqKey) return { ok: false, message: tr('Спершу додайте ключ Groq у налаштуваннях.') };
+  if (!settings.groqKey) return { ok: false, message: tr('Спершу додайте ключ розпізнавання мовлення в налаштуваннях.') };
   // поки питали мову, відео могло вже піти в роботу (автоочищення після скачування)
   if (running.has(id) || ['downloading', 'analyzing', 'rendering'].includes(job.status)) return { ok: false, message: tr('Зачекайте завершення поточної обробки.') };
   update(job, { status: 'waiting', stage: tr('Чекає на очищення'), error: null, ...(okLang(lang) ? { lang } : {}) });
@@ -814,7 +834,7 @@ H('job:retry', (id) => {
   if (job.watch) startWatch(job);
   else if (job.kind === 'yt' && !(job.source && fs.existsSync(job.source))) { update(job, { status: 'queued', stage: tr('У черзі'), error: null }); enqueue('dl', id); }
   else {
-    if (!settings.groqKey) return { ok: false, message: tr('Спершу додайте ключ Groq у налаштуваннях.') };
+    if (!settings.groqKey) return { ok: false, message: tr('Спершу додайте ключ розпізнавання мовлення в налаштуваннях.') };
     update(job, { status: 'waiting', stage: tr('Чекає на очищення'), error: null }); enqueue('clean', id);
   }
   return { ok: true };
@@ -959,7 +979,9 @@ H('yt:update', async () => {
   log('update', res.lines.join(' | '));
   return { ok: res.code === 0, message: res.code === 0 ? (res.lines.find((l) => /up to date|Updated/i.test(l)) || tr('yt-dlp оновлено.')) : yt.explain(res.lines, res.code) };
 });
-H('groq:verify', (key) => groq.verifyKey(fetcher, key || settings.groqKey));
+// «Перевірити»: ключ + чи повертає сервіс час кожного слова (на короткій фразі англійською, ~3 с)
+H('groq:verify', (key) => groq.verifyKey(fetcher, key || settings.groqKey, { model: settings.model, sample: path.join(__dirname, 'assets', 'asr-check.flac') }));
+H('asr:presets', () => ({ presets: groq.PRESETS, current: Object.keys(groq.PRESETS).find((k) => groq.PRESETS[k] === groq.preset(settings.asrUrl)) || 'custom' }));
 H('pick-folder', async () => {
   const r = await dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'], defaultPath: settings.outDir });
   return r.canceled ? null : r.filePaths[0];
@@ -1203,21 +1225,21 @@ function chanUpdate(c, patch) {
 const CHAN_LANGS = ['auto', ...LANG_OK.filter((l) => l !== 'auto')];
 H('chan:list', () => ({ ok: true, list: chans, speakersSupported: speakers.supported(), speakersReady: speakers.ready(HOME),
   defaultDir: settings.chanDir || path.join(settings.outDir, tr('Транскрипти')) }));
-H('chan:start', ({ url, lang, speakers: spk, dir } = {}) => {
+H('chan:start', ({ url, lang, speakers: spk, dir, keepAudio } = {}) => {
   const ch = channel.parseChannel(url);
   if (!ch) return { ok: false, message: tr('Це не посилання на канал YouTube. Приклад: https://www.youtube.com/@назва') };
-  if (!settings.groqKey) return { ok: false, message: tr('Спершу додайте ключ Groq у налаштуваннях.') };
+  if (!settings.groqKey) return { ok: false, message: tr('Спершу додайте ключ розпізнавання мовлення в налаштуваннях.') };
   if (!tools.status(HOME).core) return { ok: false, message: tr('Інструменти ще завантажуються.') };
   if (spk && !speakers.supported()) return { ok: false, message: tr('Визначення спікерів працює лише на 64-бітній Windows.') };
   const rootDir = String(dir || '').trim() || path.join(settings.outDir, tr('Транскрипти'));
   const root = path.join(rootDir, ch.slug);
-  settings.chanLang = CHAN_LANGS.includes(lang) ? lang : 'auto'; settings.chanSpeakers = !!spk; settings.chanDir = rootDir; saveSettings();
+  settings.chanLang = CHAN_LANGS.includes(lang) ? lang : 'auto'; settings.chanSpeakers = !!spk; settings.chanDir = rootDir; settings.chanKeepAudio = !!keepAudio; saveSettings();
   const same = (a, b) => library.norm(path.resolve(a)) === library.norm(path.resolve(b));   // на Windows регістр і «/» в кінці не важать
   let c = chans.find((x) => same(x.root, root));
   if (c && running.has(c.id)) return { ok: false, message: tr('Цей канал уже обробляється.') };
   if (!c) { c = { id: 'ch' + newId(), createdAt: Date.now() }; chans.unshift(c); }
   // ті самі налаштування для всього каналу: повторний запуск з іншими - нові застосуються до ще не готових відео
-  Object.assign(c, { url: ch.base, slug: ch.slug, root, lang: settings.chanLang, speakers: !!spk, status: 'listing', error: null, wait: null, current: null });
+  Object.assign(c, { url: ch.base, slug: ch.slug, root, lang: settings.chanLang, speakers: !!spk, keepAudio: !!keepAudio, status: 'listing', error: null, wait: null, current: null });
   runChan(c);
   return { ok: true, id: c.id };
 });
@@ -1225,10 +1247,10 @@ H('chan:resume', (id) => {
   const c = chans.find((x) => x.id === id);
   if (!c) return { ok: false };
   if (running.has(c.id)) return { ok: true };
-  if (!settings.groqKey) return { ok: false, message: tr('Спершу додайте ключ Groq у налаштуваннях.') };
+  if (!settings.groqKey) return { ok: false, message: tr('Спершу додайте ключ розпізнавання мовлення в налаштуваннях.') };
   if (!tools.status(HOME).core) return { ok: false, message: tr('Інструменти ще завантажуються.') };
   if (c.speakers && !speakers.supported()) return { ok: false, message: tr('Визначення спікерів працює лише на 64-бітній Windows.') };
-  chanUpdate(c, { status: 'listing', error: null, wait: null });
+  chanUpdate(c, { status: 'listing', error: null, wait: null, diskLow: null });
   runChan(c);
   return { ok: true };
 });
@@ -1256,8 +1278,10 @@ async function runChan(c) {
   const t = tp();
   let lastSend = 0;
   const ctx = {
-    t, ffmpeg: t.ffmpeg, key: settings.groqKey, fetcher: usageLog.wrap(fetcher, c.id), home: HOME,
-    root: c.root, url: c.url, base: c.url, lang: c.lang, speakers: c.speakers,
+    t, ffmpeg: t.ffmpeg, key: groq.cred(settings.groqKey), fetcher: usageLog.wrap(fetcher, c.id), home: HOME,
+    // найточніша модель сервісу (у Groq - large-v3, а не turbo для очищення); для свого сервера - модель з налаштувань
+    model: (groq.preset(settings.asrUrl) || {}).best || settings.model, detectModel: (groq.preset(settings.asrUrl) || {}).detect || settings.model,
+    root: c.root, url: c.url, base: c.url, lang: c.lang, speakers: c.speakers, keepAudio: !!c.keepAudio,
     signal: r.abort.signal, register: (k) => r.children.add(k), log: (...a) => log('chan', c.id, ...a),
     listArgs: (u) => yt.chanListArgs(t, settings, ctx.yctx, u),
     audioArgs: (u, dir, skip) => yt.chanAudioArgs(t, settings, ctx.yctx, u, dir, skip),
@@ -1269,6 +1293,7 @@ async function runChan(c) {
       chanUpdate(c, { status: 'running', wait: null, current: { vid: v.vid, title: v.title || c.current?.title || v.vid, stage: kind, ...extra } });
     },
     onWait: (sec, kind) => chanUpdate(c, { status: 'waiting', wait: { until: Date.now() + sec * 1000, kind } }),
+    onDisk: (free) => { if ((free === null) !== (c.diskLow == null) || free !== null) chanUpdate(c, { diskLow: free }); },
   };
   try {
     ctx.yctx = { proxy: await proxyFor(), profile: P.profile };
@@ -1280,9 +1305,14 @@ async function runChan(c) {
     log('chan', c.id, 'finished', JSON.stringify({ total: st.total, done: st.done, skipped: st.skipped, failed: st.failed.length }));
     chanUpdate(c, { status: 'done', current: null, wait: null, finishedAt: Date.now() });
   } catch (e) {
-    if (r.stopped || e instanceof channel.Stop) chanUpdate(c, { status: 'stopped', current: null, wait: null });
+    if (r.stopped || e instanceof channel.Stop) chanUpdate(c, { status: 'stopped', current: null, wait: null, diskLow: null });
     else { log('chan', c.id, 'error', e.stack || e); chanUpdate(c, { status: 'error', error: String(e.message || e), current: null, wait: null }); }
-  } finally { untrack(c.id, r); saveChans(); }
+  } finally {
+    // звук наступного відео міг ще качатись (буфер наперед): зупиняємо все, що лишилось
+    if (!r.abort.signal.aborted) r.abort.abort();
+    for (const k of r.children) killTree(k);
+    untrack(c.id, r); saveChans();
+  }
 }
 
 H('library:sync', () => syncLibrary().then(() => ({ ok: true })));

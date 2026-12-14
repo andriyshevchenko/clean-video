@@ -11,8 +11,9 @@ const L = require('./lang');
 const yt = require('./ytdlp');
 const speakers = require('./speakers');
 
+// моделі задає програма (ctx.model, ctx.detectModel) за сервісом розпізнавання; без них - Groq
 const MODEL = 'whisper-large-v3';
-const DETECT_MODEL = 'whisper-large-v3-turbo';   // визначення мови: окремий ліміт Groq, не з'їдає ліміт large-v3
+const DETECT_MODEL = 'whisper-large-v3-turbo';   // визначення мови: у Groq окремий ліміт, не з'їдає ліміт large-v3
 const FORMAT = 1;   // версія transcript.json
 const MAX_CHUNK = 28, MIN_CHUNK = 18;   // секунди: шматок не довший за одне «вікно» Whisper (30 с)
 const FRAME = 0.01;   // 10 мс - крок оцінки гучності для пошуку пауз
@@ -193,7 +194,7 @@ async function detectLang(ctx, audio, parts, bounds) {
     if (got.length === 2 && L.code(got[0].language) && L.code(got[0].language) === L.code(got[1].language)) break;
     const tmp = path.join(parts, `probe_${i}.flac`);
     await cutFlac(ctx, audio, bounds[i][0], bounds[i][1], tmp);
-    got.push(await transcribeRetry(ctx, tmp, { model: DETECT_MODEL }, 'detect'));
+    got.push(await transcribeRetry(ctx, tmp, { model: ctx.detectModel || DETECT_MODEL }, 'detect'));
     fs.rmSync(tmp, { force: true });
   }
   const lang = L.code(L.dominant(got)) || null;   // незнайома Groq мова - тоді без мови (auto)
@@ -210,18 +211,19 @@ async function transcribeVideo(ctx, dir, audio, v) {
   let lang = ctx.lang && ctx.lang !== 'auto' ? ctx.lang : null;
   if (!lang) { ctx.stage(v, 'lang'); lang = await detectLang(ctx, audio, parts, bounds); }
   const prompt = (lang && FILLER[lang]) || '';
+  const model = ctx.model || MODEL;
   const results = new Array(bounds.length);
   let next = 0, doneN = 0;
   const one = async (i) => {
     const [s, e] = bounds[i];
     const cf = path.join(parts, `c${i}.json`);
     const c = readJson(cf);
-    if (c && c.s === s && c.e === e && c.model === MODEL && c.lang === lang && c.prompt === prompt) { results[i] = c; return; }
+    if (c && c.s === s && c.e === e && c.model === model && c.lang === lang && c.prompt === prompt) { results[i] = c; return; }
     const flac = path.join(parts, `c${i}.flac`);
     await cutFlac(ctx, audio, s, e, flac);
-    const res = await transcribeRetry(ctx, flac, { model: MODEL, language: lang || 'auto', prompt }, 'chunk');
+    const res = await transcribeRetry(ctx, flac, { model, language: lang || 'auto', prompt }, 'chunk');
     fs.rmSync(flac, { force: true });
-    const rec = { s, e, model: MODEL, lang, prompt, res };
+    const rec = { s, e, model, lang, prompt, res };
     writeAtomic(cf, JSON.stringify(rec));
     results[i] = rec;
   };
@@ -250,7 +252,7 @@ async function transcribeVideo(ctx, dir, audio, v) {
   }
   const out = {
     format: FORMAT, video_id: v.vid, language: lang || (results[0] && L.code(results[0].res.language)) || null,
-    model: MODEL, prompt: prompt || null, duration_sec: r3(duration),
+    model, prompt: prompt || null, duration_sec: r3(duration),
     diarization: ctx.speakers ? (spkError ? { ok: false, error: spkError } : { ok: true, speakers: nSpk, threshold: speakers.THRESHOLD }) : null,
     created_at: new Date().toISOString(), segments,
   };
@@ -261,7 +263,11 @@ async function transcribeVideo(ctx, dir, audio, v) {
 // звук уже розпізнано, а «Спікери» увімкнули пізніше: Groq не потрібен, лише визначення спікерів
 async function addSpeakers(ctx, dir, v, tr) {
   const audio = findAudio(dir);
-  if (!audio) return false;
+  if (!audio) {   // звук уже видалено після розпізнавання: пояснюємо в самому файлі й більше не пробуємо
+    tr.diarization = { ok: false, error: 'Звук цього відео вже видалено, тож спікерів не визначено. Щоб визначити, увімкніть «Залишати звук», видаліть transcript.json цього відео й запустіть канал знову.' };
+    writeAtomic(path.join(dir, 'transcript.json'), JSON.stringify(tr, null, 1));
+    return false;
+  }
   if ((tr.duration_sec || 0) > speakers.MAX_SEC) tr.diarization = { ok: false, error: speakers.tooLong() };
   else try {
     ctx.stage(v, 'speakers');
@@ -276,11 +282,13 @@ async function addSpeakers(ctx, dir, v, tr) {
   return true;
 }
 
-async function fetchAudio(ctx, dir, v) {
+// stage: куди показувати прогрес (для відео, що качається наперед, - нікуди: на екрані поточне)
+async function fetchAudio(ctx, dir, v, stage = ctx.stage) {
   const metaFile = path.join(dir, 'metadata.json');
   let audio = findAudio(dir);
   if (audio && fs.existsSync(metaFile)) return audio;
-  ctx.stage(v, 'audio', { pct: 0 });
+  await waitDisk(ctx);
+  stage(v, 'audio', { pct: 0 });
   const url = `https://www.youtube.com/watch?v=${v.vid}`;
   let meta = null, file = null;
   const r = run(ctx.t.ytdlp, ctx.audioArgs(url, dir, !!audio), {
@@ -288,7 +296,7 @@ async function fetchAudio(ctx, dir, v) {
     onLine: (l) => {
       if (l.startsWith('CVMETA\t')) { try { meta = JSON.parse(l.slice(7)); } catch { } }
       else if (l.startsWith('CVFILE\t')) file = l.slice(7).trim();
-      else { const p = yt.parseProgress(l); if (p) ctx.stage(v, 'audio', { pct: p.pct }); }
+      else { const p = yt.parseProgress(l); if (p) stage(v, 'audio', { pct: p.pct }); }
     },
   });
   ctx.register && ctx.register(r.child);
@@ -308,23 +316,51 @@ async function fetchAudio(ctx, dir, v) {
   return audio;
 }
 
-// 'done' | 'skip' | 'live'
-async function processVideo(ctx, v) {
+// Мало місця на диску (< 5 ГБ): пауза з поясненням, поки місце не звільнять (перевіряємо щохвилини)
+const MIN_FREE = Number(process.env.CV_CHAN_MIN_FREE || 5 * 1024 ** 3);
+function freeBytes(dir) {
+  try { const s = fs.statfsSync(dir); return s.bavail * s.bsize; } catch { return Infinity; }
+}
+async function waitDisk(ctx) {
+  for (;;) {
+    const free = freeBytes(ctx.root);
+    // окремий прапорець, а не «очікування»: звук наступного відео може чекати місця, поки поточне розпізнається
+    if (free >= MIN_FREE) { ctx.onDisk && ctx.onDisk(null); return; }
+    ctx.onDisk && ctx.onDisk(free);
+    await sleep(60 * 1000, ctx.signal);
+  }
+}
+
+// Звук не тримаємо: після розпізнавання видаляємо (якщо не просили лишати)
+function dropAudio(ctx, dir) {
+  if (ctx.keepAudio) return;
+  try { for (const f of fs.readdirSync(dir)) if (/^audio\./.test(f)) fs.rmSync(path.join(dir, f), { force: true }); } catch { }
+}
+
+// Перший крок відео: уже готове, чи скачати звук. { kind: 'ready'|'audio'|'live'|'error', ... }
+async function prepare(ctx, v, stage) {
   const dir = path.join(ctx.root, v.vid);
-  const trFile = path.join(dir, 'transcript.json');
-  const tr = readJson(trFile);
-  if (tr && Array.isArray(tr.segments)) {
-    // спікерів додаємо, лише якщо їх ще не пробували визначати (невдалу спробу не повторюємо щоразу)
-    if (ctx.speakers && !tr.diarization) return (await addSpeakers(ctx, dir, v, tr)) ? 'done' : 'skip';
+  const tr = readJson(path.join(dir, 'transcript.json'));
+  if (tr && Array.isArray(tr.segments)) return { kind: 'ready', dir, tr };
+  try { fs.mkdirSync(dir, { recursive: true }); return { kind: 'audio', dir, audio: await fetchAudio(ctx, dir, v, stage) }; }
+  catch (e) { return e.live ? { kind: 'live', dir } : { kind: 'error', dir, error: e }; }
+}
+
+// Другий крок: розпізнати. 'done' | 'skip' | 'live'
+async function finish(ctx, v, p) {
+  if (p.kind === 'error') throw p.error;
+  if (p.kind === 'live') return 'live';
+  if (p.kind === 'ready') {
+    // спікерів додаємо, лише якщо їх ще не пробували визначати і звук ще є (невдалу спробу не повторюємо щоразу)
+    if (ctx.speakers && !p.tr.diarization) return (await addSpeakers(ctx, p.dir, v, p.tr)) ? 'done' : 'skip';
     return 'skip';
   }
-  fs.mkdirSync(dir, { recursive: true });
-  let audio;
-  try { audio = await fetchAudio(ctx, dir, v); }
-  catch (e) { if (e.live) return 'live'; throw e; }
-  await transcribeVideo(ctx, dir, audio, v);
+  await transcribeVideo(ctx, p.dir, p.audio, v);
+  dropAudio(ctx, p.dir);
   return 'done';
 }
+
+async function processVideo(ctx, v) { return finish(ctx, v, await prepare(ctx, v)); }
 
 // список відео каналу: вкладки «Відео» і «Трансляції» (Shorts - ні)
 async function listChannel(ctx, base) {
@@ -354,18 +390,30 @@ async function runChannel(ctx) {
   const index = path.join(ctx.root, 'channel.json');
   const st = { total: list.length, done: 0, skipped: 0, live: 0, failed: [] };
   const save = () => writeAtomic(index, JSON.stringify({
-    url: ctx.url, settings: { model: MODEL, language: ctx.lang || 'auto', speakers: !!ctx.speakers }, updated_at: new Date().toISOString(),
+    url: ctx.url, settings: { model: ctx.model || MODEL, language: ctx.lang || 'auto', speakers: !!ctx.speakers }, updated_at: new Date().toISOString(),
     videos: list.map((v) => ({ video_id: v.vid, title: v.title, status: v.status || 'pending', error: v.error })),
   }, null, 1));
   save();
   ctx.state({ ...st, stage: 'run' });
   let inRow = 0;
-  for (const v of list) {
+  // буфер на одне відео: поки Groq розпізнає поточне, звук наступного вже качається (Groq - найповільніша частина)
+  const liveNow = (v) => v.live === 'is_live' || v.live === 'is_upcoming';
+  const quiet = () => {};
+  let ahead = null;   // { v, p }
+  const prefetch = (from) => {
+    const nx = list.slice(from).find((x) => !liveNow(x));
+    ahead = nx ? { v: nx, p: prepare(ctx, nx, quiet) } : null;
+  };
+  for (let i = 0; i < list.length; i++) {
+    const v = list[i];
     if (ctx.signal && ctx.signal.aborted) throw new Stop('stopped');
-    if (v.live === 'is_live' || v.live === 'is_upcoming') { st.live++; v.status = 'live'; save(); ctx.state({ live: st.live }); continue; }
+    if (liveNow(v)) { st.live++; v.status = 'live'; save(); ctx.state({ live: st.live }); continue; }
     ctx.state({ current: { vid: v.vid, title: v.title } });
     try {
-      const r = await processVideo(ctx, v);
+      const p = ahead && ahead.v === v ? await ahead.p : await prepare(ctx, v);
+      if (p.kind === 'error' && (p.error instanceof Stop || (ctx.signal && ctx.signal.aborted))) throw new Stop('stopped');
+      prefetch(i + 1);
+      const r = await finish(ctx, v, p);
       v.status = r;
       if (r === 'done') st.done++; else if (r === 'skip') st.skipped++; else st.live++;
       inRow = 0;
@@ -384,4 +432,4 @@ async function runChannel(ctx) {
   return st;
 }
 
-module.exports = { runChannel, parseChannel, parseList, loudness, cuts, merge, metaFrom, processVideo, listChannel, findAudio, Stop, FILLER, MODEL, MAX_CHUNK };
+module.exports = { runChannel, parseChannel, parseList, loudness, cuts, merge, metaFrom, processVideo, freeBytes, listChannel, findAudio, Stop, FILLER, MODEL, MAX_CHUNK };

@@ -81,11 +81,12 @@
     </form>
     <div class="composer-opts chan-opts">
       <label class="switch" id="chanSpkRow"><input type="checkbox" id="chanSpk"><span></span>Визначати, хто говорить (спікери)</label>
+      <label class="switch" title="Інакше звук видаляється, щойно відео розпізнане: на диску одночасно лише 1-2 файли"><input type="checkbox" id="chanKeep"><span></span>Залишати звук</label>
       <span class="grow"></span>
       <span class="chan-dir">Папка: <button class="link" id="chanDir" type="button" title="Вибрати іншу папку"></button></span>
     </div>
-    <p class="chan-note">Для кожного відео й трансляції каналу: звук в оригіналі, metadata.json і дослівний текст із часом кожного слова (Whisper large-v3). Готові відео пропускаються, тож після збою досить натиснути «Продовжити».</p>
-    <p class="chan-note">Безкоштовний Groq розпізнає приблизно 8 годин звуку на добу. Великий канал займе кілька днів: програма сама чекатиме ліміт і продовжить, поки вона відкрита.</p>
+    <p class="chan-note">Для кожного відео й трансляції каналу: metadata.json і дослівний текст із часом кожного слова (Whisper large-v3). Звук скачується наперед лише на одне відео і видаляється після розпізнавання. Готові відео пропускаються, тож після збою досить натиснути «Продовжити».</p>
+    <p class="chan-note" id="chanGroqNote">Безкоштовний Groq розпізнає приблизно 8 годин звуку на добу. Великий канал займе кілька днів: програма сама чекатиме ліміт і продовжить, поки вона відкрита.</p>
     <div id="chanList"></div>
   </section>
   <section class="jobs" id="jobs" aria-live="polite"></section>
@@ -208,13 +209,26 @@
   </div>
   <div class="drawer-body">
     <section data-stab="clean">
-      <h3>Розпізнавання мовлення (Groq)</h3>
+      <h3>Розпізнавання мовлення</h3>
+      <label class="field"><span>Сервіс</span>
+        <select id="sAsr">
+          <option value="groq">Groq</option>
+          <option value="deepinfra">DeepInfra</option>
+          <option value="fireworks">Fireworks</option>
+          <option value="openai">OpenAI</option>
+          <option value="custom">Інший (адреса вручну)</option>
+        </select>
+        <small id="asrHint"></small></label>
+      <label class="field" id="asrUrlRow"><span>Адреса сервісу</span>
+        <input id="sAsrUrl" type="text" spellcheck="false" placeholder="https://…/v1">
+        <small>Будь-який сервіс, що розуміє запити як OpenAI: адреса без «/audio/transcriptions» у кінці.</small></label>
       <label class="field"><span>Ключ API</span>
-        <div class="row"><input id="sKey" type="password" spellcheck="false" placeholder="gsk_…"><button class="ghost" id="verifyKey">Перевірити</button></div>
-        <small id="keyStatus">Ключ створюється на <button class="link" data-href="https://console.groq.com/keys">console.groq.com/keys</button>. Він зберігається лише на цьому комп'ютері.</small>
+        <div class="row"><input id="sKey" type="password" spellcheck="false"><button class="ghost" id="verifyKey">Перевірити</button></div>
+        <small id="keyStatus"></small>
       </label>
       <label class="field"><span>Модель</span>
-        <select id="sModel"><option value="whisper-large-v3-turbo">Turbo: швидко, $0.04 за годину</option><option value="whisper-large-v3">Large v3: точніше, $0.111 за годину</option></select></label>
+        <input id="sModel" type="text" spellcheck="false" list="asrModels"><datalist id="asrModels"></datalist>
+        <small>Для «Транскрипти каналів» програма сама бере найточнішу модель сервісу.</small></label>
       <label class="field"><span>Мова відео</span>
         <select id="sLang"><option value="auto">Визначати автоматично</option><option value="uk">Українська</option><option value="ru">Російська</option><option value="en">Англійська</option></select>
         <small>Якщо мова відома, розпізнавання точніше.</small></label>

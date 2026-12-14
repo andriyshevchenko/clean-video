@@ -451,3 +451,4 @@ input[type="range"] { accent-color: var(--amber); width: 100%; }
 .chan-card details { margin-top: 8px; font-size: 13px; color: var(--text-2); }
 .chan-card details li { margin: 4px 0; }
 .chan-card details small { color: var(--text-3); }
+.chan-disk { color: #e08a7a; font-size: 13px; margin-top: 8px; }

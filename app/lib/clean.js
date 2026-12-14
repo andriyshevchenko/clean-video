@@ -309,7 +309,7 @@ const realWords = (r) => dropPromptEcho(L.dropHallucinations(r.words, r.segments
 
 const PRE = 1;   // кожен шматок починається на 1 с раніше: слово на межі є в обох сусідніх шматках
 async function analyze({ t, fetcher, key, settings, file, workDir, signal, onProgress, onWait, register }) {
-  if (!key) throw new Error(tr('Додайте ключ Groq у налаштуваннях.'));
+  if (!key || (typeof key === 'object' && !key.key)) throw new Error(tr('Додайте ключ розпізнавання мовлення в налаштуваннях.'));
   fs.mkdirSync(workDir, { recursive: true });
   const info = await probe(t, file);
   if (!info.hasAudio) throw new Error(tr('У файлі немає звукової доріжки.'));
@@ -446,7 +446,7 @@ async function analyzeLive({ t, fetcher, key, settings, pcm, source, bps, workDi
   // власна «стоп-кнопка»: зупиняє шматки, що ще чекали чи розпізнавались, коли аналіз уже закінчився
   const inner = new AbortController();
   signal = signal ? AbortSignal.any([signal, inner.signal]) : inner.signal;
-  if (!key) throw new Error(tr('Додайте ключ Groq у налаштуваннях.'));
+  if (!key || (typeof key === 'object' && !key.key)) throw new Error(tr('Додайте ключ розпізнавання мовлення в налаштуваннях.'));
   fs.mkdirSync(workDir, { recursive: true });
   const model = settings.model || 'whisper-large-v3-turbo';
   const lang = settings.language || 'auto';

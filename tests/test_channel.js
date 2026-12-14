@@ -162,8 +162,11 @@ const server = http.createServer((req, res) => {
   assert.deepStrictEqual(Object.keys(meta), ['url', 'video_id', 'title', 'description', 'channel_name', 'channel_id', 'upload_date', 'duration_sec']);
   assert.strictEqual(meta.video_id, 'vvvvvvvvvv1'); assert.strictEqual(meta.upload_date, '2024-01-31');
   assert.strictEqual(meta.description, 'Опис\nу два рядки\tі таб'); assert.strictEqual(meta.duration_sec, 60);
-  // звук без змін: той самий файл, що віддав yt-dlp
-  assert(fs.readFileSync(path.join(v1, 'audio.webm')).equals(fs.readFileSync(SRC)), 'original audio untouched');
+  // звук після розпізнавання видалено (буфер лише на одне відео); metadata і transcript лишились
+  assert(!fs.readdirSync(v1).some((f) => /^audio\./.test(f)), 'audio deleted after transcription');
+  // буфер наперед: звук наступного відео качався ще до того, як закінчилось розпізнавання попереднього
+  const log = fs.readFileSync(path.join(TMP, 'yt.log'), 'utf8').split('\n').filter((l) => l.includes('--no-simulate')).map((l) => l.split('v=')[1]);
+  assert(log.includes('vvvvvvvvvv2') && log.includes('sssssssssss'), 'all audio fetched: ' + log.join(','));
 
   const idx = JSON.parse(fs.readFileSync(path.join(root, 'channel.json'), 'utf8'));
   assert.strictEqual(idx.videos.length, 6);
@@ -176,12 +179,32 @@ const server = http.createServer((req, res) => {
   assert.strictEqual(st3.skipped, 3);
   assert(firstCalls >= 3);
 
+  // «Залишати звук»: оригінальний файл від yt-dlp лишається без змін
+  const keepRoot = path.join(TMP, 'out-keep');
+  await C.runChannel(mk({ root: keepRoot, keepAudio: true, lang: 'ru' }));
+  assert(fs.readFileSync(path.join(keepRoot, 'vvvvvvvvvv1', 'audio.webm')).equals(fs.readFileSync(SRC)), 'original audio kept untouched');
+  assert(fs.existsSync(path.join(keepRoot, 'vvvvvvvvvv1', 'transcript.json')));
+
   // 5 збоїв поспіль - канал зупиняється з поясненням
   const broken = mk({ audioArgs: (u, dir) => ['--fail', u], root: path.join(TMP, 'out2') });
   const bt = { ...t, ytdlp: path.join(BIN, 'nope') };
   fs.writeFileSync(bt.ytdlp, '#!/bin/sh\nif echo "$@" | grep -q flat-playlist; then for i in 1 2 3 4 5 6; do printf "CVLIST\\tabcdefghij$i\\tx\\t10\\tnot_live\\tpublic\\n"; done; exit 0; fi\necho "ERROR: Sign in to confirm you\'re not a bot" >&2; exit 1\n');
   fs.chmodSync(bt.ytdlp, 0o755);
   await assert.rejects(C.runChannel({ ...broken, t: bt, listArgs: (u) => ['--flat-playlist', u] }), /бот|bot/i);
+
+  // мало місця на диску: пауза з поясненням, нічого не качається
+  process.env.CV_CHAN_MIN_FREE = String(1e18);
+  delete require.cache[require.resolve(path.join(LIB, 'channel.js'))];
+  const C2 = require(path.join(LIB, 'channel.js'));
+  const waits = [];
+  const ytBefore = fs.readFileSync(path.join(TMP, 'yt.log'), 'utf8').split('\n').length;
+  const dctx = mk({ root: path.join(TMP, 'out-disk'), onDisk: (free) => { waits.push(['disk', free]); if (free) ac.abort(); } });
+  await assert.rejects(C2.runChannel(dctx), (e) => e instanceof C2.Stop);
+  assert(waits.length && waits[0][0] === 'disk' && waits[0][1] > 0, 'disk wait: ' + JSON.stringify(waits));
+  const ytAfter = fs.readFileSync(path.join(TMP, 'yt.log'), 'utf8').split('\n').filter((l) => l.includes('--no-simulate')).length;
+  assert.strictEqual(fs.readFileSync(path.join(TMP, 'yt.log'), 'utf8').split('\n').slice(ytBefore - 1).filter((l) => l.includes('--no-simulate')).length, 0, 'nothing downloaded on low disk');
+  assert(ytAfter > 0);
+  delete process.env.CV_CHAN_MIN_FREE;
 
   server.close();
   fs.rmSync(TMP, { recursive: true, force: true });

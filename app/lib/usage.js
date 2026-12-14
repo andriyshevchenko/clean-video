@@ -5,7 +5,17 @@
 const fs = require('fs');
 
 // Ціни станом на грудень 2026 (console.groq.com/docs/speech-to-text, ai.google.dev/gemini-api/docs/pricing)
-const GROQ_PRICE = { 'whisper-large-v3': 0.111, 'whisper-large-v3-turbo': 0.04 };   // $ за годину звуку
+// Розпізнавання мовлення: $ за годину звуку. Groq; DeepInfra ($0.00045 і $0.0002 за хв); Fireworks ($0.0015 і
+// $0.0009 за хв); OpenAI ($0.006 за хв). Назви моделей у сервісів різні, тож досить назви моделі
+const GROQ_PRICE = {
+  'whisper-large-v3': 0.111, 'whisper-large-v3-turbo': 0.04,
+  'openai/whisper-large-v3': 0.027, 'openai/whisper-large-v3-turbo': 0.012,
+  'whisper-v3': 0.09, 'whisper-v3-turbo': 0.054, 'whisper-1': 0.36,
+};
+const GROQ_MODELS = ['whisper-large-v3', 'whisper-large-v3-turbo'];   // лише в Groq: мінімум 10 с і безкоштовні ліміти
+// ціна - лише якщо запит справді пішов у той сервіс (свій сервер з моделлю «whisper-large-v3» - не Groq)
+const HOST = [[/^openai\/whisper/, /deepinfra\.com$/], [/^whisper-v3/, /fireworks\.ai$/], [/^whisper-1$/, /openai\.com$/], [/^whisper-large-v3/, /groq\.com$/]];
+const svcOk = (model, host) => !!process.env.CV_GROQ_API || HOST.some(([m, h]) => m.test(model || '') && h.test(host || ''));
 const GROQ_MIN = 10;   // Groq рахує щонайменше 10 с за запит
 // Безкоштовний тариф Groq, для кожної моделі окремо
 const GROQ_FREE = { rpd: 2000, ash: 7200, asd: 28800 };
@@ -24,7 +34,7 @@ const GEMINI_PRICE = [
 
 function groqCost(model, sec) {
   const p = GROQ_PRICE[model];
-  return p == null ? null : (Math.max(GROQ_MIN, sec || 0) / 3600) * p;
+  return p == null ? null : (Math.max(GROQ_MODELS.includes(model) ? GROQ_MIN : 0, sec || 0) / 3600) * p;
 }
 const geminiPaid = (model) => { const row = GEMINI_PRICE.find(([re]) => re.test(model || '')); return !!(row && row[1].paid); };
 function geminiCost(model, { tin = 0, taudio = 0, tout = 0 }) {
@@ -102,7 +112,9 @@ function create(file) {
               sec = Number(j.duration) || Math.max(0, ...(j.segments || []).map((x) => x.end || 0), ...(j.words || []).map((x) => x.end || 0));
             } catch { sec = 0; }
           }
-          record({ s: 'groq', job, model, sec: +sec.toFixed(2) });
+          let host = '';
+          try { host = new URL(u).hostname; } catch { }
+          record({ s: 'groq', job, model: svcOk(model, host) ? model : model + ' @' + host, sec: +sec.toFixed(2) });
         } else if (r.ok && /:generateContent$/.test(u)) {
           const model = (/\/models\/([^/:]+):generateContent$/.exec(u) || [])[1] || '';
           const j = await r.clone().json().catch(() => null);
@@ -123,7 +135,7 @@ function create(file) {
     const day0 = new Date(); day0.setHours(0, 0, 0, 0);
     let geminiToday = 0, geminiTodayUsd = 0;
     for (const r of rows) {
-      if (r.s === 'groq' && r.at > now - D) {
+      if (r.s === 'groq' && r.at > now - D && GROQ_MODELS.includes(r.model)) {
         const m = models[r.model] || (models[r.model] = { hourSec: 0, daySec: 0, dayReq: 0 });
         m.daySec += r.sec || 0; m.dayReq++;
         if (r.at > now - H) m.hourSec += r.sec || 0;

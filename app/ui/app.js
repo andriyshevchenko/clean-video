@@ -102,7 +102,7 @@ async function addFiles(paths, clean = true) {
   if (!r.ok || !r.ids) return;
   if (!r.ids.length) return toast(tr('Ці файли не схожі на відео чи аудіо.'), 'bad');
   if (!clean) return toast(r.ids.length > 1 ? tr('Файли додано до списку') : tr('Файл додано до списку'));
-  if (!S.settings.groqKey) return toast(tr('Файл додано. Щоб очистити, додайте ключ Groq.'));
+  if (!S.settings.groqKey) return toast(tr('Файл додано. Щоб очистити, додайте ключ розпізнавання мовлення.'));
   const todo = r.ids.filter((id) => { const j = S.jobs.get(id); return !(j && (j.clean || ACTIVE.includes(j.status))); });   // не очищені й не в роботі
   if (!todo.length) return;
   const first = S.jobs.get(todo[0]);
@@ -190,7 +190,8 @@ function renderBanners() {
   }
   if (st.running || (S.tools && !S.tools.core)) out.push(`<div class="banner"><span class="grow">${tr('Уже є тестова версія з папкою bin? Програма перенесе інструменти й вхід звідти замість завантаження.')}</span><button class="ghost" data-act="import">${tr('Вказати папку старої версії')}</button></div>`);
   if (S.update && S.update.state === 'ready') out.push(`<div class="banner upd"><span class="grow"><b>${tr('Доступна нова версія {v}.', { v: esc(S.update.version) })}</b> ${tr('Встановиться за кілька секунд, програма відкриється знову.')}</span><button class="primary" data-act="update">${tr('Перезапустити й оновити')}</button></div>`);
-  if (!S.settings.groqKey) out.push(`<div class="banner key"><span class="txt"><b>${tr('Ключ Groq')}</b> ${tr('потрібен, щоб очищати відео від матів. Створіть його на')} <button class="link" data-href="https://console.groq.com/keys">console.groq.com/keys</button> ${tr('і вставте сюди. Скачувати й дивитися можна і без нього.')}</span>
+  const isGroq = /api\.groq\.com/.test(S.settings.asrUrl || 'api.groq.com');
+  if (!S.settings.groqKey) out.push(`<div class="banner key"><span class="txt">${isGroq ? `<b>${tr('Ключ Groq')}</b> ${tr('потрібен, щоб очищати відео від матів. Створіть його на')} <button class="link" data-href="https://console.groq.com/keys">console.groq.com/keys</button> ${tr('і вставте сюди. Скачувати й дивитися можна і без нього.')}` : `<b>${tr('Ключ сервісу розпізнавання')}</b> ${tr('(вибраний у налаштуваннях) потрібен, щоб очищати відео від матів. Вставте його сюди.')}`}</span>
     <form class="key-row" id="keyForm"><input id="keyInput" type="password" placeholder="gsk_…" spellcheck="false" autocomplete="off"><button class="primary" type="submit">${tr('Зберегти ключ')}</button></form><small id="keyMsg"></small></div>`);
   const keep = document.activeElement && document.activeElement.id === 'keyInput' ? $('#keyInput').value : null;
   b.innerHTML = out.join('');
@@ -1063,10 +1064,12 @@ async function loadChans() {
     $('#chanLang').value = S.settings.chanLang || 'auto';
     $('#chanSpk').checked = !!S.settings.chanSpeakers && r.speakersSupported;
     $('#chanSpk').disabled = !r.speakersSupported;
+    $('#chanKeep').checked = !!S.settings.chanKeepAudio;
     if (!r.speakersSupported) $('#chanSpkRow').title = tr('Визначення спікерів працює лише на 64-бітній Windows.');
     else if (!r.speakersReady) $('#chanSpkRow').title = tr('Першого разу програма скачає модуль спікерів (~42 МБ).');
   }
   renderChanDir();
+  $('#chanGroqNote').hidden = !/api\.groq\.com/.test(S.settings.asrUrl || 'api.groq.com');
   renderChans();
 }
 function renderChanDir() { $('#chanDir').textContent = CH.dir; $('#chanDir').title = CH.dir; }
@@ -1075,9 +1078,9 @@ function chanStatus(c) {
   if (c.status === 'listing') return tr('Отримую список відео…');
   if (c.status === 'waiting' && c.wait) {
     const left = Math.max(0, Math.round((c.wait.until - Date.now()) / 1000));
-    if (c.wait.kind === 'quota') return tr('Денний ліміт Groq вичерпано. Перевірю знову о {t}', { t: clock(c.wait.until) });
-    if (c.wait.kind === 'network' || c.wait.kind === 'retry') return tr('Немає зв\'язку з Groq. Повторю за {s} с', { s: left });
-    return tr('Чекаю ліміт Groq: {s} с', { s: left });
+    if (c.wait.kind === 'quota') return tr('Денний ліміт сервісу розпізнавання вичерпано. Перевірю знову о {t}', { t: clock(c.wait.until) });
+    if (c.wait.kind === 'network' || c.wait.kind === 'retry') return tr('Немає зв\'язку із сервісом розпізнавання. Повторю за {s} с', { s: left });
+    return tr('Чекаю ліміт сервісу розпізнавання: {s} с', { s: left });
   }
   const cur = c.current || {};
   if (c.status === 'running') {
@@ -1106,8 +1109,9 @@ function renderChans() {
     const meta = [c.total != null ? tr('Готово {a} з {b}', { a: fin, b: c.total }) : null,
       c.nFailed ? tr('з помилкою: {n}', { n: c.nFailed }) : null,
       c.live ? tr('ще не записані трансляції: {n}', { n: c.live }) : null,
-      tr('мова: {l}', { l: langName }), c.speakers ? tr('зі спікерами') : null].filter(Boolean).join(', ');
+      tr('мова: {l}', { l: langName }), c.speakers ? tr('зі спікерами') : null, c.keepAudio ? tr('звук лишається') : null].filter(Boolean).join(', ');
     const cur = busy && c.current && c.current.vid ? `<div class="chan-cur">${tr('Зараз:')} <b>${esc(c.current.title || c.current.vid)}</b></div>` : '';
+    const disk = busy && c.diskLow != null ? `<div class="chan-disk">${esc(tr('Мало місця на диску (вільно {g} ГБ, треба 5). Звільніть місце: продовжу сама', { g: (c.diskLow / 1024 ** 3).toFixed(1) }))}</div>` : '';
     const fails = (c.failed || []).length ? `<details><summary>${tr('Відео з помилкою')}</summary><ul>${c.failed.map((f) => `<li>${esc(f.title)} <small>(${esc(f.vid)})</small><br><small>${esc(f.error)}</small></li>`).join('')}</ul></details>` : '';
     return `<div class="chan-card" data-id="${esc(c.id)}" data-status="${esc(c.status)}">
       <div class="chan-top"><b>${esc(c.slug)}</b><span class="chan-st">${esc(chanStatus(c))}</span><span class="grow"></span>
@@ -1115,7 +1119,7 @@ function renderChans() {
         <button class="link" data-ca="open">${tr('Відкрити папку')}</button>
         ${busy ? '' : `<button class="link" data-ca="remove" title="${esc(tr('Прибрати зі списку. Файли на диску лишаться.'))}">${tr('Прибрати')}</button>`}</div>
       <div class="bar"><i style="width:${pct}%"></i></div>
-      <div class="chan-meta">${esc(meta)}</div>${cur}${fails}</div>`;
+      <div class="chan-meta">${esc(meta)}</div>${cur}${disk}${fails}</div>`;
   }).join('');
 }
 setInterval(() => { if (!$('#chanView').hidden && [...CH.list.values()].some((c) => c.status === 'waiting')) renderChans(); }, 1000);
@@ -1124,7 +1128,7 @@ $('#chanForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   const url = $('#chanUrl').value.trim();
   if (!url) { $('#chanUrl').focus(); return; }
-  const r = await api.call('chan:start', { url, lang: $('#chanLang').value, speakers: $('#chanSpk').checked, dir: CH.dir });
+  const r = await api.call('chan:start', { url, lang: $('#chanLang').value, speakers: $('#chanSpk').checked, dir: CH.dir, keepAudio: $('#chanKeep').checked });
   if (!r.ok) { toast(r.message, 'bad'); return; }
   $('#chanUrl').value = '';
   loadChans();
@@ -1454,9 +1458,34 @@ function openDrawer(focusKey, tab) {
 }
 function closeDrawer() { $('#drawer').hidden = true; $('#scrim').hidden = true; }
 let segReplace, segFormat, segUnchecked;
+// сервіс розпізнавання: заготовки лише заповнюють адресу й модель; працює будь-який сервіс з протоколом OpenAI
+const ASR_HINT = {
+  groq: () => tr('Безкоштовно, але з лімітом приблизно 8 годин звуку на добу. Платний тариф Groq зараз часто недоступний.'),
+  deepinfra: () => tr('Платно, без денного ліміту: приблизно $0.03 за годину звуку (large-v3).'),
+  fireworks: () => tr('Платно, без денного ліміту: приблизно $0.09 за годину звуку (large-v3).'),
+  openai: () => tr('Платно: приблизно $0.36 за годину звуку. Модель whisper-1 - старіша за large-v3.'),
+  custom: () => tr('Свій сервер чи інший сервіс. Натисніть «Перевірити», щоб дізнатися, чи він повертає час кожного слова.'),
+};
+let ASR = null, asrCustom = false;   // asrCustom: вибрали «Інший», а адресу ще не ввели
+async function fillAsr() {
+  if (!ASR) ASR = await api.call('asr:presets');
+  const s = S.settings;
+  const cur = asrCustom ? 'custom' : Object.keys(ASR.presets).find((k) => ASR.presets[k].url.replace(/\/+$/, '') === String(s.asrUrl || '').replace(/\/+$/, '')) || 'custom';
+  $('#sAsr').value = cur;
+  $('#asrUrlRow').hidden = cur !== 'custom';
+  $('#sAsrUrl').value = s.asrUrl || '';
+  $('#sModel').value = s.model || '';
+  const p = ASR.presets[cur];
+  $('#asrModels').innerHTML = (p ? p.models : []).map((m) => `<option value="${esc(m)}">`).join('');
+  $('#sKey').placeholder = cur === 'groq' ? 'gsk_…' : '';
+  $('#asrHint').textContent = ASR_HINT[cur]();
+  const st = $('#keyStatus'); st.className = '';
+  st.innerHTML = p ? `${tr('Ключ створюється на')} <button class="link" data-href="${esc(p.keys)}">${esc(new URL(p.keys).host)}</button>. ${tr('Він зберігається лише на цьому комп\'ютері.')}` : esc(tr('Ключ зберігається лише на цьому комп\'ютері.'));
+}
 function fillDrawer() {
   const s = S.settings;
   $('#sKey').value = s.groqKey || '';
+  fillAsr();
   $('#sGemKey').value = s.geminiKey || ''; $('#sGemTier').value = s.geminiTier || 'pro'; $('#sGemChecks').value = String(s.geminiChecks || 12);
   $('#sModel').value = s.model; $('#sLang').value = s.language; $('#sUiLang').value = s.uiLang || '';
   $('#sMild').checked = !!s.mild; $('#sCustom').value = s.customWords || '';
@@ -1486,7 +1515,7 @@ const costUsd = (c) => (c.groq || 0) + (c.gemini || 0);
 function costShort(c) { const x = costUsd(c); return x > 0 && x < 0.001 ? fmtUsd(x) : '≈ ' + fmtUsd(x); }
 function costTitle(c) {
   const parts = [];
-  if (c.groqSec) parts.push(tr('Groq: {d} звуку, {usd}', { d: fmtDur(c.groqSec), usd: fmtUsd(c.groq) }));
+  if (c.groqSec) parts.push(tr('Розпізнавання: {d} звуку, {usd}', { d: fmtDur(c.groqSec), usd: fmtUsd(c.groq) }));
   if (c.gemini) parts.push(tr('Gemini: {usd}', { usd: fmtUsd(c.gemini) }) + (c.geminiPaid ? ' - ' + tr('справді списується') : ''));
   if (!parts.length) return '';
   return parts.join(' · ') + ' (' + tr('скільки коштувало б на платному тарифі') + ')';
@@ -1502,7 +1531,7 @@ async function renderCost() {
     <div class="row"><span>${esc(MODEL_NAME[m] || m)} · ${tr('за останню добу')}</span><b>${fmtDur(x.daySec)} ${tr('з')} ${fmtDur(u.groqFree.asd)}</b>${meter(x.daySec, u.groqFree.asd)}</div>
     <div class="row"><span>${esc(MODEL_NAME[m] || m)} · ${tr('запитів за добу')}</span><b>${x.dayReq} ${tr('з')} ${u.groqFree.rpd}</b>${meter(x.dayReq, u.groqFree.rpd)}</div>`).join('');
   box.innerHTML = `
-    <div class="cost-svc"><h4>${tr('Groq (розпізнавання мовлення)')}</h4>
+    <div class="cost-svc"><h4>${tr('Розпізнавання мовлення')}</h4>
       <div class="big">≈ ${fmtUsd(u.total.groq)}</div>
       <div class="sub">${tr('усього {d} звуку', { d: fmtDur(u.total.groqSec) })}</div>
       <div class="cost-lim">${lims || `<div class="sub">${tr('За останню добу запитів не було.')}</div>`}</div>
@@ -1554,7 +1583,20 @@ function initDrawer() {
   bind('#sGemKey', 'geminiKey', 'change', (el) => el.value.trim());
   bind('#sGemTier', 'geminiTier');
   bind('#sGemChecks', 'geminiChecks', 'change', (el) => Number(el.value));
-  bind('#sModel', 'model'); bind('#sLang', 'language');
+  bind('#sModel', 'model', 'change', (el) => el.value.trim()); bind('#sLang', 'language');
+  $('#sAsr').addEventListener('change', async (e) => {
+    const p = ASR.presets[e.target.value];
+    asrCustom = !p;
+    if (p) await saveSetting({ asrUrl: p.url, model: p.models[0] });
+    await fillAsr();
+    $('#sKey').value = S.settings.groqKey || '';
+    if (!p) $('#sAsrUrl').focus();
+  });
+  $('#sAsrUrl').addEventListener('change', async (e) => {
+    await saveSetting({ asrUrl: e.target.value.trim() });
+    if (S.settings.asrUrl !== e.target.value.trim()) toast(tr('Адреса має починатися з https:// (http:// - лише для свого сервера в локальній мережі).'), 'bad');
+    asrCustom = false; await fillAsr(); $('#sKey').value = S.settings.groqKey || '';
+  });
   // мова програми: зберігаємо й перезавантажуємо вікно, щоб усі тексти взяли нову мову
   $('#sUiLang').addEventListener('change', async (e) => {
     if (S.detail && D.dirty && !confirm(tr('Зміни ще не збережено у файл. Вийти без збереження?'))) { e.target.value = S.settings.uiLang || ''; return; }
@@ -1574,7 +1616,7 @@ function initDrawer() {
   $$('[data-open]').forEach((b) => b.addEventListener('click', () => api.call('open-folder', b.dataset.open)));
   $('#verifyKey').addEventListener('click', async () => {
     const key = $('#sKey').value.trim();
-    await saveSetting({ groqKey: key });
+    await saveSetting({ groqKey: key, model: $('#sModel').value.trim() });
     const st = $('#keyStatus'); st.className = ''; st.textContent = tr('Перевіряю…');
     const r = await api.call('groq:verify', key);
     st.className = r.ok ? 'ok' : 'bad'; st.textContent = r.message;
