@@ -791,6 +791,63 @@ H('job:add-url', ({ url, quality, autoClean, liveFromStart, waitLive, watch, lan
   else enqueue('dl', job.id);
   return { ok: true, id: job.id };
 });
+// ---- плейлист: список відео, з якого користувач вибирає, що скачати
+// list=RD… - «мікс» YouTube: нескінченний і щоразу інший, тож це не плейлист
+const jobVid = (j) => (/(?:[?&]v=|youtu\.be\/|\/(?:live|shorts|embed)\/)([\w-]{11})/.exec(j.url || '') || [])[1] || null;
+const playlistId = (u) => { const m = /[?&]list=([\w-]+)/.exec(String(u || '')); return m && !/^RD/.test(m[1]) ? m[1] : null; };
+let plListing = null;   // yt-dlp, що зараз читає плейлист (вікно закрили - зупиняємо)
+H('yt:playlist-cancel', () => { if (plListing) { plListing.killedByUser = true; killTree(plListing); plListing = null; } return { ok: true }; });
+H('yt:playlist', async (url) => {
+  const id = playlistId(url);
+  if (!id) return { ok: false, message: tr('У посиланні немає плейлиста.') };
+  if (!tools.status(HOME).core) return { ok: false, message: tr('Інструменти ще завантажуються.') };
+  const t = tp();
+  // рядки збираємо самі: run() пам'ятає лише останні 4000, а плейлист буває на тисячі відео
+  const rows = [];
+  if (plListing) killTree(plListing);
+  const r = run(t.ytdlp, yt.playlistArgs(t, settings, { proxy: await proxyFor(), profile: P.profile }, 'https://www.youtube.com/playlist?list=' + id),
+    { cwd: HOME, onLine: (l) => { if (l.startsWith('CVPL\t')) rows.push(l); } });   // cwd - не папка відео: її може ще не бути
+  plListing = r.child;
+  const res = await r.done;
+  if (plListing === r.child) plListing = null;
+  if (r.child.killedByUser) return { ok: false, cancelled: true };
+  let title = null, unavailable = 0, live = 0;
+  const items = [], seen = new Set();
+  for (const l of rows) {
+    const [, vid, dur, ls, avail, ...rest] = l.split('\t');
+    const pt = rest.length > 1 ? rest.pop() : null, vt = rest.join(' ');
+    if (!/^[\w-]{11}$/.test(vid) || seen.has(vid)) continue;
+    seen.add(vid);
+    if (pt && pt !== 'NA') title = pt;
+    // приватні й видалені відео в плейлисті лишаються «дірками» з такою назвою
+    if (/^\[(Private|Deleted) video\]$/.test(vt) || ['private', 'needs_auth', 'premium_only', 'subscriber_only'].includes(avail)) { unavailable++; continue; }
+    // прем'єра чи трансляція, що йде зараз: запис зайняв би чергу на години - беремо, коли буде готовий запис
+    if (ls === 'is_upcoming' || ls === 'is_live') { live++; continue; }
+    items.push({ vid, title: vt && vt !== 'NA' ? vt : vid, duration: Number(dur) || 0 });
+  }
+  log('playlist', id, 'code', res.code, 'items', items.length, 'unavailable', unavailable, 'upcoming', live, res.lines.filter((l) => !l.startsWith('CVPL')).slice(-2).join(' | '));
+  if (!items.length) return { ok: false, message: res.code !== 0 ? yt.explain(res.lines, res.code) : tr('У плейлисті немає відео, які можна скачати.') };
+  return { ok: true, id, title: title || id, items, unavailable, upcoming: live };
+});
+// кілька відео одразу (з плейлиста). Те, що вже є в списку (скачане чи в черзі), не дублюємо
+H('job:add-many', ({ items, quality, autoClean } = {}) => {
+  let skipped = 0;
+  const list = Array.isArray(items) ? items.slice(0, 5000) : [];
+  const fresh = [], seen = new Set();
+  for (const it of list) {
+    const vid = String(it && it.vid || '');
+    if (!/^[\w-]{11}$/.test(vid) || seen.has(vid)) continue;
+    seen.add(vid);
+    if (jobs.some((j) => (j.vid === vid || jobVid(j) === vid) && !['error', 'stopped'].includes(j.status) && !j.watch)) { skipped++; continue; }
+    const url = 'https://www.youtube.com/watch?v=' + vid;
+    fresh.push({ id: newId(), kind: 'yt', url, vid, title: String(it.title || url).slice(0, 300), quality: quality || settings.quality, autoClean: !!autoClean,
+      status: 'queued', stage: tr('У черзі'), pct: 0, createdAt: Date.now() });
+  }
+  // у списку перше відео плейлиста - вгорі, і качається воно теж першим
+  for (const job of fresh.slice().reverse()) jobs.unshift(job);
+  for (const job of fresh) { update(job, {}); enqueue('dl', job.id); }
+  return { ok: true, added: fresh.length, skipped };
+});
 H('job:add-files', async (files, lang) => {
   if (!files || !files.length) {
     const r = await dialog.showOpenDialog(win, { title: tr('Виберіть відео'), properties: ['openFile', 'multiSelections'],

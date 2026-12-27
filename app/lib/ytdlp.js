@@ -57,6 +57,12 @@ function feedArgs(t, s, ctx, url, max) {
     '--', url]);
 }
 
+// Плейлист: список відео (без скачування). --yes-playlist перекриває --no-playlist з baseArgs
+function playlistArgs(t, s, ctx, url) {
+  return baseArgs(t, s, ctx).concat(['--yes-playlist', '--flat-playlist', '--ignore-errors',
+    '--print', 'CVPL\t%(id)s\t%(duration)s\t%(live_status)s\t%(availability)s\t%(title)s\t%(playlist_title)s', '--', url]);   // назви - в кінці: таб у назві нічого не зсуне
+}
+
 // «Транскрипти каналу»: увесь список вкладки каналу (без ліміту), лише id/назва/тривалість/статус
 function chanListArgs(t, s, ctx, url) {
   return baseArgs(t, s, ctx).concat(['--flat-playlist', '--ignore-errors',
@@ -122,4 +128,4 @@ async function netDiag(lines) {
   return out;
 }
 
-module.exports = { downloadArgs, checkArgs, loginArgs, chanListArgs, chanAudioArgs, probeArgs, feedArgs, baseArgs, parseProgress, explain, netDiag };
+module.exports = { downloadArgs, checkArgs, loginArgs, chanListArgs, chanAudioArgs, playlistArgs, probeArgs, feedArgs, baseArgs, parseProgress, explain, netDiag };

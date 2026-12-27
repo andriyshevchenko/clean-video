@@ -538,6 +538,22 @@
     "Ключ сервісу розпізнавання": "The speech service key",
     "(вибраний у налаштуваннях) потрібен, щоб очищати відео від матів. Вставте його сюди.": "(chosen in Settings) is needed to clean swear words from videos. Paste it here.",
     "Адреса має починатися з https:// (http:// - лише для свого сервера в локальній мережі).": "The address must start with https:// (http:// only for your own server on the local network).",
+    "Плейлист": "Playlist",
+    "Усі відео": "All videos",
+    "Лише це відео": "Only this video",
+    "У посиланні немає плейлиста.": "The link has no playlist.",
+    "У плейлисті немає відео, які можна скачати.": "The playlist has no videos that can be downloaded.",
+    "Додано в чергу: {n}. Уже були в списку: {m}.": "Added to the queue: {n}. Already in the list: {m}.",
+    "Додано в чергу: {n}.": "Added to the queue: {n}.",
+    "Скачати: {n}": "Download: {n}",
+    "вибрано {n} з {m}": "{n} of {m} selected",
+    "Не вдалося отримати плейлист.": "Couldn't get the playlist.",
+    "Відео в плейлисті: {n}. Скачаються з якістю й налаштуваннями, вибраними на головному екрані.": "Videos in the playlist: {n}. They download with the quality and settings chosen on the main screen.",
+    "Сірі - уже є у вашому списку.": "Greyed out ones are already in your list.",
+    "Приватних чи видалених відео пропущено: {n}.": "Private or deleted videos skipped: {n}.",
+    "від": "from",
+    "Обсяг приблизний, для вибраної якості.": "Sizes are estimates for the chosen quality.",
+    "Трансляції й прем'єри без готового запису (візьмете пізніше): {n}.": "Streams and premieres without a finished recording (get them later): {n}.",
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = D;
   else root.CV_EN = D;

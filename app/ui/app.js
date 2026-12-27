@@ -67,6 +67,18 @@ function initComposer() {
     e.preventDefault();
     const url = $('#url').value.trim();
     if (!url) { $('#url').focus(); return; }
+    // посилання з плейлистом: показуємо його відео й даємо вибрати (або лише це одне відео)
+    if (playlistOf(url)) {
+      const pick = await askPlaylist(url);
+      if (!pick) return;
+      if (pick !== 'one') {
+        const r = await api.call('job:add-many', { items: pick, quality: quality.get(), autoClean: $('#autoClean').checked });
+        if (!r.ok) { toast(r.message, 'bad'); return; }
+        $('#url').value = ''; $('#checkResult').hidden = true;
+        toast(r.skipped ? tr('Додано в чергу: {n}. Уже були в списку: {m}.', { n: r.added, m: r.skipped }) : tr('Додано в чергу: {n}.', { n: r.added }), 'ok');
+        return;
+      }
+    }
     const r = await api.call('job:add-url', { url, quality: quality.get(), autoClean: $('#autoClean').checked,
       liveFromStart: $('#liveFromStart').checked, waitLive: $('#waitLive').checked });
     if (r.ok) { $('#url').value = ''; $('#checkResult').hidden = true; }
@@ -94,6 +106,96 @@ function initComposer() {
     } else { box.className = 'check-result bad'; box.textContent = r.message; }
   });
   $('#addFileBtn').addEventListener('click', () => addFiles());
+}
+
+// ---------------------------------------------------------------- плейлист
+// list=RD… - «мікс» YouTube (нескінченний), це не плейлист
+const playlistOf = (u) => {
+  let x; try { x = new URL(String(u || '').trim()); } catch { return null; }
+  if (!/(^|\.)youtube\.com$|^youtu\.be$/.test(x.hostname)) return null;
+  const id = x.searchParams.get('list');
+  return id && /^[\w-]+$/.test(id) && !/^RD/.test(id) ? id : null;
+};
+const hasVideo = (u) => /(?:[?&]v=|youtu\.be\/)[\w-]{11}/.test(u || '');
+// Приблизний обсяг: байт на секунду для вибраної якості (H.264 з YouTube + звук ~128 кбіт/с). Точний розмір
+// YouTube називає лише під час скачування, а питати його окремо для кожного відео плейлиста - хвилини чекання
+const BPS = { max: 370e3, phone: 370e3, 720: 205e3, 480: 110e3, audio: 16e3 };
+const estSize = (sec, q) => (sec || 0) * (BPS[q] || BPS.phone);
+// повертає: масив вибраних [{vid,title}], 'one' (лише відео з посилання) або null (скасовано)
+function askPlaylist(url) {
+  const p = askChain.then(() => askPlaylistOnce(url));
+  askChain = p.catch(() => null);
+  return p;
+}
+function askPlaylistOnce(url) {
+  return new Promise((resolve) => {
+    const box = $('#plAsk'), list = $('#plList'), ok = $('#plOk');
+    const behind = ['#home', '#detail', '#live', '#drawer', '.titlebar'].map((s) => $(s)).filter(Boolean);
+    const prevFocus = document.activeElement;
+    let items = [], closed = false;
+    $('#plAskTitle').textContent = tr('Плейлист');
+    $('#plAskSub').textContent = tr('Отримую список відео…');
+    $('#plHead').hidden = true; list.innerHTML = ''; $('#plNote').hidden = true;
+    $('#plOne').hidden = !hasVideo(url);
+    ok.disabled = true; ok.textContent = tr('Скачати');
+    box.hidden = false;
+    for (const el of behind) el.inert = true;
+    $('#plCancel').focus();
+    const vidOf = (j) => j.vid || (/(?:[?&]v=|youtu\.be\/|\/(?:live|shorts|embed)\/)([\w-]{11})/.exec(j.url || '') || [])[1];
+    const have = new Set([...S.jobs.values()].filter((j) => vidOf(j) && !['error', 'stopped'].includes(j.status) && !j.watch).map(vidOf));
+    const checked = () => [...list.querySelectorAll('input:checked')].map((c) => items[+c.dataset.i]);
+    const q = quality.get();
+    const sizeText = (sec) => (q === 'max' ? tr('від') + ' ' : '≈ ') + fmtSize(estSize(sec, q));
+    const refresh = () => {
+      const sel = checked();
+      const sec = sel.reduce((a, x) => a + (x.duration || 0), 0);
+      ok.disabled = !sel.length;
+      ok.textContent = sel.length ? tr('Скачати: {n}', { n: sel.length }) : tr('Скачати');
+      $('#plSum').textContent = sel.length ? tr('вибрано {n} з {m}', { n: sel.length, m: items.length }) + (sec ? ', ' + fmtTime(sec) + ', ' + sizeText(sec) : '') : '';
+      const all = $('#plAll'), n = list.querySelectorAll('input').length;
+      all.checked = sel.length === n; all.indeterminate = sel.length > 0 && sel.length < n;
+    };
+    const done = (res) => {
+      if (closed) return; closed = true;
+      box.hidden = true; box.onclick = null; list.onchange = null; $('#plAll').onchange = null;
+      if (!items.length) api.call('yt:playlist-cancel');   // список ще читався - зупиняємо yt-dlp
+      document.removeEventListener('keydown', onKey, true);
+      for (const el of behind) el.inert = false;
+      if (prevFocus && prevFocus.isConnected && prevFocus.focus) try { prevFocus.focus(); } catch { }
+      resolve(res);
+    };
+    const onKey = (e) => {
+      if (e.key === 'Tab') return;
+      e.stopPropagation();
+      if (e.key === 'Escape') { e.preventDefault(); done(null); }
+      else if (e.key === 'Enter' && !e.repeat && document.activeElement === ok && !ok.disabled) { e.preventDefault(); done(checked()); }
+    };
+    document.addEventListener('keydown', onKey, true);
+    box.onclick = (e) => {
+      if (e.target.closest('#plCancel')) done(null);
+      else if (e.target.closest('#plOne')) done('one');
+      else if (e.target.closest('#plOk') && !ok.disabled) done(checked());
+    };
+    list.onchange = refresh;
+    $('#plAll').onchange = (e) => { for (const c of list.querySelectorAll('input')) c.checked = e.target.checked; refresh(); };
+    api.call('yt:playlist', url).then((r) => {
+      if (closed || (r && r.cancelled)) return;
+      if (!r || !r.ok) { $('#plAskSub').textContent = (r && r.message) || tr('Не вдалося отримати плейлист.'); return; }
+      items = r.items;
+      $('#plAskTitle').textContent = r.title;
+      $('#plAskSub').textContent = tr('Відео в плейлисті: {n}. Скачаються з якістю й налаштуваннями, вибраними на головному екрані.', { n: items.length });
+      // уже скачані чи в черзі - без галочки: двічі не качаємо
+      list.innerHTML = items.map((x, i) => `<label class="pl-row${have.has(x.vid) ? ' have' : ''}"><input type="checkbox" data-i="${i}"${have.has(x.vid) ? '' : ' checked'}><span class="t" title="${esc(x.title)}">${esc(x.title)}</span><span class="d">${x.duration ? fmtTime(x.duration) : ''}</span><span class="s">${x.duration ? esc(sizeText(x.duration)) : ''}</span></label>`).join('');
+      const notes = [tr('Обсяг приблизний, для вибраної якості.')];
+      if ([...have].some((v) => items.some((x) => x.vid === v))) notes.push(tr('Сірі - уже є у вашому списку.'));
+      if (r.unavailable) notes.push(tr('Приватних чи видалених відео пропущено: {n}.', { n: r.unavailable }));
+      if (r.upcoming) notes.push(tr('Трансляції й прем\'єри без готового запису (візьмете пізніше): {n}.', { n: r.upcoming }));
+      $('#plNote').hidden = !notes.length; $('#plNote').textContent = notes.join(' ');
+      $('#plHead').hidden = false;
+      refresh();
+      ok.focus();
+    });
+  });
 }
 
 // кнопка «Очистити файл…» завжди чистить; перетягнуті файли - лише з увімкненим автоочищенням
