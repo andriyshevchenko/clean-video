@@ -58,6 +58,7 @@
       <button role="tab" data-view="lib" class="on">Мої відео <span id="libCount"></span></button>
       <button role="tab" data-view="subs">Нове з підписок</button>
       <button role="tab" data-view="chan">Транскрипти каналів</button>
+      <button role="tab" data-view="ev">Журнал подій</button>
     </div>
     <input id="search" type="search" placeholder="Пошук за назвою" spellcheck="false">
     <span class="grow"></span>
@@ -89,6 +90,31 @@
     <p class="chan-note" id="chanGroqNote">Безкоштовний Groq розпізнає приблизно 8 годин звуку на добу. Великий канал займе кілька днів: програма сама чекатиме ліміт і продовжить, поки вона відкрита.</p>
     <div id="chanList"></div>
   </section>
+  <section class="chan ev" id="evView" hidden>
+    <div class="ev-actions">
+      <button class="primary" id="evPickFiles" type="button">Вибрати відео…</button>
+      <button class="ghost" id="evPickFolder" type="button">Вибрати папку…</button>
+      <span class="grow"></span>
+      <span class="chan-dir">Папка: <button class="link" id="evRoot" type="button"></button></span>
+    </div>
+    <p class="chan-note">Для кожного відео: кадри (кожні кілька секунд і на різких змінах сцени), звук і manifest.json для моделі, яка складає журнал подій. Оригінал не змінюється. Обробка йде з низьким пріоритетом, її можна зупинити й продовжити.</p>
+    <details class="ev-settings" id="evSettings">
+      <summary>Налаштування</summary>
+      <div class="ev-grid">
+        <label class="field"><span>Кадри</span>
+          <select id="evInterval"><option value="2000">1 кадр кожні 2 с</option><option value="1000">1 кадр щосекунди</option><option value="500">2 кадри щосекунди</option></select></label>
+        <label class="field"><span>Префікс назви</span><input id="evPrefix" type="text" spellcheck="false" maxlength="12"><small>Папка відео: префікс_дата_номер, напр. da_2026-12-14_01</small></label>
+        <label class="field"><span>Гра</span><input id="evGame" type="text" spellcheck="false"></label>
+        <label class="field"><span>Мова гри</span><input id="evLanguage" type="text" spellcheck="false" maxlength="8"></label>
+        <label class="switch"><input type="checkbox" id="evUpload"><span></span>Завантажувати на Hugging Face</label>
+        <label class="field"><span>Датасет (приватний)</span><input id="evRepo" type="text" spellcheck="false" placeholder="користувач/назва"></label>
+        <label class="field"><span>Токен Hugging Face</span>
+          <div class="row"><input id="evToken" type="password" spellcheck="false" placeholder="hf_…"><button class="ghost" id="evTokenSave" type="button">Зберегти</button></div>
+          <small id="evTokenStatus">Токен з правом запису створюється на <button class="link" data-href="https://huggingface.co/settings/tokens">huggingface.co/settings/tokens</button>.</small></label>
+      </div>
+    </details>
+    <div id="evList"></div>
+  </section>
   <section class="jobs" id="jobs" aria-live="polite"></section>
   <div class="empty" id="empty" hidden>
     <div class="empty-art" aria-hidden="true"></div>
@@ -97,6 +123,26 @@
 </main>
 
 <!-- перегляд і правка знайдених слів -->
+<section id="evPlayer" class="detail" hidden>
+  <div class="detail-head">
+    <button class="back" id="evBack">Назад</button>
+    <h2 id="evTitle"></h2>
+    <span class="grow"></span>
+    <button class="ghost" id="evRefresh">Оновити з Hugging Face</button>
+    <button class="ghost" id="evImport">Відкрити events.json…</button>
+    <button class="ghost" id="evExport">Експорт у Markdown</button>
+  </div>
+  <div class="ev-body">
+    <div class="ev-video"><video id="evVideo" controls preload="metadata"></video></div>
+    <div class="ev-side">
+      <div class="ev-filters">
+        <select id="evImp" aria-label="Важливість"><option value="0">Усі події</option><option value="3">Важливість 3–5</option><option value="4">Важливість 4–5</option><option value="5">Лише 5</option></select>
+        <div class="ev-tags" id="evTags"></div>
+      </div>
+      <div class="ev-events" id="evEvents"></div>
+    </div>
+  </div>
+</section>
 <section id="detail" class="detail" hidden>
   <div class="detail-head">
     <button class="back" id="backBtn">Назад</button>

@@ -1146,13 +1146,189 @@ function ago(ts) {
 }
 function showView(v) {
   $$('.lib-tabs button').forEach((b) => b.classList.toggle('on', b.dataset.view === v));
-  const subs = v === 'subs', chan = v === 'chan';
-  $('#subs').hidden = !subs; $('#subsRefresh').hidden = !subs; $('#chanView').hidden = !chan;
-  $('#jobs').hidden = subs || chan; $('#search').hidden = subs || chan; $('#libFolder').hidden = subs || chan;
+  const subs = v === 'subs', chan = v === 'chan', ev = v === 'ev', other = subs || chan || ev;
+  $('#subs').hidden = !subs; $('#subsRefresh').hidden = !subs; $('#chanView').hidden = !chan; $('#evView').hidden = !ev;
+  $('#jobs').hidden = other; $('#search').hidden = other; $('#libFolder').hidden = other;
   if (subs) { $('#empty').hidden = true; if (!SUBS.items.length && !SUBS.loading) loadFeed(); renderChips(); }
   else if (chan) { $('#empty').hidden = true; loadChans(); }
+  else if (ev) { $('#empty').hidden = true; loadEvs(); }
   else renderJobs();
 }
+
+// ---------------------------------------------------------------- журнал подій
+const EV = { list: new Map(), loaded: false, cur: null, data: null, tags: new Set() };
+async function loadEvs() {
+  const r = await api.call('ev:list');
+  if (!r || !r.ok) return;
+  EV.list = new Map(r.list.map((e) => [e.id, e]));
+  $('#evRoot').textContent = r.root; $('#evRoot').title = r.root;
+  if (!EV.loaded) {
+    EV.loaded = true;
+    const s = S.settings;
+    $('#evInterval').value = String(s.evInterval || 2000);
+    $('#evPrefix').value = s.evPrefix || ''; $('#evGame').value = s.evGame || ''; $('#evLanguage').value = s.evLanguage || '';
+    $('#evUpload').checked = !!s.evUpload; $('#evRepo').value = s.evRepo || '';
+    if (r.tokenSet) { $('#evToken').placeholder = tr('Збережено. Вставте новий, щоб замінити'); }
+    else $('#evSettings').open = true;   // токена ще немає - одразу показуємо, куди його вставити
+  }
+  renderEvs();
+}
+const evStatus = (e) => {
+  const p = e.progress;
+  if (e.status === 'queued') return tr('У черзі');
+  if (e.status === 'extracting') {
+    if (p && p.stage === 'audio') return tr('Витягую звук…');
+    if (!p) return tr('Готую…');
+    return tr('Кадри: {a} з {b}', { a: fmtTime(p.done), b: fmtTime(p.total) }) + (p.eta != null ? ', ' + tr('лишилось ≈ {t}', { t: fmtTime(p.eta) }) : '');
+  }
+  if (e.status === 'uploading') {
+    if (e.wait) return tr('Немає зв\'язку з Hugging Face. Повторю за {s} с', { s: Math.max(0, Math.round((e.wait.until - Date.now()) / 1000)) });
+    const u = e.upload || {};
+    return u.total == null ? tr('Перевіряю, що вже є в датасеті…') : tr('Завантажую: {a} з {b}', { a: fmtSize(u.sent || 0), b: fmtSize(u.total) });
+  }
+  if (e.status === 'extracted') return tr('Кадри готові') + (e.upload ? ' ' + tr('(не завантажено: немає токена чи датасету)') : '');
+  if (e.status === 'uploaded') return tr('Завантажено на Hugging Face');
+  if (e.status === 'stopped') return tr('Зупинено. «Продовжити» доробить решту, готове не рахується вдруге.');
+  if (e.status === 'error') return e.error || tr('Помилка');
+  return '';
+};
+function renderEvs() {
+  const list = [...EV.list.values()].sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+  $('#evList').innerHTML = list.map((e) => {
+    const busy = ['queued', 'extracting', 'uploading'].includes(e.status);
+    const p = e.progress, u = e.upload || {};
+    const pct = e.status === 'uploading' && u.total ? Math.round((u.sent || 0) / u.total * 100) : p && p.total ? Math.round(p.done / p.total * 100) : ['extracted', 'uploaded'].includes(e.status) ? 100 : 0;
+    const meta = [e.source.split(/[\\/]/).pop(), e.duration ? fmtTime(e.duration) : null, e.frames ? tr('кадрів: {n}', { n: e.frames }) : null,
+      e.bytes ? fmtSize(e.bytes) + (e.duration ? ' (' + tr('{s} на годину', { s: fmtSize(e.bytes / e.duration * 3600) }) + ')' : '') : null,
+      e.nEvents ? tr('подій: {n}', { n: e.nEvents }) : null].filter(Boolean).join(', ');
+    const done = ['extracted', 'uploaded'].includes(e.status);
+    return `<div class="chan-card ev-card" data-id="${esc(e.id)}" data-status="${esc(e.status)}">
+      <div class="chan-top"><b>${esc(e.id)}</b><span class="chan-st">${esc(evStatus(e))}</span><span class="grow"></span>
+        ${busy ? `<button class="ghost" data-ea="stop">${tr('Зупинити')}</button>` : done ? '' : `<button class="ghost" data-ea="resume">${tr('Продовжити')}</button>`}
+        ${done ? `<button class="primary" data-ea="view">${tr('Журнал')}</button>` : ''}
+        ${done && e.status !== 'uploaded' ? `<button class="ghost" data-ea="upload">${tr('Завантажити на HF')}</button>` : ''}
+        ${e.status === 'uploaded' && u.url ? `<button class="link" data-href="${esc(u.url)}">${tr('Папка в датасеті')}</button>` : ''}
+        <button class="link" data-ea="open">${tr('Відкрити папку')}</button>
+        ${busy ? '' : `<button class="link" data-ea="remove" title="${esc(tr('Прибрати зі списку. Файли на диску лишаться.'))}">${tr('Прибрати')}</button>`}</div>
+      <div class="bar"><i style="width:${pct}%"></i></div>
+      <div class="chan-meta">${esc(meta)}</div></div>`;
+  }).join('') || `<p class="chan-note">${esc(tr('Тут з\'являться відео, підготовлені для журналу подій.'))}</p>`;
+}
+setInterval(() => { if (!$('#evView').hidden && [...EV.list.values()].some((e) => e.wait)) renderEvs(); }, 1000);
+api.on('ev', (e) => { EV.list.set(e.id, e); if (!$('#evView').hidden) renderEvs(); });
+const evAdd = async (kind) => {
+  const paths = await api.call('ev:pick', kind);
+  if (!paths || !paths.length) return;
+  const r = await api.call('ev:add', paths);
+  if (!r.ok) return toast(r.message, 'bad');
+  toast(r.skipped ? tr('Додано: {n}. Уже були в списку: {m}.', { n: r.added, m: r.skipped }) : tr('Додано: {n}.', { n: r.added }), 'ok');
+  loadEvs();
+};
+$('#evPickFiles').addEventListener('click', () => evAdd('files'));
+$('#evPickFolder').addEventListener('click', () => evAdd('folder'));
+$('#evRoot').addEventListener('click', () => api.call('ev:open-root'));
+for (const [sel, key, fn] of [['#evInterval', 'evInterval', (el) => Number(el.value)], ['#evPrefix', 'evPrefix', (el) => el.value.trim()], ['#evGame', 'evGame', (el) => el.value.trim()],
+  ['#evLanguage', 'evLanguage', (el) => el.value.trim()], ['#evUpload', 'evUpload', (el) => el.checked], ['#evRepo', 'evRepo', (el) => el.value.trim()]]) {
+  $(sel).addEventListener('change', (e) => saveSetting({ [key]: fn(e.target) }));
+}
+$('#evTokenSave').addEventListener('click', async () => {
+  const st = $('#evTokenStatus');
+  st.className = ''; st.textContent = tr('Перевіряю…');
+  const r = await api.call('hf:set-token', $('#evToken').value);
+  st.className = r.ok ? 'ok' : 'bad'; st.textContent = r.message;
+  if (r.ok) { $('#evToken').value = ''; $('#evToken').placeholder = tr('Збережено. Вставте новий, щоб замінити'); }
+});
+$('#evList').addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-ea]');
+  if (!b) return;
+  const id = b.closest('.ev-card').dataset.id, a = b.dataset.ea;
+  if (a === 'view') return openEvPlayer(id);
+  if (a === 'upload') {   // перед завантаженням - розмір
+    const p = await api.call('ev:upload-plan', id);
+    if (!p.ok) return toast(p.message, 'bad');
+    if (!p.files) { toast(tr('Усе вже є в датасеті.'), 'ok'); }
+    else if (!confirm(tr('Завантажити в приватний датасет {n} файлів, {s}?', { n: p.files, s: fmtSize(p.todo) }))) return;
+  }
+  const r = await api.call('ev:' + a, id);
+  if (r && r.ok === false && r.message) toast(r.message, 'bad');
+  if (a === 'remove') { EV.list.delete(id); renderEvs(); }
+});
+
+// перегляд журналу: відео зліва, події справа; клік - перемотка на початок події
+const msTime = (ms) => fmtTime(Math.floor(ms / 1000));
+async function openEvPlayer(id, refresh) {
+  const r = await api.call('ev:events', id, { refresh: !!refresh });
+  if (!r || !r.ok) return toast(tr('Не вдалося відкрити'), 'bad');
+  EV.cur = id; EV.data = r; EV.tags = new Set();
+  $('#evTitle').textContent = id;
+  const v = $('#evVideo');
+  if (v.dataset.src !== r.video) { v.src = r.video; v.dataset.src = r.video; }
+  $('#evPlayer').hidden = false;
+  if (refresh && !r.events) toast(tr('У датасеті ще немає events.json для цього відео.'));
+  renderEvEvents();
+}
+function renderEvEvents() {
+  const r = EV.data;
+  const box = $('#evEvents');
+  if (!r || !r.events) {
+    $('#evTags').innerHTML = '';
+    box.innerHTML = `<div class="ev-empty">${esc(tr('Журналу ще немає. Коли модель обробить кадри, натисніть «Оновити з Hugging Face» або відкрийте events.json з диска.'))}</div>`;
+    return;
+  }
+  const all = [...new Set(r.events.flatMap((x) => x.tags))].sort();
+  $('#evTags').innerHTML = all.map((t) => `<button type="button" data-tag="${esc(t)}" aria-pressed="${EV.tags.has(t)}">${esc(t)}</button>`).join('');
+  const min = Number($('#evImp').value) || 0;
+  const shown = r.events.filter((x) => (!min || (x.importance || 0) >= min) && (!EV.tags.size || x.tags.some((t) => EV.tags.has(t))));
+  box.innerHTML = shown.map((x) => `<button type="button" class="ev-ev" data-t="${x.t_start_ms}">
+      ${x.frame ? `<img loading="lazy" src="${esc(r.frameBase + x.frame)}" alt="">` : '<span></span>'}
+      <span><span class="tm">${msTime(x.t_start_ms)}${x.t_end_ms != null ? '–' + msTime(x.t_end_ms) : ''}</span>${x.location ? ` <span class="loc">${esc(x.location)}</span>` : ''}
+      <div class="sum">${esc(x.summary || '')}</div>
+      <div class="meta">${esc([x.importance ? '★'.repeat(x.importance) : null, x.tags.join(', ') || null, x.hp ? 'HP: ' + x.hp : null].filter(Boolean).join('  ·  '))}</div>
+      ${x.text_seen ? `<div class="meta">«${esc(x.text_seen)}»</div>` : ''}</span></button>`).join('')
+    || `<div class="ev-empty">${esc(tr('Немає подій з такими фільтрами.'))}</div>`;
+}
+$('#evEvents').addEventListener('click', (e) => {
+  const b = e.target.closest('.ev-ev');
+  if (!b) return;
+  for (const x of $$('#evEvents .ev-ev.on')) x.classList.remove('on');
+  b.classList.add('on');
+  const v = $('#evVideo');
+  v.currentTime = Number(b.dataset.t) / 1000;
+  v.play().catch(() => {});
+});
+$('#evTags').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-tag]');
+  if (!b) return;
+  const t = b.dataset.tag;
+  if (EV.tags.has(t)) EV.tags.delete(t); else EV.tags.add(t);
+  renderEvEvents();
+});
+$('#evImp').addEventListener('change', renderEvEvents);
+$('#evBack').addEventListener('click', () => { const v = $('#evVideo'); v.pause(); v.removeAttribute('src'); v.dataset.src = ''; v.load(); $('#evPlayer').hidden = true; EV.cur = null; });
+$('#evRefresh').addEventListener('click', () => EV.cur && openEvPlayer(EV.cur, true));
+$('#evImport').addEventListener('click', async () => {
+  if (!EV.cur) return;
+  const r = await api.call('ev:import-events', EV.cur);
+  if (r.ok) openEvPlayer(EV.cur); else if (r.message) toast(r.message, 'bad');
+});
+// Markdown для роботи над сценарієм: ті події, що зараз видно (з урахуванням фільтрів)
+$('#evExport').addEventListener('click', async () => {
+  const r = EV.data;
+  if (!r || !r.events) return toast(tr('Журналу ще немає.'), 'bad');
+  const min = Number($('#evImp').value) || 0;
+  const shown = r.events.filter((x) => (!min || (x.importance || 0) >= min) && (!EV.tags.size || x.tags.some((t) => EV.tags.has(t))));
+  const lines = [`# ${EV.cur}`, '', r.model ? `${tr('Модель')}: ${r.model}` : '', ''];
+  for (const x of shown) {
+    lines.push(`## ${msTime(x.t_start_ms)}${x.t_end_ms != null ? '–' + msTime(x.t_end_ms) : ''}${x.location ? ' · ' + x.location : ''}`);
+    if (x.summary) lines.push('', x.summary);
+    const meta = [x.importance ? `${tr('важливість')} ${x.importance}` : null, x.tags.length ? x.tags.join(', ') : null, x.hp ? 'HP: ' + x.hp : null].filter(Boolean).join('; ');
+    if (meta) lines.push('', `_${meta}_`);
+    if (x.text_seen) lines.push('', `> ${x.text_seen.replace(/\n/g, '\n> ')}`);
+    lines.push('');
+  }
+  const out = await api.call('ev:export-md', EV.cur, lines.join('\n'));
+  if (out.ok) toast(tr('Збережено: {f}', { f: out.path }), 'ok');
+});
 
 // ---------------------------------------------------------------- транскрипти каналів
 const CH = { list: new Map(), dir: '', loaded: false };
