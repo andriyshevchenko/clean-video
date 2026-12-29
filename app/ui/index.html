@@ -111,6 +111,13 @@
         <label class="field"><span>Токен Hugging Face</span>
           <div class="row"><input id="evToken" type="password" spellcheck="false" placeholder="hf_…"><button class="ghost" id="evTokenSave" type="button">Зберегти</button></div>
           <small id="evTokenStatus">Токен з правом запису створюється на <button class="link" data-href="https://huggingface.co/settings/tokens">huggingface.co/settings/tokens</button>.</small></label>
+        <h4 class="ev-sub">Розпізнавання подій</h4>
+        <label class="field"><span>Ключ сервісу</span>
+          <div class="row"><input id="evAiKey" type="password" spellcheck="false" placeholder="sk-or-…"><button class="ghost" id="evAiKeySave" type="button">Зберегти</button></div>
+          <small id="evAiKeyStatus">Ключ створюється на <button class="link" data-href="https://openrouter.ai/settings/keys">openrouter.ai/settings/keys</button>. Спершу поповніть баланс на <button class="link" data-href="https://openrouter.ai/settings/credits">openrouter.ai/settings/credits</button> (≈ $0.2–0.5 на годину відео).</small></label>
+        <label class="switch"><input type="checkbox" id="evAiAuto"><span></span>Розпізнавати одразу після кадрів</label>
+        <label class="field"><span>Сервіс</span><input id="evAiUrl" type="text" spellcheck="false"><small>Будь-який сервіс з протоколом OpenAI, напр. власний сервер на RunPod.</small></label>
+        <label class="field"><span>Модель</span><input id="evAiModel" type="text" spellcheck="false"></label>
       </div>
     </details>
     <div id="evList"></div>

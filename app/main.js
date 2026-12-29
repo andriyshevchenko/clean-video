@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, dialog, shell, net, session, nativeTheme, protocol, safeStorage } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, net, session, nativeTheme, protocol, safeStorage, nativeImage } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const { pathToFileURL } = require('url');
@@ -16,6 +16,7 @@ const { zipAsync } = require('./lib/zip');
 const channel = require('./lib/channel');
 const prep = require('./lib/prep');
 const hf = require('./lib/hf');
+const ai = require('./lib/ai');
 const speakers = require('./lib/speakers');
 
 // ---------------------------------------------------------------- папки: спільна папка даних для всіх копій програми
@@ -29,7 +30,8 @@ const P = {
   jobs: path.join(HOME, 'work', 'jobs.json'),
   chans: path.join(HOME, 'work', 'channels.json'),   // «Транскрипти каналу»
   evlog: path.join(HOME, 'work', 'evlog.json'),   // «Журнал подій»: підготовлені відео
-  hfToken: path.join(HOME, 'hf-token.bin'),   // токен Hugging Face, зашифрований засобами Windows
+  hfToken: path.join(HOME, 'hf-token.bin'),
+  aiKey: path.join(HOME, 'ai-key.bin'),   // ключ сервісу розпізнавання подій (OpenRouter тощо), зашифрований   // токен Hugging Face, зашифрований засобами Windows
   work: path.join(HOME, 'work'),
   thumbs: path.join(HOME, 'work', 'thumbs'),
   log: path.join(HOME, 'log.txt'),
@@ -77,6 +79,7 @@ const DEFAULTS = {
   restreamDelay: 30, uncheckedAudio: 'mute', channels: [],
   chanLang: 'auto', chanSpeakers: false, chanDir: '', chanKeepAudio: false,
   // «Журнал подій»: кадри для моделі
+  evAiUrl: 'https://openrouter.ai/api/v1', evAiModel: 'qwen/qwen3-vl-30b-a3b-instruct', evAiAuto: true,   // розпізнавання подій
   evInterval: 2000, evPrefix: 'da', evUpload: true, evRepo: '',   // датасет: «користувач/назва», вводить користувач
   evGame: 'S.T.A.L.K.E.R.: Call of Pripyat — Dead Air', evLanguage: 'ru',   // «Транскрипти каналу»: останній вибір у формі
   uiLang: '',   // порожньо: за мовою Windows
@@ -100,6 +103,7 @@ function okAsrUrl(u) {
   return x.protocol === 'http:' && /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[::1\]$)|\.local$/.test(x.hostname);
 }
 if (!okAsrUrl(settings.asrUrl)) settings.asrUrl = DEFAULTS.asrUrl;
+if (!okAsrUrl(settings.evAiUrl)) settings.evAiUrl = DEFAULTS.evAiUrl;
 groq.setBase(settings.asrUrl);
 // мова потрібна вже тут (повідомлення при завантаженні списку); мову Windows уточнимо, коли програма буде готова
 I18N.setLang(settings.uiLang || 'uk');
@@ -724,6 +728,8 @@ H('settings:set', (patch) => {
   const before = { ...settings };
   for (const k of Object.keys(patch || {})) if (k in DEFAULTS) settings[k] = patch[k];
   if (!okAsrUrl(settings.asrUrl)) { settings.asrUrl = DEFAULTS.asrUrl; settings.model = DEFAULTS.model; }
+  if (!okAsrUrl(settings.evAiUrl)) settings.evAiUrl = DEFAULTS.evAiUrl;
+  if (!String(settings.evAiModel || '').trim()) settings.evAiModel = DEFAULTS.evAiModel;
   // свій ключ для кожного сервісу: ключ Groq не має піти в DeepInfra, коли перемкнули сервіс
   if (before.asrUrl !== settings.asrUrl && !('groqKey' in (patch || {}))) {
     settings.asrKeys = { ...(settings.asrKeys || {}), [before.asrUrl]: before.groqKey };
@@ -1278,23 +1284,31 @@ H('yt:feed', async ({ channelUrl, force } = {}) => {
 // ---------------------------------------------------------------- журнал подій (кадри для моделі)
 // Відео -> кадри + звук + manifest.json (prep.js) -> приватний датасет Hugging Face (hf.js) -> events.json від моделі ->
 // перегляд у програмі. Одне відео за раз, з низьким пріоритетом: ноутбуком можна користуватись.
-const hfToken = {
+const secret = (file) => ({
   get() {
     try {
-      const b = fs.readFileSync(P.hfToken);
+      const b = fs.readFileSync(file);
       if (b.subarray(0, 6).toString() === 'plain:') return b.subarray(6).toString();   // де шифрування немає (Linux без сховища ключів)
       return safeStorage.decryptString(b);
     } catch { return ''; }
   },
   set(t) {
-    if (!t) { fs.rmSync(P.hfToken, { force: true }); return; }
+    if (!t) { fs.rmSync(file, { force: true }); return; }
     const enc = safeStorage.isEncryptionAvailable() ? safeStorage.encryptString(t) : Buffer.concat([Buffer.from('plain:'), Buffer.from(t)]);
-    writeAtomic(P.hfToken, enc);
+    writeAtomic(file, enc);
   },
+});
+const hfToken = secret(P.hfToken);
+// ключ розпізнавання привʼязаний до сервісу: перемкнули адресу (напр. на свій сервер) - ключ OpenRouter туди не піде
+const aiStore = secret(P.aiKey);
+const originOf = (u) => { try { return new URL(u).origin; } catch { return ''; } };
+const aiKey = {
+  get() { try { const j = JSON.parse(aiStore.get()); return j && j.origin === originOf(settings.evAiUrl) ? String(j.key || '') : ''; } catch { return ''; } },
+  set(k) { aiStore.set(k ? JSON.stringify({ origin: originOf(settings.evAiUrl), key: k }) : ''); },
 };
 let evs = [];
 try { evs = JSON.parse(fs.readFileSync(P.evlog, 'utf8')); } catch { }
-for (const e of evs) if (['extracting', 'uploading', 'queued'].includes(e.status)) { e.status = 'stopped'; e.wait = null; }
+for (const e of evs) { e.only = null; if (['extracting', 'uploading', 'recognizing', 'queued'].includes(e.status)) { e.status = 'stopped'; e.wait = null; } }
 const evRoot = () => path.join(settings.outDir, tr('Журнал подій'));
 let evSaveT = null;
 const saveEvs = () => { try { writeAtomic(P.evlog, JSON.stringify(evs, null, 1)); } catch { } };
@@ -1339,12 +1353,16 @@ async function evRun(e) {
     });
     log('ev', e.id, 'extracted', res.manifest.frames.length, 'frames', res.bytes, 'bytes', JSON.stringify(res.manifest.source));
     evUpdate(e, { status: 'extracted', bytes: res.bytes, frames: res.manifest.frames.length, duration: res.info.duration, source_info: res.manifest.source, progress: null });
+    // спершу розпізнавання (тоді в датасет піде готовий events.json), потім завантаження.
+    // only: кнопка «Розпізнати» не чекає на Hugging Face, кнопка «Завантажити» не запускає платне розпізнавання
+    if (e.ai && e.only !== 'upload') await evRecognize(e, r, aiKey.get());
     const token = hfToken.get();
-    if (e.upload && token && hf.validRepo(settings.evRepo)) await evUpload(e, r, token);
+    if (e.upload && token && hf.validRepo(settings.evRepo) && e.only !== 'ai') await evUpload(e, r, token);
+    else if (e.aiDone && e.status !== 'recognized') evUpdate(e, { status: 'recognized' });
   } catch (err) {
-    if (r.stopped || err instanceof prep.Stop || err instanceof hf.Stop) evUpdate(e, { status: 'stopped', wait: null });
+    if (r.stopped || err instanceof prep.Stop || err instanceof hf.Stop || err instanceof ai.Stop) evUpdate(e, { status: 'stopped', wait: null });
     else { log('ev', e.id, 'error', err.stack || err); evUpdate(e, { status: 'error', error: String(err.message || err), wait: null }); }
-  } finally { untrack('ev:' + e.id, r); saveEvs(); }
+  } finally { e.only = null; untrack('ev:' + e.id, r); saveEvs(); }
 }
 async function evUpload(e, r, token) {
   evUpdate(e, { status: 'uploading', wait: null, upload: { sent: 0, total: null, repo: settings.evRepo } });
@@ -1353,9 +1371,41 @@ async function evUpload(e, r, token) {
     onProgress: (p) => evUpdate(e, { wait: null, upload: { ...e.upload, sent: p.sent, total: p.total, files: p.files, filesTotal: p.filesTotal } }),
     onWait: (sec, msg) => { log('ev', e.id, 'upload retry in', sec, 's:', String(msg).slice(0, 200)); evUpdate(e, { wait: { until: Date.now() + sec * 1000 } }); },
   });
-  evUpdate(e, { status: 'uploaded', wait: null, upload: { ...e.upload, url: out.url, at: Date.now() } });
+  evUpdate(e, { status: e.aiDone ? 'recognized' : 'uploaded', wait: null, upload: { ...e.upload, url: out.url, at: Date.now() } });
 }
-H('ev:list', () => ({ ok: true, list: evs, root: evRoot(), tokenSet: !!hfToken.get(), encrypted: safeStorage.isEncryptionAvailable() }));
+async function evRecognize(e, r, key) {
+  if (!key) throw new Error(tr('Спершу збережіть ключ сервісу розпізнавання (налаштування вгорі).'));
+  const model = settings.evAiModel;
+  evUpdate(e, { status: 'recognizing', wait: null, progress: null, aiModel: model });
+  const out = await ai.recognize({
+    dir: e.dir, url: settings.evAiUrl, key, model, signal: r.abort.signal, fetch: fetcher, log: (...a) => log('ev', e.id, ...a),
+    resize: (buf) => { const im = nativeImage.createFromBuffer(buf); const w = im.getSize().width; return w > 960 ? im.resize({ width: 960, quality: 'good' }).toJPEG(80) : buf; },
+    onProgress: (p) => evUpdate(e, { wait: null, progress: { done: p.done, total: p.total, stage: 'ai' }, aiUsage: p.usage }),
+    onWait: (sec, msg) => { if (sec) log('ev', e.id, 'ai retry in', sec, 's:', String(msg).slice(0, 200)); evUpdate(e, { wait: sec ? { until: Date.now() + sec * 1000 } : null }); },
+  });
+  log('ev', e.id, 'recognized', out.events, 'events', JSON.stringify(out.usage), 'failed minutes', out.failed);
+  evUpdate(e, { status: 'recognized', ai: false, aiDone: true, aiAt: Date.now(), nEvents: out.events, aiUsage: out.usage, aiFailed: out.failed, progress: null, wait: null });
+}
+H('ev:list', () => ({ ok: true, list: evs, root: evRoot(), tokenSet: !!hfToken.get(), aiKeySet: !!aiKey.get(), encrypted: safeStorage.isEncryptionAvailable() }));
+H('ev:recognize', (id) => {
+  const e = evs.find((x) => x.id === id);
+  if (!e) return { ok: false };
+  if (!aiKey.get()) return { ok: false, message: tr('Спершу збережіть ключ сервісу розпізнавання (налаштування вгорі).') };
+  const busy = running.has('ev:' + id) || evQueue.includes(id);
+  e.ai = true; if (!busy) e.only = 'ai';   // уже йде - розпізнавання просто додається до поточного запуску
+  return ipcResume(id);
+});
+H('ai:set-key', async (key) => {
+  key = String(key || '').trim();
+  if (!key) { aiKey.set(''); return { ok: true, message: tr('Ключ видалено.') }; }
+  if (key.length > 300 || /\s/.test(key)) return { ok: false, message: tr('Це не схоже на ключ.') };
+  try {
+    const k = await ai.checkKey(settings.evAiUrl, key, { fetch: fetcher });
+    aiKey.set(key);
+    const left = k.balance != null ? ' ' + (k.balance > 0.01 ? tr('Залишок: ${s}.', { s: k.balance.toFixed(2) }) : tr('Але баланс порожній: поповніть його, інакше розпізнавання не почнеться.')) : '';
+    return { ok: true, message: tr('Ключ працює.') + left + (safeStorage.isEncryptionAvailable() ? ' ' + tr('Збережено зашифрованим.') : '') };
+  } catch (err) { return { ok: false, message: String(err.message || err).slice(0, 300) }; }
+});
 H('ev:pick', async (kind) => {
   const props = kind === 'folder' ? ['openDirectory'] : ['openFile', 'multiSelections'];
   const r = await dialog.showOpenDialog(win, { title: kind === 'folder' ? tr('Папка з відео') : tr('Виберіть відео'), properties: props,
@@ -1383,7 +1433,7 @@ H('ev:add', (paths) => {
     const id = prep.makeVideoId(f, settings.evPrefix, taken);
     taken.add(id);
     const e = { id, source: f, dir: path.join(evRoot(), id), intervalMs: [500, 1000, 2000].includes(Number(settings.evInterval)) ? Number(settings.evInterval) : 2000,
-      upload: !!settings.evUpload, status: 'queued', createdAt: Date.now() };
+      upload: !!settings.evUpload, ai: !!(settings.evAiAuto && aiKey.get()), status: 'queued', createdAt: Date.now() };
     evs.push(e); send('ev', e); evEnqueue(id); added++;
   }
   saveEvs();
@@ -1426,7 +1476,8 @@ H('ev:upload-plan', async (id) => {
 H('ev:upload', (id) => {
   const e = evs.find((x) => x.id === id);
   if (!e) return { ok: false };
-  e.upload = true;
+  const busy = running.has('ev:' + id) || evQueue.includes(id);
+  e.upload = true; if (!busy) e.only = 'upload';
   return ipcResume(id);
 });
 const ipcResume = (id) => { const e = evs.find((x) => x.id === id); if (running.has('ev:' + id) || evQueue.includes(id)) return { ok: true }; evUpdate(e, { status: 'queued', error: null }); evEnqueue(id); return { ok: true }; };
@@ -1703,5 +1754,5 @@ if (gotLock) app.whenReady().then(() => {
 function stopAll() { for (const r of running.values()) { r.stopped = true; r.abort.abort(); for (const c of r.children) killTree(c); } }
 app.on('window-all-closed', () => app.quit());
 // і при закритті вікна, і при встановленні оновлення (quitAndInstall не викликає window-all-closed)
-app.on('before-quit', () => { for (const e of evs) if (['extracting', 'uploading', 'queued'].includes(e.status)) { e.status = 'stopped'; e.wait = null; } saveEvs(); stopAll(); clearTimeout(saveTimer); saveJobs(); for (const c of chans) if (['listing', 'running', 'waiting'].includes(c.status)) { c.status = 'stopped'; c.wait = null; c.current = null; } saveChans(); });
+app.on('before-quit', () => { for (const e of evs) if (['extracting', 'uploading', 'recognizing', 'queued'].includes(e.status)) { e.status = 'stopped'; e.wait = null; } saveEvs(); stopAll(); clearTimeout(saveTimer); saveJobs(); for (const c of chans) if (['listing', 'running', 'waiting'].includes(c.status)) { c.status = 'stopped'; c.wait = null; c.current = null; } saveChans(); });
 process.on('uncaughtException', (e) => { log('uncaught', e.stack || e); });

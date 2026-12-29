@@ -1168,8 +1168,10 @@ async function loadEvs() {
     $('#evInterval').value = String(s.evInterval || 2000);
     $('#evPrefix').value = s.evPrefix || ''; $('#evGame').value = s.evGame || ''; $('#evLanguage').value = s.evLanguage || '';
     $('#evUpload').checked = !!s.evUpload; $('#evRepo').value = s.evRepo || '';
+    $('#evAiUrl').value = s.evAiUrl || ''; $('#evAiModel').value = s.evAiModel || ''; $('#evAiAuto').checked = !!s.evAiAuto;
     if (r.tokenSet) { $('#evToken').placeholder = tr('Збережено. Вставте новий, щоб замінити'); }
-    else $('#evSettings').open = true;   // токена ще немає - одразу показуємо, куди його вставити
+    if (r.aiKeySet) { $('#evAiKey').placeholder = tr('Збережено. Вставте новий, щоб замінити'); }
+    if (!r.aiKeySet || (s.evUpload && !r.tokenSet)) $('#evSettings').open = true;   // ключа ще немає - одразу показуємо, куди його вставити
   }
   renderEvs();
 }
@@ -1186,6 +1188,11 @@ const evStatus = (e) => {
     const u = e.upload || {};
     return u.total == null ? tr('Перевіряю, що вже є в датасеті…') : tr('Завантажую: {a} з {b}', { a: fmtSize(u.sent || 0), b: fmtSize(u.total) });
   }
+  if (e.status === 'recognizing') {
+    if (e.wait) return tr('Сервіс розпізнавання не відповідає. Повторю за {s} с', { s: Math.max(0, Math.round((e.wait.until - Date.now()) / 1000)) });
+    return p && p.total ? tr('Розпізнаю події: {a} хв з {b}', { a: p.done, b: p.total }) : tr('Розпізнаю події…');
+  }
+  if (e.status === 'recognized') return tr('Журнал готовий') + (e.aiFailed ? ' ' + tr('(не розпізнано хвилин: {n}, натисніть «Дорозпізнати»)', { n: e.aiFailed }) : '') + (e.upload && e.upload.at && !(e.aiAt > e.upload.at) ? ', ' + tr('завантажено на Hugging Face') : '');
   if (e.status === 'extracted') return tr('Кадри готові') + (e.upload ? ' ' + tr('(не завантажено: немає токена чи датасету)') : '');
   if (e.status === 'uploaded') return tr('Завантажено на Hugging Face');
   if (e.status === 'stopped') return tr('Зупинено. «Продовжити» доробить решту, готове не рахується вдруге.');
@@ -1195,19 +1202,25 @@ const evStatus = (e) => {
 function renderEvs() {
   const list = [...EV.list.values()].sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
   $('#evList').innerHTML = list.map((e) => {
-    const busy = ['queued', 'extracting', 'uploading'].includes(e.status);
+    const busy = ['queued', 'extracting', 'uploading', 'recognizing'].includes(e.status);
     const p = e.progress, u = e.upload || {};
-    const pct = e.status === 'uploading' && u.total ? Math.round((u.sent || 0) / u.total * 100) : p && p.total ? Math.round(p.done / p.total * 100) : ['extracted', 'uploaded'].includes(e.status) ? 100 : 0;
+    const pct = e.status === 'uploading' && u.total ? Math.round((u.sent || 0) / u.total * 100) : p && p.total ? Math.round(p.done / p.total * 100) : ['extracted', 'uploaded', 'recognized'].includes(e.status) ? 100 : 0;
     const meta = [e.source.split(/[\\/]/).pop(), e.duration ? fmtTime(e.duration) : null, e.frames ? tr('кадрів: {n}', { n: e.frames }) : null,
       e.bytes ? fmtSize(e.bytes) + (e.duration ? ' (' + tr('{s} на годину', { s: fmtSize(e.bytes / e.duration * 3600) }) + ')' : '') : null,
-      e.nEvents ? tr('подій: {n}', { n: e.nEvents }) : null].filter(Boolean).join(', ');
-    const done = ['extracted', 'uploaded'].includes(e.status);
+      e.nEvents ? tr('подій: {n}', { n: e.nEvents }) : null,
+      e.aiUsage && e.aiUsage.cost ? tr('розпізнавання: ≈ ${c}', { c: e.aiUsage.cost < 0.01 ? e.aiUsage.cost.toFixed(4) : e.aiUsage.cost.toFixed(2) }) : null].filter(Boolean).join(', ');
+    const done = ['extracted', 'uploaded', 'recognized'].includes(e.status);
+    // розпізнати: ще не було; «дорозпізнати» - лишились невдалі хвилини; «знову» - вибрали іншу модель
+    const other = e.aiDone && e.aiModel && e.aiModel !== S.settings.evAiModel;
+    const canAi = !busy && e.frames > 0 && (!e.aiDone || e.aiFailed || other);
+    const aiLabel = !e.aiDone ? tr('Розпізнати події') : other ? tr('Розпізнати знову') : tr('Дорозпізнати');
     return `<div class="chan-card ev-card" data-id="${esc(e.id)}" data-status="${esc(e.status)}">
       <div class="chan-top"><b>${esc(e.id)}</b><span class="chan-st">${esc(evStatus(e))}</span><span class="grow"></span>
         ${busy ? `<button class="ghost" data-ea="stop">${tr('Зупинити')}</button>` : done ? '' : `<button class="ghost" data-ea="resume">${tr('Продовжити')}</button>`}
-        ${done ? `<button class="primary" data-ea="view">${tr('Журнал')}</button>` : ''}
-        ${done && e.status !== 'uploaded' ? `<button class="ghost" data-ea="upload">${tr('Завантажити на HF')}</button>` : ''}
-        ${e.status === 'uploaded' && u.url ? `<button class="link" data-href="${esc(u.url)}">${tr('Папка в датасеті')}</button>` : ''}
+        ${canAi ? `<button class="${e.aiDone ? 'ghost' : 'primary'}" data-ea="recognize">${aiLabel}</button>` : ''}
+        ${done || e.nEvents ? `<button class="${e.status === 'recognized' ? 'primary' : 'ghost'}" data-ea="view">${tr('Журнал')}</button>` : ''}
+        ${done && (!u.at || (e.aiAt && e.aiAt > u.at)) ? `<button class="ghost" data-ea="upload">${tr('Завантажити на HF')}</button>` : ''}
+        ${u.url && u.at ? `<button class="link" data-href="${esc(u.url)}">${tr('Папка в датасеті')}</button>` : ''}
         <button class="link" data-ea="open">${tr('Відкрити папку')}</button>
         ${busy ? '' : `<button class="link" data-ea="remove" title="${esc(tr('Прибрати зі списку. Файли на диску лишаться.'))}">${tr('Прибрати')}</button>`}</div>
       <div class="bar"><i style="width:${pct}%"></i></div>
@@ -1228,7 +1241,8 @@ $('#evPickFiles').addEventListener('click', () => evAdd('files'));
 $('#evPickFolder').addEventListener('click', () => evAdd('folder'));
 $('#evRoot').addEventListener('click', () => api.call('ev:open-root'));
 for (const [sel, key, fn] of [['#evInterval', 'evInterval', (el) => Number(el.value)], ['#evPrefix', 'evPrefix', (el) => el.value.trim()], ['#evGame', 'evGame', (el) => el.value.trim()],
-  ['#evLanguage', 'evLanguage', (el) => el.value.trim()], ['#evUpload', 'evUpload', (el) => el.checked], ['#evRepo', 'evRepo', (el) => el.value.trim()]]) {
+  ['#evLanguage', 'evLanguage', (el) => el.value.trim()], ['#evUpload', 'evUpload', (el) => el.checked], ['#evRepo', 'evRepo', (el) => el.value.trim()],
+  ['#evAiUrl', 'evAiUrl', (el) => el.value.trim()], ['#evAiModel', 'evAiModel', (el) => el.value.trim()], ['#evAiAuto', 'evAiAuto', (el) => el.checked]]) {
   $(sel).addEventListener('change', (e) => saveSetting({ [key]: fn(e.target) }));
 }
 $('#evTokenSave').addEventListener('click', async () => {
@@ -1237,6 +1251,13 @@ $('#evTokenSave').addEventListener('click', async () => {
   const r = await api.call('hf:set-token', $('#evToken').value);
   st.className = r.ok ? 'ok' : 'bad'; st.textContent = r.message;
   if (r.ok) { $('#evToken').value = ''; $('#evToken').placeholder = tr('Збережено. Вставте новий, щоб замінити'); }
+});
+$('#evAiKeySave').addEventListener('click', async () => {
+  const st = $('#evAiKeyStatus');
+  st.className = ''; st.textContent = tr('Перевіряю…');
+  const r = await api.call('ai:set-key', $('#evAiKey').value);
+  st.className = r.ok ? 'ok' : 'bad'; st.textContent = r.message;
+  if (r.ok) { $('#evAiKey').value = ''; $('#evAiKey').placeholder = tr('Збережено. Вставте новий, щоб замінити'); }
 });
 $('#evList').addEventListener('click', async (e) => {
   const b = e.target.closest('[data-ea]');

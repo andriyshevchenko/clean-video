@@ -620,7 +620,28 @@
     "Журналу ще немає.": "No log yet.",
     "важливість": "importance",
     "Збережено: {f}": "Saved: {f}",
-  };
+  "Розпізнавання подій": "Event recognition",
+  "Ключ сервісу": "Service key",
+  ". Спершу поповніть баланс на": ". Top up your balance first at",
+  "(≈ $0.2–0.5 на годину відео).": "(≈ $0.2–0.5 per hour of video).",
+  "Розпізнавати одразу після кадрів": "Recognize right after frames",
+  "Будь-який сервіс з протоколом OpenAI, напр. власний сервер на RunPod.": "Any OpenAI-compatible service, e.g. your own server on RunPod.",
+  "Спершу збережіть ключ сервісу розпізнавання (налаштування вгорі).": "Save the recognition service key first (settings above).",
+  "Ключ видалено.": "Key removed.",
+  "Це не схоже на ключ.": "This doesn't look like a key.",
+  "Залишок: ${s}.": "Remaining: ${s}.",
+  "Сервіс розпізнавання не відповідає. Повторю за {s} с": "Recognition service not responding. Retrying in {s} s",
+  "Розпізнаю події: {a} хв з {b}": "Recognizing events: {a} of {b} min",
+  "Розпізнаю події…": "Recognizing events…",
+  "Журнал готовий": "Log ready",
+  "(не розпізнано хвилин: {n}, натисніть «Дорозпізнати»)": "(minutes not recognized: {n}, press “Finish recognition”)",
+  "Дорозпізнати": "Finish recognition",
+  "Розпізнати події": "Recognize events",
+  "Але баланс порожній: поповніть його, інакше розпізнавання не почнеться.": "But the balance is empty: top it up, or recognition won't start.",
+  "завантажено на Hugging Face": "uploaded to Hugging Face",
+  "розпізнавання: ≈ ${c}": "recognition: ≈ ${c}",
+  "Розпізнати знову": "Recognize again",
+};
   if (typeof module !== 'undefined' && module.exports) module.exports = D;
   else root.CV_EN = D;
 })(typeof self !== 'undefined' ? self : this);

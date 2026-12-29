@@ -503,3 +503,4 @@ input[type="range"] { accent-color: var(--amber); width: 100%; }
 .ev-grid small { display: block; color: var(--text-3); font-size: 12px; margin-top: 4px; }
 .ev-grid small.ok { color: #8fd19e; } .ev-grid small.bad { color: #e08a7a; }
 .ev-grid .field > span { display: block; color: var(--text-2); font-size: 12.5px; margin-bottom: 4px; }
+.ev-grid .ev-sub { grid-column: 1 / -1; margin: 14px 0 0; padding-top: 10px; border-top: 1px solid var(--line); font-size: 13.5px; color: var(--text-2); font-weight: 600; }
