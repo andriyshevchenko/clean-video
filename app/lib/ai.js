@@ -64,7 +64,7 @@ function prompt(manifest) {
     'All times are in seconds from the start of THIS clip.',
     'Answer with JSON only, no other text:',
     '{"events":[{"t_start_s":0,"t_end_s":0,"best_s":0,"location":"","summary":"","heard":null,"tags":[],"hp":null,"importance":1,"text_seen":null,"continues_previous":false}]}',
-    `- location, summary, heard, text_seen: in ${lang}. location - the game location if you can tell (from the map, PDA, signs, speech), else null.`,
+    `- location, summary, heard, text_seen: in ${lang}. location - the game location if you can tell (from the map, PDA, signs, speech), else null. The location changes only through a loading screen or a transition: without one, stay with the location of the previous clip.`,
     '- heard: important sounds or speech in this event (short), else null.',
     `- tags: only from ${JSON.stringify(TAGS)}.`,
     `- hp: health bar state, one of ${JSON.stringify(HP)}, or null if not visible.`,
@@ -177,17 +177,21 @@ function apiError(status, body) {
   return new ApiError('Сервіс відхилив запит (' + status + '): ' + msg, status, 'fatal');
 }
 
-async function ask(o, ch, ctxText, maxTokens, clip) {
-  const content = [{ type: 'text', text: ctxText }, { type: 'video_url', video_url: { url: 'data:video/mp4;base64,' + fs.readFileSync(clip).toString('base64') } }];
-  const body = { model: o.model, temperature: 0.2, max_tokens: maxTokens, messages: [{ role: 'system', content: o.system }, { role: 'user', content }] };
+const videoPart = (clip) => ({ type: 'video_url', video_url: { url: 'data:video/mp4;base64,' + fs.readFileSync(clip).toString('base64') } });
+const ask = (o, ch, ctxText, maxTokens, clip) => request(o, [{ role: 'system', content: o.system }, { role: 'user', content: [{ type: 'text', text: ctxText }, videoPart(clip)] }], maxTokens, true);
+
+// один запит до сервісу; hasVideo - у повідомленні є відео
+async function request(o, messages, maxTokens, hasVideo, timeoutMs = TIMEOUT_MS) {
+  const body = { model: o.model, temperature: 0.2, max_tokens: maxTokens, messages };
   if (o.jsonMode.on) body.response_format = { type: 'json_object' };
   // власний сервер vLLM з Qwen-Omni бере звук з відео лише з цим параметром
-  if (!/openrouter\.ai/.test(o.url) && o.audioKw.on) body.mm_processor_kwargs = { use_audio_in_video: true };
+  if (hasVideo && !/openrouter\.ai/.test(o.url) && o.audioKw.on) body.mm_processor_kwargs = { use_audio_in_video: true };
   if (/openrouter\.ai/.test(o.url)) body.usage = { include: true };   // OpenRouter тоді повертає й ціну запиту
   const ac = new AbortController();
   const onAbort = () => ac.abort();
   o.signal && o.signal.addEventListener('abort', onAbort, { once: true });
-  const timer = setTimeout(() => ac.abort(), TIMEOUT_MS);
+  let timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; ac.abort(); }, timeoutMs);
   let r, text;
   try {
     r = await (o.fetch || fetch)(o.url.replace(/\/+$/, '') + '/chat/completions', {
@@ -198,6 +202,8 @@ async function ask(o, ch, ctxText, maxTokens, clip) {
     text = await r.text();
   } catch (e) {
     if (o.signal && o.signal.aborted) throw new Stop('stopped');
+    // модель думала задовго: запит міг бути оплачений, тож повторюємо не більше кількох разів
+    if (timedOut) throw new ApiError('Модель не відповіла за ' + Math.round(timeoutMs / 60000) + ' хв.', 0, 'timeout');
     throw new ApiError('Немає відповіді від сервісу: ' + String(e.message || e).slice(0, 200), 0, 'retry');
   } finally { clearTimeout(timer); o.signal && o.signal.removeEventListener('abort', onAbort); }
   if (!r.ok) throw apiError(r.status, text);
@@ -245,7 +251,7 @@ async function doChunk(o, ch, prev, prior) {
       // сервер не знає режиму JSON - вимикаємо його й пробуємо ще раз
       if (e.kind === 'fatal' && e.status === 400 && o.jsonMode.on && /response_format|json/i.test(e.message)) { o.jsonMode.on = false; continue; }
       if (e.kind === 'fatal' && e.status === 400 && o.audioKw.on && /mm_processor_kwargs|use_audio_in_video|extra/i.test(e.message)) { o.audioKw.on = false; continue; }
-      if (e.kind === 'bad') { tries++; continue; }
+      if (e.kind === 'bad' || e.kind === 'timeout') { tries++; continue; }
       if (e.kind !== 'retry') throw e;
       const wait = Math.min(300, BACKOFF * 2 ** Math.min(net++, 5));
       o.onWait && o.onWait(wait, e.message);
@@ -264,6 +270,40 @@ async function doChunk(o, ch, prev, prior) {
   }
   fs.rmSync(clip, { force: true });
   return { k: ch.k, events: [], usage, failed: true };
+}
+
+// Запит з відповіддю JSON (хроніка, сценарій ролика, розмова): ті самі правила повторів, що й для хвилин відео.
+// o: { url, key, model, signal, fetch, log, onUsage, onWait }; opts.check(j) -> перевірена відповідь або null (тоді ще спроба)
+async function askJson(o, messages, opts = {}) {
+  o = { ...o, url: o.url || DEFAULT_URL, model: o.model || DEFAULT_MODEL, jsonMode: o.jsonMode || { on: true }, audioKw: o.audioKw || { on: true } };
+  let maxTokens = opts.maxTokens || 16000, net = 0, last = '', slow = 0;
+  const timeoutMs = opts.timeoutMs || (opts.hasVideo ? TIMEOUT_MS : TIMEOUT_MS * 4);   // довгі тексти пишуться довше
+  for (let tries = 0; tries < 3;) {
+    if (o.signal && o.signal.aborted) throw new Stop('stopped');
+    let res;
+    try { res = await request(o, messages, maxTokens, !!opts.hasVideo, timeoutMs); } catch (e) {
+      if (e instanceof Stop) throw e;
+      if (e.kind === 'fatal' && e.status === 400 && o.jsonMode.on && /response_format|json/i.test(e.message)) { o.jsonMode.on = false; continue; }
+      if (e.kind === 'fatal' && e.status === 400 && opts.hasVideo && o.audioKw.on && /mm_processor_kwargs|use_audio_in_video|extra/i.test(e.message)) { o.audioKw.on = false; continue; }
+      if (e.kind === 'timeout' && slow++ < 1) continue;
+      if (e.kind === 'bad') { tries++; last = e.message; continue; }
+      if (e.kind !== 'retry' || (opts.maxNet != null && net >= opts.maxNet)) throw e;
+      const wait = Math.min(300, BACKOFF * 2 ** Math.min(net++, 5));
+      o.onWait && o.onWait(wait, e.message);
+      await sleep(wait * 1000, o.signal);
+      o.onWait && o.onWait(0);
+      continue;
+    }
+    try { o.onUsage && o.onUsage(res.usage); } catch { }
+    const j = parseJson(res.text);
+    const ok = j ? (opts.check ? opts.check(j) : j) : null;
+    if (ok) return ok;
+    last = String(res.text).slice(0, 200);
+    o.log && o.log('ai: unusable answer' + (res.finish === 'length' ? ' (cut off)' : '') + ': ' + last);
+    if (res.finish === 'length') maxTokens = Math.min(64000, maxTokens * 2);
+    tries++;
+  }
+  throw new ApiError('Модель тричі відповіла не так, як треба. Спробуйте ще раз. ' + last, 200, 'unusable');
 }
 
 // Подія, що триває через межу хвилин, приходить двома шматками - зшиваємо
@@ -285,6 +325,8 @@ function merge(results) {
         continue;
       }
       const { continues_previous, ...rest } = e;
+      // локації не видно - лишаємось там, де були щойно
+      if (!rest.location && last && rest.t_start_ms - last.t_end_ms <= CHUNK_MS) rest.location = last.location;
       all.push({ ...rest });
     }
     prevK = r.k;
@@ -377,4 +419,4 @@ async function balance(key, opts = {}) {
   return d && Number.isFinite(Number(d.total_credits)) ? Number(d.total_credits) - (Number(d.total_usage) || 0) : null;
 }
 
-module.exports = { recognize, checkKey, balance, chunks, clean, toAbs, parseJson, merge, Stop, ApiError, DEFAULT_URL, DEFAULT_MODEL, TAGS };
+module.exports = { recognize, askJson, cutClip, videoPart, secToMs, sleep, checkKey, balance, chunks, clean, toAbs, parseJson, merge, Stop, ApiError, DEFAULT_URL, DEFAULT_MODEL, TAGS };

@@ -139,6 +139,7 @@
         <label class="switch ev-full"><input type="checkbox" id="evAiAuto"><span></span>Розпізнавати одразу після кадрів</label>
       </div>
     </details>
+    <div id="stCards"></div>
     <div id="evList"></div>
   </section>
   <section class="jobs" id="jobs" aria-live="polite"></section>
@@ -166,6 +167,62 @@
         <div class="ev-tags" id="evTags"></div>
       </div>
       <div class="ev-events" id="evEvents"></div>
+    </div>
+  </div>
+</section>
+<!-- проходження: хроніка всіх відео, чорновий ролик, розмова -->
+<section id="stView" class="detail" hidden>
+  <div class="detail-head">
+    <button class="back" id="stBack">Назад</button>
+    <h2 id="stTitle"></h2>
+    <span class="grow"></span>
+    <div class="seg" id="stTabs" role="radiogroup" aria-label="Проходження">
+      <button type="button" role="radio" data-v="story">Хроніка</button>
+      <button type="button" role="radio" data-v="film">Ролик</button>
+      <button type="button" role="radio" data-v="chat">Розмова</button>
+    </div>
+  </div>
+  <div class="ev-body st-body">
+    <div class="st-stage">
+      <div class="ev-video"><video id="stVideo" controls preload="metadata"></video><div class="st-hint" id="stHint">Клацніть на будь-який момент праворуч - він відкриється тут.</div></div>
+      <div class="st-now" id="stNow" hidden></div>
+    </div>
+    <div class="ev-side st-side">
+      <div class="st-task" id="stTask" hidden><div class="st-task-row"><span id="stTaskText"></span><span class="grow"></span><button class="ghost" id="stStop" type="button">Зупинити</button></div><div class="bar"><i id="stBar"></i></div></div>
+      <div class="st-err" id="stErr" hidden></div>
+      <div class="st-pane" data-p="story">
+        <div class="st-tools">
+          <button class="primary" id="stBuild" type="button">Скласти хроніку</button>
+          <select id="stLang" aria-label="Мова хроніки"><option value="uk">Українською</option><option value="ru">По-русски</option><option value="en">In English</option></select>
+          <span class="st-sub" id="stFresh"></span>
+          <span class="grow"></span>
+          <button class="link" id="stClaude" type="button">Для Claude…</button>
+        </div>
+        <div class="st-claude" id="stClaudeBox" hidden>
+          <p>Claude може бути вашим асистентом по проходженню: хроніка, журнали й сценарій складаються у Word-файли в папку Google Диска і самі оновлюються, а Claude читає їх звідти.</p>
+          <ol><li>Встановіть <button class="link" data-href="https://www.google.com/drive/download/">Google Диск для комп'ютера</button>, якщо його ще немає.</li><li>Виберіть папку на Google Диску.</li><li>Увімкніть конектор Google Drive: <button class="link" data-href="https://claude.ai/customize/connectors">claude.ai → Connectors</button>. Тоді питайте Claude, наприклад: «Знайди на Диску хроніку Clean Video і запропонуй сюжет ролика».</li></ol>
+          <div class="st-claude-row"><button class="ghost" id="stClaudePick" type="button">Вибрати папку…</button><span id="stClaudeSt"></span><span class="grow"></span><button class="link" id="stClaudeOff" type="button">Вимкнути</button></div>
+        </div>
+        <div class="st-scroll st-story" id="stStory"></div>
+      </div>
+      <div class="st-pane" data-p="film" hidden>
+        <div class="st-tools st-film-tools">
+          <label>Довжина, хв <input id="stMinutes" type="number" min="1" max="60"></label>
+          <input id="stWish" type="text" spellcheck="false" placeholder="Побажання: більше боїв, гумор, без торгівлі…" aria-label="Побажання до ролика">
+          <button class="primary" id="stPlan" type="button">Скласти сценарій</button>
+          <label class="switch"><input type="checkbox" id="stRefine"><span></span>Точні межі кліпів: модель передивиться кожен (≈ $0.03 за кліп)</label>
+        </div>
+        <div class="st-scroll" id="stFilm"></div>
+        <div class="st-foot" id="stFoot" hidden>
+          <span id="stTotal"></span><button class="link" id="stMore" type="button" hidden></button><span class="grow"></span>
+          <select id="stQuality" aria-label="Якість ролика"><option value="720">720p, чернетка</option><option value="1080">1080p</option></select>
+          <button class="primary" id="stRender" type="button">Зібрати ролик</button>
+        </div>
+      </div>
+      <div class="st-pane" data-p="chat" hidden>
+        <div class="st-scroll st-chat" id="stChat" aria-live="polite"></div>
+        <form class="st-ask" id="stAsk"><textarea id="stQ" rows="2" placeholder="Спитайте про проходження: де я був найближче до смерті?"></textarea><button class="primary" id="stSend" type="submit">Спитати</button></form>
+      </div>
     </div>
   </div>
 </section>

@@ -508,3 +508,68 @@ input[type="range"] { accent-color: var(--amber); width: 100%; }
 .ev-grid .ev-full { grid-column: 1 / -1; }
 .ev-pane .hint { margin: 0 0 10px; }
 .ev-pane > .ev-grid { padding: 0; }
+
+/* проходження: хроніка, ролик, розмова */
+#stCards { display: grid; gap: 10px; margin-top: 14px; }
+.st-card { border-color: rgba(245, 184, 65, .35); }
+.st-body { grid-template-columns: minmax(0, 1fr) minmax(440px, 46%); }
+.st-stage { display: grid; grid-template-rows: minmax(0, 1fr) auto; min-height: 0; background: #000; }
+.st-stage .ev-video { position: relative; }
+.st-stage video { max-height: 100%; }
+.st-hint { position: absolute; color: var(--text-3); font-size: 14px; padding: 0 30px; text-align: center; pointer-events: none; }
+.st-now { padding: 8px 14px; font-size: 13px; color: var(--text-2); background: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.st-pane { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.st-pane[hidden] { display: none; }
+.st-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 12px 18px; border-bottom: 1px solid rgba(255,255,255,.06); font-size: 13px; color: var(--text-2); }
+.st-tools select, .st-tools input[type=text], .st-tools input[type=number], .st-foot select, .st-it input:not([type=checkbox]), .st-ask textarea { background: var(--ink-2); border: 1px solid var(--line); border-radius: 8px; color: var(--text); padding: 7px 9px; font-size: 13px; }
+.st-tools input[type=number] { width: 62px; margin-left: 6px; }
+.st-tools input[type=text] { flex: 1; min-width: 160px; }
+.st-tools .primary, .st-foot .primary { padding: 0 16px; font-size: 13px; min-height: 34px; }
+.st-film-tools .switch { flex-basis: 100%; }
+.st-sub { color: var(--text-3); }
+.st-scroll { flex: 1; overflow: auto; padding: 16px 18px 28px; user-select: text; }
+.st-scroll h3 { font-size: 15.5px; margin: 24px 0 8px; }
+.st-story p { margin: 0 0 10px; line-height: 1.6; max-width: 72ch; }
+.st-story .st-log { font-size: 16px; color: var(--text); }
+.st-story ul { margin: 0; padding-left: 18px; } .st-story li { margin: 6px 0; line-height: 1.5; }
+.st-story details { margin: 8px 0; } .st-story summary { cursor: pointer; font-weight: 600; font-size: 14px; padding: 4px 0; }
+.st-ch { margin: 10px 0 10px 4px; font-size: 14px; } .st-ch p { margin-top: 4px; color: var(--text-2); }
+.st-scroll .loc { color: var(--text-3); font-size: 12.5px; }
+.st-list { margin: 0 -18px; }
+.st-t:not(.ev-ev) { background: var(--amber-soft); color: var(--amber); border: 0; border-radius: 6px; padding: 1px 7px; font-size: 12.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.st-t:not(.ev-ev):hover { filter: brightness(1.2); }
+.st-task { padding: 12px 18px; border-bottom: 1px solid rgba(255,255,255,.06); font-size: 13.5px; }
+.st-task-row { display: flex; align-items: center; gap: 10px; }
+.st-task .bar i { background: var(--amber); }
+.st-err { padding: 10px 18px; color: var(--red); font-size: 13.5px; }
+.st-films { display: grid; gap: 6px; padding-bottom: 12px; border-bottom: 1px solid rgba(255,255,255,.06); }
+.st-film-row { display: flex; align-items: center; gap: 10px; }
+.st-fhead h3 { margin-top: 14px; } .st-fhead p { margin: 0 0 8px; color: var(--text-2); font-size: 13.5px; } .st-fhead .link { margin-right: 14px; }
+.st-items { margin-top: 12px; display: grid; }
+.st-it { display: grid; grid-template-columns: 20px 112px minmax(0, 1fr) 26px; gap: 12px; padding: 12px 0; border-top: 1px solid rgba(255,255,255,.06); align-items: start; }
+.st-it.st-title { grid-template-columns: 20px minmax(0, 1fr) 26px; }
+.st-it.off .st-ib, .st-it.off .st-th { opacity: .4; }
+.st-on input { accent-color: var(--amber); margin-top: 4px; }
+.st-th { position: relative; width: 112px; height: 63px; border: 0; border-radius: 6px; overflow: hidden; background: #0c0d18; padding: 0; }
+.st-th img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.st-th i { position: absolute; right: 4px; bottom: 4px; background: rgba(0,0,0,.72); border-radius: 4px; padding: 0 5px; font-style: normal; font-size: 11.5px; }
+.st-ib { display: grid; gap: 6px; } .st-ib input { width: 100%; } .st-title [data-f=text] { font-weight: 700; }
+.st-nm { font-size: 13.5px; font-weight: 600; } .st-nm em { color: var(--amber); font-style: normal; font-size: 12px; }
+.st-cut { font-size: 12.5px; display: flex; align-items: center; gap: 5px; flex-wrap: wrap; } .st-cut .tm { font-variant-numeric: tabular-nums; }
+.st-cut button, .st-mv button { background: none; border: 1px solid var(--line); color: var(--text-2); border-radius: 5px; width: 22px; height: 20px; padding: 0; font-size: 11px; line-height: 1; }
+.st-cut button:hover, .st-mv button:hover { background: var(--ink-3); color: var(--text); }
+.st-mv { display: grid; gap: 4px; }
+.st-voice { font-size: 13px; color: var(--text-2); line-height: 1.5; } .st-it .meta { color: var(--text-3); font-size: 12px; }
+.st-foot { display: flex; align-items: center; gap: 10px; padding: 12px 18px; border-top: 1px solid rgba(255,255,255,.06); font-size: 13.5px; }
+.st-foot[hidden] { display: none; }
+.st-chat { display: flex; flex-direction: column; gap: 10px; }
+.st-msg { font-size: 14px; line-height: 1.6; max-width: 72ch; }
+.st-msg.me { align-self: flex-end; background: var(--ink-3); border-radius: 12px; padding: 8px 13px; max-width: 85%; }
+.st-msg small { display: block; color: var(--text-3); font-size: 11.5px; } .st-msg.wait { color: var(--text-3); }
+.st-sug { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; } #stClear { align-self: flex-start; }
+.st-ask { display: flex; gap: 10px; padding: 12px 18px; border-top: 1px solid rgba(255,255,255,.06); } .st-ask textarea { flex: 1; resize: none; font-size: 14px; }
+@media (max-width: 1050px) { .st-body { grid-template-columns: minmax(0, 1fr) 440px; } }
+.st-claude { padding: 14px 18px; border-bottom: 1px solid rgba(255,255,255,.06); background: var(--ink-2); font-size: 13.5px; line-height: 1.55; }
+.st-claude[hidden] { display: none; }
+.st-claude p, .st-claude ol { margin: 0 0 10px; } .st-claude ol { padding-left: 20px; } .st-claude .link { font-size: inherit; }
+.st-claude-row { display: flex; align-items: center; gap: 10px; color: var(--text-2); font-size: 13px; } .st-claude-row .bad { color: var(--red); }
