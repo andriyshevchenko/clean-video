@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, dialog, shell, net, session, nativeTheme, protocol, safeStorage, nativeImage } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, net, session, nativeTheme, protocol, safeStorage } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const { pathToFileURL } = require('url');
@@ -80,7 +80,7 @@ const DEFAULTS = {
   chanLang: 'auto', chanSpeakers: false, chanDir: '', chanKeepAudio: false,
   // «Журнал подій»: кадри для моделі
   // розпізнавання подій: OpenRouter (хмара, оплата за кадри) або свій сервер (vLLM на RunPod: оплата погодинна)
-  evAiMode: 'openrouter', evAiModel: 'qwen/qwen3-vl-30b-a3b-instruct', evAiServerUrl: '', evAiServerModel: '', evAiAuto: true,
+  evAiMode: 'openrouter', evAiModel: 'qwen/qwen3.8-omni-flash', evAiServerUrl: '', evAiServerModel: '', evAiAuto: true,
   evInterval: 2000, evPrefix: 'da', evUpload: true, evRepo: '',   // датасет: «користувач/назва», вводить користувач
   evGame: 'S.T.A.L.K.E.R.: Call of Pripyat — Dead Air', evLanguage: 'ru',   // «Транскрипти каналу»: останній вибір у формі
   uiLang: '',   // порожньо: за мовою Windows
@@ -95,6 +95,10 @@ try {
   for (const k of Object.keys(DEFAULTS)) if (k in saved) settings[k] = saved[k];
   // до 0.5 програма була лише українською - для тих, хто вже користується, так і лишаємо
   if (!('uiLang' in saved)) settings.uiLang = 'uk';
+  // до 0.7.27 модель за замовчуванням дивилась лише картинки; нова дивиться відео зі звуком
+  if (saved.evAiModel === 'qwen/qwen3-vl-30b-a3b-instruct') settings.evAiModel = DEFAULTS.evAiModel;
+  // свій сервер з порожнім полем «Модель» працював з Qwen3-VL - лишаємо її явно, щоб нічого не зламати
+  if (saved.evAiMode === 'server' && !String(saved.evAiServerModel || '').trim()) settings.evAiServerModel = 'Qwen/Qwen3-VL-30B-A3B-Instruct';
   // 0.7.25: одна адреса evAiUrl; якщо там був свій сервер - переносимо в режим «свій сервер»
   if (saved.evAiUrl && !('evAiMode' in saved)) {
     let o = ''; try { o = new URL(saved.evAiUrl).origin; } catch { }
@@ -1311,7 +1315,7 @@ const aiStore = secret(P.aiKey);
 const originOf = (u) => { try { return new URL(u).origin; } catch { return ''; } };
 // куди й якою моделлю розпізнавати - залежно від режиму
 const aiTarget = (mode = settings.evAiMode) => mode === 'server'
-  ? { mode, url: settings.evAiServerUrl || '', model: String(settings.evAiServerModel || '').trim() || 'Qwen/Qwen3-VL-30B-A3B-Instruct' }
+  ? { mode, url: settings.evAiServerUrl || '', model: String(settings.evAiServerModel || '').trim() || 'Qwen/Qwen3-Omni-30B-A3B-Instruct' }
   : { mode: 'openrouter', url: ai.DEFAULT_URL, model: settings.evAiModel || ai.DEFAULT_MODEL };
 // ключі зберігаються окремо для кожного сервісу (за адресою)
 const aiKey = {
@@ -1397,7 +1401,7 @@ async function evRecognize(e, r) {
     dir: e.dir, url, key: aiKey.get(), model, signal: r.abort.signal, fetch: fetcher, log: (...a) => log('ev', e.id, ...a),
     // кожна відповідь моделі - у загальний облік витрат (вкладка «Витрати»)
     onUsage: (u) => usageLog.record({ s: 'events', mode: aiTarget().mode, job: e.id, model, tin: u.prompt, tout: u.completion, usd: u.cost }),
-    resize: (buf) => { const im = nativeImage.createFromBuffer(buf); const w = im.getSize().width; return w > 960 ? im.resize({ width: 960, quality: 'good' }).toJPEG(80) : buf; },
+    source: e.source, ffmpeg: tp().ffmpeg,   // модель дивиться шматки самого відео, зі звуком
     onProgress: (p) => evUpdate(e, { wait: null, progress: { done: p.done, total: p.total, stage: 'ai' }, aiUsage: p.usage }),
     onWait: (sec, msg) => { if (sec) log('ev', e.id, 'ai retry in', sec, 's:', String(msg).slice(0, 200)); evUpdate(e, { wait: sec ? { until: Date.now() + sec * 1000 } : null }); },
   });
@@ -1532,7 +1536,7 @@ function evValid(j) {
   const events = j.events.filter((x) => x && Number.isFinite(Number(x.t_start_ms))).map((x) => ({
     t_start_ms: Number(x.t_start_ms), t_end_ms: Number.isFinite(Number(x.t_end_ms)) ? Number(x.t_end_ms) : null, location: s(x.location, 200), summary: s(x.summary),
     tags: Array.isArray(x.tags) ? x.tags.map((t) => s(t, 40)).slice(0, 20) : [], hp: s(x.hp, 20), importance: Number.isFinite(Number(x.importance)) ? Math.max(1, Math.min(5, Math.round(Number(x.importance)))) : null,
-    text_seen: s(x.text_seen), frame: typeof x.frame === 'string' && /^frames\/\d{9}\.jpg$/.test(x.frame) ? x.frame : null,
+    heard: s(x.heard), text_seen: s(x.text_seen), frame: typeof x.frame === 'string' && /^frames\/\d{9}\.jpg$/.test(x.frame) ? x.frame : null,
   })).sort((a, b) => a.t_start_ms - b.t_start_ms);
   return { video_id: s(j.video_id, 100), model: s(j.model, 100), events };
 }

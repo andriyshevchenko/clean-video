@@ -1,11 +1,14 @@
 'use strict';
-// Розпізнавання подій: кадри з manifest.json порціями (по хвилині) -> мультимодальна модель через протокол OpenAI
-// (OpenRouter, власний сервер vLLM на RunPod тощо) -> events.json у папці відео.
+// Розпізнавання подій: відео ріжемо на шматки по хвилині (480p, 2 кадри/с, моно звук) і віддаємо мультимодальній
+// моделі цілим відео зі звуком через протокол OpenAI (OpenRouter, власний сервер vLLM на RunPod) -> events.json.
+// Модель бачить рух і чує гру: постріли, вибухи, сирену викиду, рацію, голоси. Кадри з manifest - лише для мініатюр.
 // Кожна готова хвилина зберігається окремо в .state/ai-<модель>/: перервали - продовжимо з того ж місця, нічого не платимо вдруге.
 // Відео ділиться на кілька «доріжок», що йдуть одночасно; усередині доріжки хвилини йдуть по черзі, і модель бачить,
 // чим закінчилась попередня хвилина (локацію, останню подію), - так одна подія не рветься на шматки.
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
+const { spawn } = require('child_process');
 
 class Stop extends Error {}
 const sleep = (ms, signal) => new Promise((res, rej) => {
@@ -16,68 +19,103 @@ const sleep = (ms, signal) => new Promise((res, rej) => {
 });
 
 const CHUNK_MS = Number(process.env.CV_AI_CHUNK_MS || 60000);
-const MAX_IMAGES = 30;              // кадрів на запит: більше - дорожче й повільніше, а нового майже не додає
 const LANES = Number(process.env.CV_AI_LANES || 3);
-const TIMEOUT_MS = Number(process.env.CV_AI_TIMEOUT_MS || 180000);
+const TIMEOUT_MS = Number(process.env.CV_AI_TIMEOUT_MS || 300000);
 const BACKOFF = Number(process.env.CV_AI_BACKOFF || 10);   // секунд до першого повтору
-const PROMPT_V = 1;                 // змінили підказку - старі хвилини не змішуються з новими
+const PROMPT_V = 2;                 // 2: відео зі звуком замість кадрів; старі хвилини не змішуються з новими
 const TAGS = ['combat', 'mutants', 'humans', 'loot', 'trade', 'dialog', 'pda_task', 'travel', 'rest', 'emission', 'low_hp', 'repair', 'stash'];
 const HP = ['high', 'mid', 'low', 'critical'];
 const LANG = { ru: 'Russian', uk: 'Ukrainian', en: 'English', pl: 'Polish', de: 'German' };
 
 const DEFAULT_URL = 'https://openrouter.ai/api/v1';
-const DEFAULT_MODEL = 'qwen/qwen3-vl-30b-a3b-instruct';
+const DEFAULT_MODEL = 'qwen/qwen3.8-omni-flash';
 
 function readJson(f) { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } }
 function writeAtomic(f, data) { const t = f + '.tmp'; fs.writeFileSync(t, data); fs.renameSync(t, f); }
 const stateDir = (dir, model) => path.join(dir, '.state', 'ai-' + String(model).replace(/[^\w.-]+/g, '_').slice(0, 80) + '-v' + PROMPT_V);
 
-// хвилини відео: кадри з manifest, не більше MAX_IMAGES (рівномірно; кадри зміни сцени - в першу чергу)
+// хвилини відео (за тривалістю) і кадри кожної - для мініатюр подій
 function chunks(manifest) {
-  const by = new Map();
-  for (const f of manifest.frames || []) {
-    const k = Math.floor(f.t_ms / CHUNK_MS);
-    if (!by.has(k)) by.set(k, []);
-    by.get(k).push(f);
-  }
+  const frames = manifest.frames || [];
+  const dur = manifest.duration_ms || (frames.length ? frames[frames.length - 1].t_ms + 1000 : 0);
   const out = [];
-  for (const [k, fr] of [...by.entries()].sort((a, b) => a[0] - b[0])) {
-    let pick = fr;
-    if (fr.length > MAX_IMAGES) {
-      const scene = fr.filter((f) => f.kind === 'scene').slice(0, Math.floor(MAX_IMAGES / 3));
-      const rest = fr.filter((f) => f.kind !== 'scene');
-      let iv;
-      if (rest.length <= MAX_IMAGES - scene.length) {   // звичайних мало - беремо всі, решту місць - кадрам сцени
-        iv = rest;
-        scene.push(...fr.filter((f) => f.kind === 'scene' && !scene.includes(f)).slice(0, MAX_IMAGES - rest.length - scene.length));
-      } else {
-        const need = MAX_IMAGES - scene.length, step = rest.length / need;
-        iv = Array.from({ length: need }, (_, i) => rest[Math.floor(i * step)]);
-      }
-      pick = [...new Set([...scene, ...iv])].sort((a, b) => a.t_ms - b.t_ms);
+  for (let k = 0; k * CHUNK_MS < dur; k++) {
+    const start = k * CHUNK_MS, end = Math.min((k + 1) * CHUNK_MS, dur);
+    if (end - start < 1000 && k > 0) {   // хвіст менше секунди - до попередньої хвилини
+      const last = out[out.length - 1];
+      last.end = end; last.frames = frames.filter((f) => f.t_ms >= last.start && f.t_ms < end);
+      break;
     }
-    out.push({ k, start: k * CHUNK_MS, end: Math.min((k + 1) * CHUNK_MS, manifest.duration_ms || Infinity), frames: pick });
+    out.push({ k, start, end, frames: frames.filter((f) => f.t_ms >= start && f.t_ms < end) });
   }
   return out;
 }
 
+const mmss = (ms) => { const s = Math.round(ms / 1000); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
 function prompt(manifest) {
   const lang = LANG[manifest.language] || manifest.language || 'the language of the game';
   return [
-    `You watch gameplay footage${manifest.game ? ' of ' + manifest.game : ''} as a sequence of screenshots, each labelled with its time in milliseconds from the start of the video.`,
+    `You watch clips of gameplay footage${manifest.game ? ' of ' + manifest.game : ''}. Each clip has sound: use both what you see and what you hear (gunshots, explosions, emission sirens, radio, NPC speech, mutant noises, alarms).`,
     'Write a log of what happens: every meaningful event (fights, enemies, deaths and near-deaths, looting, trading, dialogs, new PDA tasks, travel between locations, rest, emissions, repairs, stashes).',
-    'Do not invent anything that is not visible. Routine walking with nothing happening is one "travel" event, not many.',
+    'Do not invent anything that is not visible or audible. Routine walking with nothing happening is one "travel" event, not many.',
+    'All times are in seconds from the start of THIS clip.',
     'Answer with JSON only, no other text:',
-    '{"events":[{"t_start_ms":0,"t_end_ms":0,"location":"","summary":"","tags":[],"hp":null,"importance":1,"text_seen":null,"frame_t_ms":0,"continues_previous":false}]}',
-    `- location, summary, text_seen: in ${lang}. location - the game location if you can tell (from the map, PDA, signs), else null.`,
+    '{"events":[{"t_start_s":0,"t_end_s":0,"best_s":0,"location":"","summary":"","heard":null,"tags":[],"hp":null,"importance":1,"text_seen":null,"continues_previous":false}]}',
+    `- location, summary, heard, text_seen: in ${lang}. location - the game location if you can tell (from the map, PDA, signs, speech), else null.`,
+    '- heard: important sounds or speech in this event (short), else null.',
     `- tags: only from ${JSON.stringify(TAGS)}.`,
     `- hp: health bar state, one of ${JSON.stringify(HP)}, or null if not visible.`,
     '- importance: 1 (routine) to 5 (climax of a video, e.g. close to death, big fight, rare find).',
     '- text_seen: important on-screen text (PDA messages, dialog lines, item names), else null.',
-    '- frame_t_ms: the time of the screenshot that shows the event best; it must be one of the given times.',
-    '- continues_previous: true only for the first event if it is the same event that the previous minute ended with.',
-    '- t_start_ms and t_end_ms must be within the times of the given screenshots.',
+    '- best_s: the moment that shows the event best.',
+    '- continues_previous: true only for the first event if it is the same event that the previous clip ended with.',
   ].join('\n');
+}
+
+// шматок відео для моделі: 480p (менше - якщо оригінал менший), 2 кадри/с, моно 16 кГц - дешево, а рух і звук лишаються
+function cutClip(o, ch, out) {
+  return new Promise((resolve, reject) => {
+    if (o.signal && o.signal.aborted) return reject(new Stop('stopped'));
+    const args = ['-hide_banner', '-nostdin', '-y', '-threads', '2', '-ss', String(ch.start / 1000), '-t', String((ch.end - ch.start) / 1000), '-i', o.source,
+      '-map', '0:v:0', '-map', '0:a:0?', '-vf', "fps=2,scale=-2:'min(480,trunc(ih/2)*2)',format=yuv420p", '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '30',
+      '-c:a', 'aac', '-b:a', '32k', '-ac', '1', '-ar', '16000', '-movflags', '+faststart', out];
+    const p = spawn(o.ffmpeg || 'ffmpeg', args, { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
+    try { os.setPriority(p.pid, os.constants.priority.PRIORITY_BELOW_NORMAL); } catch { }
+    let err = '';
+    p.stderr.on('data', (d) => { err = (err + d).slice(-2000); });
+    const onAbort = () => { try { p.kill(); } catch { } };
+    o.signal && o.signal.addEventListener('abort', onAbort, { once: true });
+    p.on('error', (e) => { o.signal && o.signal.removeEventListener('abort', onAbort); reject(e); });
+    p.on('close', (code) => {
+      o.signal && o.signal.removeEventListener('abort', onAbort);
+      if (o.signal && o.signal.aborted) return reject(new Stop('stopped'));
+      // шматок за кінцем відео (тривалість контейнера буває більшою) - порожній файл: подій там немає
+      if (/Output file is empty/i.test(err) || (code === 0 && fs.existsSync(out) && fs.statSync(out).size < 2048)) { fs.rmSync(out, { force: true }); return resolve(null); }
+      if (code !== 0 || !fs.existsSync(out)) return reject(new Error('ffmpeg (шматок відео): ' + err.trim().split('\n').slice(-2).join(' | ')));
+      resolve(out);
+    });
+  });
+}
+
+// час від моделі: секунди від початку шматка (число чи «1:23») -> мс від початку відео
+// «12», «12.5», «12s», «1:23», «0:01:23»; якщо модель все ж дала час від початку всього відео - розпізнаємо й це
+function secToMs(x, ch) {
+  if (x == null || x === '') return NaN;
+  let s = Number(x);
+  if (!Number.isFinite(s)) {
+    const t = String(x).trim().replace(/\s*(s|sec|с|сек)\.?$/i, '');
+    const m = /^(?:(\d+):)?(\d+):(\d{1,2}(?:\.\d+)?)$/.exec(t);
+    s = m ? Number(m[1] || 0) * 3600 + Number(m[2]) * 60 + Number(m[3]) : Number(t);
+  }
+  if (!Number.isFinite(s)) return NaN;
+  const ms = Math.round(s * 1000), len = ch.end - ch.start;
+  if (ms > len + 5000 && ms >= ch.start && ms <= ch.end) return ms;   // абсолютний час
+  return ch.start + ms;
+}
+function toAbs(raw, ch) {
+  const list = Array.isArray(raw && raw.events) ? raw.events : Array.isArray(raw) ? raw : [];
+  const pick = (e, s, ms) => (e[s] != null ? secToMs(e[s], ch) : e[ms] != null ? Number(e[ms]) : NaN);
+  return { events: list.map((e) => (e && typeof e === 'object' ? { ...e, t_start_ms: pick(e, 't_start_s', 't_start_ms'), t_end_ms: pick(e, 't_end_s', 't_end_ms'), frame_t_ms: pick(e, 'best_s', 'frame_t_ms') } : e)) };
 }
 
 // JSON з відповіді моделі: буває в ```json ... ``` чи з текстом довкола
@@ -89,10 +127,10 @@ function parseJson(text) {
   return null;
 }
 
-// події однієї хвилини: лише в її межах, теги й стан здоровʼя з дозволеного набору, кадр - з поданих
+// події однієї хвилини: лише в її межах, теги й стан здоровʼя з дозволеного набору, мініатюра - найближчий кадр
 function clean(raw, ch) {
-  const lo = ch.start, hi = Math.max(ch.end, ch.frames.length ? ch.frames[ch.frames.length - 1].t_ms : ch.end);
-  const near = (t) => ch.frames.reduce((best, f) => (Math.abs(f.t_ms - t) < Math.abs(best.t_ms - t) ? f : best), ch.frames[0]);
+  const lo = ch.start, hi = ch.end;
+  const near = (t) => (ch.frames.length ? ch.frames.reduce((best, f) => (Math.abs(f.t_ms - t) < Math.abs(best.t_ms - t) ? f : best), ch.frames[0]) : null);
   const str = (x, n) => (x == null || x === '' ? null : String(x).slice(0, n));
   const list = Array.isArray(raw && raw.events) ? raw.events : Array.isArray(raw) ? raw : [];
   const out = [];
@@ -111,7 +149,7 @@ function clean(raw, ch) {
       tags: Array.isArray(e.tags) ? [...new Set(e.tags.map(String).filter((t) => TAGS.includes(t)))] : [],
       hp: HP.includes(e.hp) ? e.hp : null,
       importance: Number.isFinite(imp) ? Math.max(1, Math.min(5, Math.round(imp))) : 1,
-      text_seen: str(e.text_seen, 1000), frame: fr ? fr.file : null,
+      heard: str(e.heard, 500), text_seen: str(e.text_seen, 1000), frame: fr ? fr.file : null,
       continues_previous: e === firstRaw && e.continues_previous === true,
     });
   }
@@ -127,6 +165,8 @@ function apiError(status, body) {
   let msg = '';
   try { const j = JSON.parse(body); msg = (j.error && (j.error.message || j.error)) || j.message || ''; } catch { msg = String(body || '').slice(0, 200); }
   msg = String(msg).slice(0, 300);
+  // OpenRouter не пускає до моделі через налаштування приватності акаунта
+  if (/ZDR|data policy|guardrail/i.test(msg)) return new ApiError('OpenRouter не пускає до цієї моделі через налаштування приватності акаунта (Zero Data Retention). Вимкніть його на openrouter.ai/settings/privacy або виберіть іншу модель.', status, 'fatal');
   if (status === 401) return new ApiError('Сервіс не прийняв ключ (401): ' + msg, status, 'auth');
   if (status === 403) return new ApiError('Сервіс відмовив у доступі (403): ' + msg, status, 'auth');
   if (status === 402) return new ApiError('На рахунку сервісу закінчились гроші (402). Поповніть баланс і натисніть «Продовжити». ' + msg, status, 'money');
@@ -134,16 +174,12 @@ function apiError(status, body) {
   return new ApiError('Сервіс відхилив запит (' + status + '): ' + msg, status, 'fatal');
 }
 
-async function ask(o, ch, ctxText, maxTokens) {
-  const content = [{ type: 'text', text: ctxText }];
-  for (const f of ch.frames) {
-    let buf = fs.readFileSync(path.join(o.dir, f.file));
-    if (o.resize) { try { buf = o.resize(buf); } catch { } }   // великі кадри (1080p, 4K) зменшуємо: інакше в рази дорожче
-    content.push({ type: 'text', text: 't=' + f.t_ms + ' ms' });
-    content.push({ type: 'image_url', image_url: { url: 'data:image/jpeg;base64,' + buf.toString('base64') } });
-  }
+async function ask(o, ch, ctxText, maxTokens, clip) {
+  const content = [{ type: 'text', text: ctxText }, { type: 'video_url', video_url: { url: 'data:video/mp4;base64,' + fs.readFileSync(clip).toString('base64') } }];
   const body = { model: o.model, temperature: 0.2, max_tokens: maxTokens, messages: [{ role: 'system', content: o.system }, { role: 'user', content }] };
   if (o.jsonMode.on) body.response_format = { type: 'json_object' };
+  // власний сервер vLLM з Qwen-Omni бере звук з відео лише з цим параметром
+  if (!/openrouter\.ai/.test(o.url) && o.audioKw.on) body.mm_processor_kwargs = { use_audio_in_video: true };
   if (/openrouter\.ai/.test(o.url)) body.usage = { include: true };   // OpenRouter тоді повертає й ціну запиту
   const ac = new AbortController();
   const onAbort = () => ac.abort();
@@ -178,9 +214,22 @@ async function ask(o, ch, ctxText, maxTokens) {
 
 // одна хвилина: до 3 спроб отримати розбірливий JSON; мережеві збої й 429/5xx - чекаємо й повторюємо без ліку
 async function doChunk(o, ch, prev, prior) {
-  const ctx = prev && prev.events && prev.events.length
-    ? 'Previous minute ended with: ' + JSON.stringify({ location: prev.events[prev.events.length - 1].location, summary: prev.events[prev.events.length - 1].summary, tags: prev.events[prev.events.length - 1].tags })
-    : 'This is the first minute of this part of the video.';
+  const pe = prev && prev.events && prev.events.length ? prev.events[prev.events.length - 1] : null;
+  const ctx = `This clip is ${Math.round((ch.end - ch.start) / 1000)} seconds long (it starts at ${mmss(ch.start)} of the full video, but give all times from 0 = the start of this clip).\n`
+    + (pe ? 'The previous clip ended with: ' + JSON.stringify({ location: pe.location, summary: pe.summary, tags: pe.tags }) : 'This is the first clip of this part of the video.');
+  // шматок відео ріжемо один раз на хвилину (повтори запиту - з тим самим файлом), після відповіді видаляємо
+  const clip = path.join(o.clipDir, ch.start + '-' + ch.end + '.mp4');
+  if (!fs.existsSync(clip)) {
+    let got;
+    try { got = await cutClip(o, ch, clip + '.tmp.mp4'); } catch (e) {
+      if (e instanceof Stop) throw e;
+      // зіпсоване місце у файлі - лише ця хвилина невдала, решта йде далі («Дорозпізнати» спробує знову)
+      o.log && o.log('ai: cannot cut minute ' + ch.k + ': ' + String(e.message).slice(0, 300));
+      return { k: ch.k, events: [], usage: { prompt: prior ? prior.prompt : 0, completion: prior ? prior.completion : 0, cost: prior ? prior.cost || 0 : 0 }, failed: true };
+    }
+    if (!got) return { k: ch.k, events: [], usage: { prompt: 0, completion: 0, cost: 0 } };   // за кінцем відео
+    fs.renameSync(got, clip);
+  }
   // гроші, витрачені на попередні невдалі спроби цієї хвилини, теж рахуємо
   const usage = { prompt: prior ? prior.prompt : 0, completion: prior ? prior.completion : 0, cost: prior ? prior.cost || 0 : 0 };
   const hasCtx = !!(prev && prev.events && prev.events.length);
@@ -188,10 +237,11 @@ async function doChunk(o, ch, prev, prior) {
   for (let tries = 0; tries < 3;) {
     if (o.signal && o.signal.aborted) throw new Stop('stopped');
     let res;
-    try { res = await ask(o, ch, ctx + (tries ? '\nReturn valid JSON only.' : ''), maxTokens); } catch (e) {
+    try { res = await ask(o, ch, ctx + (tries ? '\nReturn valid JSON only.' : ''), maxTokens, clip); } catch (e) {
       if (e instanceof Stop) throw e;
       // сервер не знає режиму JSON - вимикаємо його й пробуємо ще раз
       if (e.kind === 'fatal' && e.status === 400 && o.jsonMode.on && /response_format|json/i.test(e.message)) { o.jsonMode.on = false; continue; }
+      if (e.kind === 'fatal' && e.status === 400 && o.audioKw.on && /mm_processor_kwargs|use_audio_in_video|extra/i.test(e.message)) { o.audioKw.on = false; continue; }
       if (e.kind === 'bad') { tries++; continue; }
       if (e.kind !== 'retry') throw e;
       const wait = Math.min(300, BACKOFF * 2 ** Math.min(net++, 5));
@@ -204,11 +254,12 @@ async function doChunk(o, ch, prev, prior) {
     if (res.usage.cost != null) usage.cost += res.usage.cost;
     try { o.onUsage && o.onUsage(res.usage); } catch { }
     const j = parseJson(res.text);
-    if (j) return { k: ch.k, events: clean(j, ch), usage, ctx: hasCtx };
+    if (j) { fs.rmSync(clip, { force: true }); return { k: ch.k, events: clean(toAbs(j, ch), ch), usage, ctx: hasCtx }; }
     o.log && o.log('ai: unreadable answer for minute ' + ch.k + (res.finish === 'length' ? ' (cut off)' : '') + ': ' + String(res.text).slice(0, 200));
     if (res.finish === 'length') maxTokens = 16000;   // відповідь обрізано - наступного разу більше місця
     tries++;
   }
+  fs.rmSync(clip, { force: true });
   return { k: ch.k, events: [], usage, failed: true };
 }
 
@@ -226,6 +277,7 @@ function merge(results) {
         if (e.importance > last.importance) { last.importance = e.importance; last.frame = e.frame || last.frame; }
         if (e.hp && (!last.hp || HP.indexOf(e.hp) > HP.indexOf(last.hp))) last.hp = e.hp;
         if (e.text_seen && !(last.text_seen || '').includes(e.text_seen)) last.text_seen = [last.text_seen, e.text_seen].filter(Boolean).join(' | ').slice(0, 2000);
+        if (e.heard && !(last.heard || '').includes(e.heard)) last.heard = [last.heard, e.heard].filter(Boolean).join(' | ').slice(0, 1000);
         if (!last.location) last.location = e.location;
         continue;
       }
@@ -252,9 +304,12 @@ async function recognize(o) {
   if (!manifest || !Array.isArray(manifest.frames) || !manifest.frames.length) throw new Error('Немає manifest.json з кадрами: спершу підготуйте відео.');
   o = { ...o, url: o.url || DEFAULT_URL, model: o.model || DEFAULT_MODEL };
   o.system = prompt(manifest);
-  o.jsonMode = { on: true };
+  if (!o.source || !fs.existsSync(o.source)) throw new Error('Не знайдено оригінальне відео: ' + (o.source || '') + '. Модель дивиться саме його (зі звуком).');
+  o.jsonMode = { on: true }; o.audioKw = { on: true };
   const sd = stateDir(o.dir, o.model);
   fs.mkdirSync(sd, { recursive: true });
+  o.clipDir = path.join(o.dir, '.state', 'clips');
+  fs.mkdirSync(o.clipDir, { recursive: true });
   // журнал, що прийшов не від нас (з Hugging Face, з файлу): не затираємо, а відкладаємо поруч
   const evFile = path.join(o.dir, 'events.json');
   const old = fs.existsSync(evFile) ? readJson(evFile) : null;
@@ -291,6 +346,7 @@ async function recognize(o) {
       if (!fatal && !(e instanceof Stop)) { fatal = e; stopLanes.abort(); }
     }
   }));
+  try { fs.rmSync(o.clipDir, { recursive: true, force: true }); } catch { }   // недорізані й непотрібні шматки
   if (fatal) throw fatal;
   if (o.signal && o.signal.aborted) throw new Stop('stopped');
   const res = writeEvents(o, manifest, [...done.values()].sort((a, b) => a.k - b.k), all.length);
@@ -318,4 +374,4 @@ async function balance(key, opts = {}) {
   return d && Number.isFinite(Number(d.total_credits)) ? Number(d.total_credits) - (Number(d.total_usage) || 0) : null;
 }
 
-module.exports = { recognize, checkKey, balance, chunks, clean, parseJson, merge, Stop, ApiError, DEFAULT_URL, DEFAULT_MODEL, TAGS };
+module.exports = { recognize, checkKey, balance, chunks, clean, toAbs, parseJson, merge, Stop, ApiError, DEFAULT_URL, DEFAULT_MODEL, TAGS };

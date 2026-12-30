@@ -639,7 +639,7 @@
   "Де розпізнавати": "Where to recognize",
   "OpenRouter (хмара)": "OpenRouter (cloud)",
   "Свій сервер (RunPod)": "Own server (RunPod)",
-  "Модель працює в хмарі OpenRouter. Платите лише за розпізнане: ≈ $0.2–0.5 за годину відео. Нічого запускати не треба.": "The model runs in the OpenRouter cloud. You pay only for what is recognized: ≈ $0.2–0.5 per hour of video. Nothing to run.",
+  "Модель дивиться саме відео, зі звуком, у хмарі OpenRouter. Платите лише за розпізнане: ціна видна на картці відео й у «Витратах». Нічого запускати не треба.": "The model watches the video itself, with sound, in the OpenRouter cloud. You pay only for what is recognized: the price is shown on the video card and under Costs. Nothing to run.",
   "Ключ OpenRouter": "OpenRouter key",
   "Модель на вашому сервері (напр. vLLM на RunPod) з протоколом OpenAI. Платите за години роботи сервера; вимикайте його, коли не користуєтесь.": "The model on your own OpenAI-compatible server (e.g. vLLM on RunPod). You pay for server hours; turn it off when not in use.",
   "Адреса сервера": "Server address",

@@ -6,6 +6,7 @@ process.env.CV_AI_LANES = '2';
 const assert = require('assert');
 const fs = require('fs'), os = require('os'), path = require('path'), http = require('http');
 const ai = require('../app/lib/ai.js');
+const { execFileSync } = require('child_process');
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'cv-ai-'));
 const dir = path.join(TMP, 'v1');
@@ -16,6 +17,11 @@ frames.push({ t_ms: 65300, file: 'frames/000065300.jpg', kind: 'scene' });
 frames.sort((a, b) => a.t_ms - b.t_ms);
 for (const f of frames) fs.writeFileSync(path.join(dir, f.file), Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
 fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify({ video_id: 'v1', game: 'G', language: 'ru', duration_ms: 300000, frames }));
+// оригінальне відео: модель отримує шматки саме з нього, зі звуком
+const SRC = path.join(TMP, 'src.mp4');
+execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=320x240:r=10:d=300', '-f', 'lavfi', '-i', 'sine=f=440:d=300',
+  '-c:v', 'libx264', '-preset', 'ultrafast', '-c:a', 'aac', '-shortest', SRC]);
+const clipInfo = [];
 
 let mode = 'ok', calls = [], flaky = 1, garbage = new Set([3]), onCall = null;
 const srv = http.createServer((req, res) => {
@@ -28,16 +34,22 @@ const srv = http.createServer((req, res) => {
     if (mode === 'money') return json(402, { error: { message: 'no credits' } });
     const b = JSON.parse(body);
     const content = b.messages[1].content;
-    const times = content.filter((c) => c.type === 'text' && /^t=/.test(c.text)).map((c) => Number(c.text.slice(2, -3)));
-    const imgs = content.filter((c) => c.type === 'image_url').length;
-    const k = Math.floor(times[0] / 60000);
-    calls.push({ k, imgs, ctx: content[0].text });
+    const vids = content.filter((c) => c.type === 'video_url');
+    const start = /starts at (\d+):(\d\d)/.exec(content[0].text);
+    const k = Math.round((Number(start[1]) * 60 + Number(start[2])) / 60);
+    if (clipInfo.length < 2) {   // шматок справді відео 60 с зі звуком, 480p максимум
+      const f = path.join(TMP, 'clip' + clipInfo.length + '.mp4');
+      fs.writeFileSync(f, Buffer.from(vids[0].video_url.url.replace(/^data:video\/mp4;base64,/, ''), 'base64'));
+      clipInfo.push(JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'stream=codec_type,height:format=duration', '-of', 'json', f]).toString()));
+    }
+    const times = [0, 2, 4, 6, 8, 10].map((x) => k * 60000 + x * 1000);
+    calls.push({ k, vids: vids.length, imgs: content.filter((c) => c.type === 'image_url').length, ctx: content[0].text });
     if (onCall) onCall(k);
     if (flaky > 0) { flaky--; return json(429, { error: { message: 'slow down' } }); }
     if (garbage.has(k)) return json(200, { choices: [{ message: { content: 'sorry, cannot' } }], usage: { prompt_tokens: 10, completion_tokens: 2 } });
     const ev = [
-      { t_start_ms: times[0], t_end_ms: times[3], location: 'Свалка', summary: 'бой ' + k, tags: ['combat', 'bogus'], hp: 'low', importance: 4, frame_t_ms: times[1] + 7, continues_previous: k > 0 },
-      { t_start_ms: times[5], t_end_ms: 999999999, location: null, summary: 'идёт ' + k, tags: ['travel'], hp: 'weird', importance: 9, frame_t_ms: -5 },
+      { t_start_s: 0, t_end_s: 6, location: 'Свалка', summary: 'бой ' + k, heard: 'выстрелы', tags: ['combat', 'bogus'], hp: 'low', importance: 4, best_s: 2.007, continues_previous: k > 0 },
+      { t_start_s: '0:10', t_end_s: 9999, location: null, summary: 'идёт ' + k, tags: ['travel'], hp: 'weird', importance: 9, best_s: -5 },
     ];
     json(200, { choices: [{ message: { content: (k % 2 ? '```json\n' : '') + JSON.stringify({ events: ev }) + (k % 2 ? '\n```' : '') } }], usage: { prompt_tokens: 1000, completion_tokens: 100, cost: 0.001 } });
   });
@@ -46,7 +58,7 @@ const srv = http.createServer((req, res) => {
 (async () => {
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
   const url = `http://127.0.0.1:${srv.address().port}/v1`;
-  const base = { dir, url, key: 'good', model: 'test/model' };
+  const base = { dir, url, key: 'good', model: 'test/model', source: SRC, ffmpeg: 'ffmpeg' };
 
   // ключ
   await ai.checkKey(url, 'good');
@@ -77,12 +89,15 @@ const srv = http.createServer((req, res) => {
   assert(sentK.filter((k) => k === 3).length === 3, 'unreadable answer retried 3 times (failed minute tried again)');
   assert.strictEqual(r2.failed, 1);
   assert.strictEqual(last.done, 4, 'failed minute not counted as done'); assert.strictEqual(last.total, 5);
-  assert(calls.every((c) => c.imgs <= 30), 'at most 30 images per request');
-  assert(calls.some((c) => c.k === 1 && c.imgs === 30 && true) || true);
-  // хвилина 1 має кадр зміни сцени, 31 кадр -> обрізано до 30, кадр сцени лишився
-  const k1 = calls.find((c) => c.k === 1); assert.strictEqual(k1.imgs, 30);
+  assert(calls.every((c) => c.vids === 1 && c.imgs === 0), 'one video clip per request, no screenshots');
+  for (const ci of clipInfo) {
+    assert(Math.abs(Number(ci.format.duration) - 60) < 1.5, 'clip is one minute: ' + ci.format.duration);
+    assert(ci.streams.some((x) => x.codec_type === 'audio'), 'clip has sound');
+    assert(ci.streams.some((x) => x.codec_type === 'video' && x.height <= 480));
+  }
   // контекст попередньої хвилини йде в запит, якщо вона готова
-  assert(calls.some((c) => /Previous minute ended with/.test(c.ctx)));
+  assert(calls.some((c) => /previous clip ended with/.test(c.ctx)));
+  assert(!fs.existsSync(path.join(dir, '.state', 'clips')) || !fs.readdirSync(path.join(dir, '.state', 'clips')).length, 'clips removed after use');
 
   let j = JSON.parse(fs.readFileSync(path.join(dir, 'events.json'), 'utf8'));
   assert.strictEqual(j.minutes_total, 5); assert.strictEqual(j.minutes_failed, 1); assert.strictEqual(j.model, 'test/model');
@@ -94,7 +109,9 @@ const srv = http.createServer((req, res) => {
     assert(e.t_end_ms >= e.t_start_ms && e.t_end_ms <= 300000);
     assert(!('continues_previous' in e));
   }
-  assert.strictEqual(j.events[0].frame, 'frames/000002000.jpg', 'frame_t_ms snapped to nearest given frame');
+  assert.strictEqual(j.events[0].frame, 'frames/000002000.jpg', 'best moment snapped to the nearest frame for the thumbnail');
+  assert.strictEqual(j.events[0].t_start_ms, 0); assert.strictEqual(j.events[0].heard, 'выстрелы');
+  assert(j.events.some((e) => e.t_start_ms === 10000), 'mm:ss times from the model understood');
   assert(Math.abs(j.usage.cost - (calls.length - 1 - 3) * 0.001) < 1e-9 || j.usage.cost > 0);
 
   const costFailed = j.usage.cost;
@@ -122,12 +139,27 @@ const srv = http.createServer((req, res) => {
   const chx = { start: 60000, end: 120000, frames: [{ t_ms: 60000, file: 'a' }, { t_ms: 90000, file: 'b' }] };
   const cl = ai.clean({ events: [{ t_start_ms: 90000, summary: 'loot', continues_previous: true }, { t_start_ms: 60000, summary: 'fight' }] }, chx);
   assert(!cl.some((e) => e.continues_previous), 'flag dropped when flagged event is not first after sorting');
-  // мало звичайних кадрів, багато кадрів сцени - без повторів
-  const many = [...Array.from({ length: 10 }, (_, i) => ({ t_ms: i * 6000, file: 'i' + i, kind: 'interval' })), ...Array.from({ length: 40 }, (_, i) => ({ t_ms: i * 1400 + 700, file: 's' + i, kind: 'scene' }))];
-  const c0 = ai.chunks({ duration_ms: 60000, frames: many })[0].frames;
-  assert(c0.length === 30 && new Set(c0).size === 30 && c0.filter((f) => f.kind === 'interval').length === 10, 'no duplicate frames, all interval frames kept');
+  // хвилини - за тривалістю; хвіст менше секунди - до попередньої
+  const cs = ai.chunks({ duration_ms: 120500, frames: [{ t_ms: 0 }, { t_ms: 61000 }, { t_ms: 120200 }] });
+  assert.deepStrictEqual(cs.map((c) => [c.start, c.end, c.frames.length]), [[0, 60000, 1], [60000, 120500, 2]]);
+  // немає оригіналу - зрозуміла помилка
+  await assert.rejects(ai.recognize({ ...base, source: path.join(TMP, 'nope.mp4') }), /оригінальне відео/);
 
-  // 6. розбір відповіді
+  // 6. тривалість у manifest більша за справжнє відео: хвилина за кінцем - без запиту й без помилки;
+  //    джерело з непарною висотою (x264 таке не кодує без підрівнювання)
+  const ODD = path.join(TMP, 'odd.mp4');
+  execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=320x239:r=10:d=65', '-pix_fmt', 'yuv444p', '-c:v', 'libx264', '-preset', 'ultrafast', ODD]);
+  const m2 = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8'));
+  fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify({ ...m2, duration_ms: 125000 }));
+  const b6 = calls.length;
+  const r6 = await ai.recognize({ ...base, model: 'test/odd', source: ODD });
+  assert.strictEqual(calls.length - b6, 2, 'only minutes with video are sent: ' + (calls.length - b6));
+  assert.strictEqual(r6.failed, 0);
+  // час від моделі в різних записах
+  const chy = { start: 60000, end: 120000, frames: [] };
+  assert.deepStrictEqual(ai.toAbs({ events: [{ t_start_s: '12s', t_end_s: '0:00:20', best_s: 90 }] }, chy).events.map((e) => [e.t_start_ms, e.t_end_ms, e.frame_t_ms]), [[72000, 80000, 90000]]);
+
+  // 7. розбір відповіді
   assert.deepStrictEqual(ai.parseJson('text {"events":[]} tail'), { events: [] });
   assert.strictEqual(ai.parseJson('nope'), null);
 

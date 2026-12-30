@@ -1223,7 +1223,7 @@ function renderEvs() {
         : e.aiUsage && e.aiUsage.prompt ? tr('розпізнавання: {n} тис. токенів', { n: Math.round((e.aiUsage.prompt + e.aiUsage.completion) / 1000) }) : null].filter(Boolean).join(', ');
     const done = ['extracted', 'uploaded', 'recognized'].includes(e.status);
     // розпізнати: ще не було; «дорозпізнати» - лишились невдалі хвилини; «знову» - вибрали іншу модель
-    const curModel = S.settings.evAiMode === 'server' ? (S.settings.evAiServerModel || 'Qwen/Qwen3-VL-30B-A3B-Instruct') : S.settings.evAiModel;
+    const curModel = S.settings.evAiMode === 'server' ? (S.settings.evAiServerModel || 'Qwen/Qwen3-Omni-30B-A3B-Instruct') : S.settings.evAiModel;
     const other = e.aiDone && e.aiModel && e.aiModel !== curModel;
     const canAi = !busy && e.frames > 0 && (!e.aiDone || e.aiFailed || other);
     const aiLabel = !e.aiDone ? tr('Розпізнати події') : other ? tr('Розпізнати знову') : tr('Дорозпізнати');
@@ -1339,6 +1339,7 @@ function renderEvEvents() {
       <span><span class="tm">${msTime(x.t_start_ms)}${x.t_end_ms != null ? '–' + msTime(x.t_end_ms) : ''}</span>${x.location ? ` <span class="loc">${esc(x.location)}</span>` : ''}
       <div class="sum">${esc(x.summary || '')}</div>
       <div class="meta">${esc([x.importance ? '★'.repeat(x.importance) : null, x.tags.join(', ') || null, x.hp ? 'HP: ' + x.hp : null].filter(Boolean).join('  ·  '))}</div>
+      ${x.heard ? `<div class="meta">🔊 ${esc(x.heard)}</div>` : ''}
       ${x.text_seen ? `<div class="meta">«${esc(x.text_seen)}»</div>` : ''}</span></button>`).join('')
     || `<div class="ev-empty">${esc(tr('Немає подій з такими фільтрами.'))}</div>`;
 }
@@ -1378,6 +1379,7 @@ $('#evExport').addEventListener('click', async () => {
     if (x.summary) lines.push('', x.summary);
     const meta = [x.importance ? `${tr('важливість')} ${x.importance}` : null, x.tags.length ? x.tags.join(', ') : null, x.hp ? 'HP: ' + x.hp : null].filter(Boolean).join('; ');
     if (meta) lines.push('', `_${meta}_`);
+    if (x.heard) lines.push('', `🔊 ${x.heard}`);
     if (x.text_seen) lines.push('', `> ${x.text_seen.replace(/\n/g, '\n> ')}`);
     lines.push('');
   }
