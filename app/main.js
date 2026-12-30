@@ -79,7 +79,8 @@ const DEFAULTS = {
   restreamDelay: 30, uncheckedAudio: 'mute', channels: [],
   chanLang: 'auto', chanSpeakers: false, chanDir: '', chanKeepAudio: false,
   // «Журнал подій»: кадри для моделі
-  evAiUrl: 'https://openrouter.ai/api/v1', evAiModel: 'qwen/qwen3-vl-30b-a3b-instruct', evAiAuto: true,   // розпізнавання подій
+  // розпізнавання подій: OpenRouter (хмара, оплата за кадри) або свій сервер (vLLM на RunPod: оплата погодинна)
+  evAiMode: 'openrouter', evAiModel: 'qwen/qwen3-vl-30b-a3b-instruct', evAiServerUrl: '', evAiServerModel: '', evAiAuto: true,
   evInterval: 2000, evPrefix: 'da', evUpload: true, evRepo: '',   // датасет: «користувач/назва», вводить користувач
   evGame: 'S.T.A.L.K.E.R.: Call of Pripyat — Dead Air', evLanguage: 'ru',   // «Транскрипти каналу»: останній вибір у формі
   uiLang: '',   // порожньо: за мовою Windows
@@ -94,6 +95,11 @@ try {
   for (const k of Object.keys(DEFAULTS)) if (k in saved) settings[k] = saved[k];
   // до 0.5 програма була лише українською - для тих, хто вже користується, так і лишаємо
   if (!('uiLang' in saved)) settings.uiLang = 'uk';
+  // 0.7.25: одна адреса evAiUrl; якщо там був свій сервер - переносимо в режим «свій сервер»
+  if (saved.evAiUrl && !('evAiMode' in saved)) {
+    let o = ''; try { o = new URL(saved.evAiUrl).origin; } catch { }
+    if (o && o !== 'https://openrouter.ai') { settings.evAiMode = 'server'; settings.evAiServerUrl = saved.evAiUrl; }
+  }
 } catch { }
 // адреса сервісу розпізнавання: https; http - лише для свого сервера в локальній мережі (ключ не йде відкритим в інтернет)
 function okAsrUrl(u) {
@@ -103,7 +109,7 @@ function okAsrUrl(u) {
   return x.protocol === 'http:' && /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[::1\]$)|\.local$/.test(x.hostname);
 }
 if (!okAsrUrl(settings.asrUrl)) settings.asrUrl = DEFAULTS.asrUrl;
-if (!okAsrUrl(settings.evAiUrl)) settings.evAiUrl = DEFAULTS.evAiUrl;
+if (settings.evAiServerUrl && !okAsrUrl(settings.evAiServerUrl)) settings.evAiServerUrl = '';
 groq.setBase(settings.asrUrl);
 // мова потрібна вже тут (повідомлення при завантаженні списку); мову Windows уточнимо, коли програма буде готова
 I18N.setLang(settings.uiLang || 'uk');
@@ -728,7 +734,8 @@ H('settings:set', (patch) => {
   const before = { ...settings };
   for (const k of Object.keys(patch || {})) if (k in DEFAULTS) settings[k] = patch[k];
   if (!okAsrUrl(settings.asrUrl)) { settings.asrUrl = DEFAULTS.asrUrl; settings.model = DEFAULTS.model; }
-  if (!okAsrUrl(settings.evAiUrl)) settings.evAiUrl = DEFAULTS.evAiUrl;
+  if (!['openrouter', 'server'].includes(settings.evAiMode)) settings.evAiMode = DEFAULTS.evAiMode;
+  if (settings.evAiServerUrl && !okAsrUrl(settings.evAiServerUrl)) settings.evAiServerUrl = '';
   if (!String(settings.evAiModel || '').trim()) settings.evAiModel = DEFAULTS.evAiModel;
   // свій ключ для кожного сервісу: ключ Groq не має піти в DeepInfra, коли перемкнули сервіс
   if (before.asrUrl !== settings.asrUrl && !('groqKey' in (patch || {}))) {
@@ -1302,10 +1309,19 @@ const hfToken = secret(P.hfToken);
 // ключ розпізнавання привʼязаний до сервісу: перемкнули адресу (напр. на свій сервер) - ключ OpenRouter туди не піде
 const aiStore = secret(P.aiKey);
 const originOf = (u) => { try { return new URL(u).origin; } catch { return ''; } };
+// куди й якою моделлю розпізнавати - залежно від режиму
+const aiTarget = (mode = settings.evAiMode) => mode === 'server'
+  ? { mode, url: settings.evAiServerUrl || '', model: String(settings.evAiServerModel || '').trim() || 'Qwen/Qwen3-VL-30B-A3B-Instruct' }
+  : { mode: 'openrouter', url: ai.DEFAULT_URL, model: settings.evAiModel || ai.DEFAULT_MODEL };
+// ключі зберігаються окремо для кожного сервісу (за адресою)
 const aiKey = {
-  get() { try { const j = JSON.parse(aiStore.get()); return j && j.origin === originOf(settings.evAiUrl) ? String(j.key || '') : ''; } catch { return ''; } },
-  set(k) { aiStore.set(k ? JSON.stringify({ origin: originOf(settings.evAiUrl), key: k }) : ''); },
+  all() { try { const j = JSON.parse(aiStore.get()); return j && typeof j === 'object' ? (j.keys || (j.origin ? { [j.origin]: j.key } : {})) : {}; } catch { return {}; } },
+  get(mode) { const o = originOf(aiTarget(mode).url); return (o && String(aiKey.all()[o] || '')) || ''; },
+  set(k, mode) { const o = originOf(aiTarget(mode).url); if (!o) return; const keys = aiKey.all(); if (k) keys[o] = k; else delete keys[o]; aiStore.set(Object.keys(keys).length ? JSON.stringify({ keys }) : ''); },
 };
+// чи можна розпізнавати: OpenRouter - потрібен ключ; свій сервер - потрібна адреса (ключ - якщо сервер його просить)
+const aiReady = () => settings.evAiMode === 'server' ? !!aiTarget().url : !!aiKey.get();
+const aiNotReady = () => settings.evAiMode === 'server' ? tr('Вкажіть адресу свого сервера (налаштування вгорі).') : tr('Спершу збережіть ключ сервісу розпізнавання (налаштування вгорі).');
 let evs = [];
 try { evs = JSON.parse(fs.readFileSync(P.evlog, 'utf8')); } catch { }
 for (const e of evs) { e.only = null; if (['extracting', 'uploading', 'recognizing', 'queued'].includes(e.status)) { e.status = 'stopped'; e.wait = null; } }
@@ -1355,9 +1371,9 @@ async function evRun(e) {
     evUpdate(e, { status: 'extracted', bytes: res.bytes, frames: res.manifest.frames.length, duration: res.info.duration, source_info: res.manifest.source, progress: null });
     // спершу розпізнавання (тоді в датасет піде готовий events.json), потім завантаження.
     // only: кнопка «Розпізнати» не чекає на Hugging Face, кнопка «Завантажити» не запускає платне розпізнавання
-    if (e.ai && e.only !== 'upload') await evRecognize(e, r, aiKey.get());
+    if (e.ai && e.only !== 'upload') await evRecognize(e, r);
     const token = hfToken.get();
-    if (e.upload && token && hf.validRepo(settings.evRepo) && e.only !== 'ai') await evUpload(e, r, token);
+    if (e.upload && token && hf.validRepo(settings.evRepo) && e.only !== 'ai' && (settings.evAiMode === 'server' || e.only === 'upload')) await evUpload(e, r, token);
     else if (e.aiDone && e.status !== 'recognized') evUpdate(e, { status: 'recognized' });
   } catch (err) {
     if (r.stopped || err instanceof prep.Stop || err instanceof hf.Stop || err instanceof ai.Stop) evUpdate(e, { status: 'stopped', wait: null });
@@ -1373,12 +1389,14 @@ async function evUpload(e, r, token) {
   });
   evUpdate(e, { status: e.aiDone ? 'recognized' : 'uploaded', wait: null, upload: { ...e.upload, url: out.url, at: Date.now() } });
 }
-async function evRecognize(e, r, key) {
-  if (!key) throw new Error(tr('Спершу збережіть ключ сервісу розпізнавання (налаштування вгорі).'));
-  const model = settings.evAiModel;
+async function evRecognize(e, r) {
+  if (!aiReady()) throw new Error(aiNotReady());
+  const { url, model } = aiTarget();
   evUpdate(e, { status: 'recognizing', wait: null, progress: null, aiModel: model });
   const out = await ai.recognize({
-    dir: e.dir, url: settings.evAiUrl, key, model, signal: r.abort.signal, fetch: fetcher, log: (...a) => log('ev', e.id, ...a),
+    dir: e.dir, url, key: aiKey.get(), model, signal: r.abort.signal, fetch: fetcher, log: (...a) => log('ev', e.id, ...a),
+    // кожна відповідь моделі - у загальний облік витрат (вкладка «Витрати»)
+    onUsage: (u) => usageLog.record({ s: 'events', mode: aiTarget().mode, job: e.id, model, tin: u.prompt, tout: u.completion, usd: u.cost }),
     resize: (buf) => { const im = nativeImage.createFromBuffer(buf); const w = im.getSize().width; return w > 960 ? im.resize({ width: 960, quality: 'good' }).toJPEG(80) : buf; },
     onProgress: (p) => evUpdate(e, { wait: null, progress: { done: p.done, total: p.total, stage: 'ai' }, aiUsage: p.usage }),
     onWait: (sec, msg) => { if (sec) log('ev', e.id, 'ai retry in', sec, 's:', String(msg).slice(0, 200)); evUpdate(e, { wait: sec ? { until: Date.now() + sec * 1000 } : null }); },
@@ -1386,22 +1404,37 @@ async function evRecognize(e, r, key) {
   log('ev', e.id, 'recognized', out.events, 'events', JSON.stringify(out.usage), 'failed minutes', out.failed);
   evUpdate(e, { status: 'recognized', ai: false, aiDone: true, aiAt: Date.now(), nEvents: out.events, aiUsage: out.usage, aiFailed: out.failed, progress: null, wait: null });
 }
-H('ev:list', () => ({ ok: true, list: evs, root: evRoot(), tokenSet: !!hfToken.get(), aiKeySet: !!aiKey.get(), encrypted: safeStorage.isEncryptionAvailable() }));
+H('ev:list', () => ({ ok: true, list: evs, root: evRoot(), tokenSet: !!hfToken.get(), aiKeySet: !!aiKey.get('openrouter'), aiServerKeySet: !!aiKey.get('server'), encrypted: safeStorage.isEncryptionAvailable() }));
+// залишок на рахунку OpenRouter - для вкладки «Витрати»
+// вкладка «Витрати» оновлюється кожні 5 с - баланс питаємо в OpenRouter не частіше раза на 2 хв
+let aiBalCache = null;
+H('ai:balance', async () => {
+  const key = aiKey.get('openrouter');
+  if (!key) return { ok: false };
+  if (aiBalCache && aiBalCache.key === key && Date.now() - aiBalCache.at < 120e3) return aiBalCache.res;
+  let res;
+  try { const b = await ai.balance(key, { fetch: fetcher }); res = { ok: b != null, balance: b }; } catch (err) { res = { ok: false, message: String(err.message || err).slice(0, 200) }; }
+  aiBalCache = { key, at: Date.now(), res };
+  return res;
+});
 H('ev:recognize', (id) => {
   const e = evs.find((x) => x.id === id);
   if (!e) return { ok: false };
-  if (!aiKey.get()) return { ok: false, message: tr('Спершу збережіть ключ сервісу розпізнавання (налаштування вгорі).') };
+  if (!aiReady()) return { ok: false, message: aiNotReady() };
   const busy = running.has('ev:' + id) || evQueue.includes(id);
   e.ai = true; if (!busy) e.only = 'ai';   // уже йде - розпізнавання просто додається до поточного запуску
   return ipcResume(id);
 });
-H('ai:set-key', async (key) => {
-  key = String(key || '').trim();
-  if (!key) { aiKey.set(''); return { ok: true, message: tr('Ключ видалено.') }; }
+H('ai:set-key', async (arg) => {
+  const mode = arg && arg.mode === 'server' ? 'server' : 'openrouter';
+  const key = String((arg && typeof arg === 'object' ? arg.key : arg) || '').trim();
+  const { url } = aiTarget(mode);
+  if (!url) return { ok: false, message: tr('Спершу вкажіть адресу сервера.') };
+  if (!key) { aiKey.set('', mode); return { ok: true, message: tr('Ключ видалено.') }; }
   if (key.length > 300 || /\s/.test(key)) return { ok: false, message: tr('Це не схоже на ключ.') };
   try {
-    const k = await ai.checkKey(settings.evAiUrl, key, { fetch: fetcher });
-    aiKey.set(key);
+    const k = await ai.checkKey(url, key, { fetch: fetcher });
+    aiKey.set(key, mode); aiBalCache = null;
     const left = k.balance != null ? ' ' + (k.balance > 0.01 ? tr('Залишок: ${s}.', { s: k.balance.toFixed(2) }) : tr('Але баланс порожній: поповніть його, інакше розпізнавання не почнеться.')) : '';
     return { ok: true, message: tr('Ключ працює.') + left + (safeStorage.isEncryptionAvailable() ? ' ' + tr('Збережено зашифрованим.') : '') };
   } catch (err) { return { ok: false, message: String(err.message || err).slice(0, 300) }; }
@@ -1433,7 +1466,8 @@ H('ev:add', (paths) => {
     const id = prep.makeVideoId(f, settings.evPrefix, taken);
     taken.add(id);
     const e = { id, source: f, dir: path.join(evRoot(), id), intervalMs: [500, 1000, 2000].includes(Number(settings.evInterval)) ? Number(settings.evInterval) : 2000,
-      upload: !!settings.evUpload, ai: !!(settings.evAiAuto && aiKey.get()), status: 'queued', createdAt: Date.now() };
+      // копія на Hugging Face потрібна лише для свого сервера (RunPod забирає кадри звідти)
+      upload: settings.evAiMode === 'server' && !!settings.evUpload, ai: !!(settings.evAiAuto && aiReady()), status: 'queued', createdAt: Date.now() };
     evs.push(e); send('ev', e); evEnqueue(id); added++;
   }
   saveEvs();

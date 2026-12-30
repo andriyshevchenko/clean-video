@@ -1,5 +1,5 @@
 'use strict';
-// Облік витрат на Groq і Gemini: кожен вдалий запит - рядок у usage.jsonl.
+// Облік витрат на Groq, Gemini і розпізнавання подій (OpenRouter тощо): кожен вдалий запит - рядок у usage.jsonl.
 // Показуємо дві речі: скільки це коштувало б за цінами сервісів (на безкоштовному тарифі платити не треба)
 // і скільки вже використано безкоштовного ліміту Groq за останню годину й добу.
 const fs = require('fs');
@@ -67,10 +67,16 @@ function create(file) {
   // програма впала посеред запису - наступний рядок не має приклеїтись до обрізаного
   if (txt && !txt.endsWith('\n')) try { fs.appendFileSync(file, '\n'); } catch { }
   const byJob = new Map();
-  const total = { groq: 0, gemini: 0, groqSec: 0, geminiPaid: 0, unpriced: 0 };
+  const total = { groq: 0, gemini: 0, groqSec: 0, geminiPaid: 0, unpriced: 0, events: 0, eventsReq: 0, eventsTok: 0, eventsUnpriced: 0 };
   let since = rows.length ? rows[0].at : null;
   const add = (r) => {
     const usd = r.usd || 0;
+    if (r.s === 'events') {   // журнал подій: ціну повертає сам сервіс (OpenRouter); свій сервер - лише токени
+      total.events += usd; total.eventsReq++; total.eventsTok += (r.tin || 0) + (r.tout || 0);
+      if (r.usd == null && r.mode === 'server') total.eventsUnpriced++;
+      if (r.job) { const j = byJob.get(r.job) || { groqSec: 0, groq: 0, gemini: 0, geminiPaid: 0 }; j.events = (j.events || 0) + usd; byJob.set(r.job, j); }
+      return;
+    }
     if (r.usd == null) total.unpriced++;
     if (r.s === 'groq') { total.groq += usd; total.groqSec += r.sec || 0; } else { total.gemini += usd; if (r.paid) total.geminiPaid += usd; }
     if (r.job) {
@@ -87,6 +93,7 @@ function create(file) {
   function record(r) {
     r = { at: Date.now(), ...r };
     if (r.s === 'groq') r.usd = groqCost(r.model, r.sec);
+    else if (r.s === 'events') r.usd = Number.isFinite(r.usd) ? r.usd : null;
     else { r.usd = geminiCost(r.model, r); if (geminiPaid(r.model)) r.paid = true; }
     if (since == null) since = r.at;
     rows.push(r); add(r);
@@ -133,7 +140,7 @@ function create(file) {
     const now = Date.now(), H = 3600e3, D = 24 * H;
     const models = {};
     const day0 = new Date(); day0.setHours(0, 0, 0, 0);
-    let geminiToday = 0, geminiTodayUsd = 0;
+    let geminiToday = 0, geminiTodayUsd = 0, eventsToday = 0, eventsTodayUsd = 0;
     for (const r of rows) {
       if (r.s === 'groq' && r.at > now - D && GROQ_MODELS.includes(r.model)) {
         const m = models[r.model] || (models[r.model] = { hourSec: 0, daySec: 0, dayReq: 0 });
@@ -141,9 +148,10 @@ function create(file) {
         if (r.at > now - H) m.hourSec += r.sec || 0;
       }
       if (r.s === 'gemini' && r.at >= day0.getTime()) { geminiToday++; geminiTodayUsd += r.usd || 0; }
+      if (r.s === 'events' && r.at >= day0.getTime()) { eventsToday++; eventsTodayUsd += r.usd || 0; }
     }
     trim();
-    return { total: { ...total }, groqModels: models, groqFree: GROQ_FREE, geminiToday, geminiTodayUsd, since };
+    return { total: { ...total }, groqModels: models, groqFree: GROQ_FREE, geminiToday, geminiTodayUsd, eventsToday, eventsTodayUsd, since };
   }
 
   return { record, wrap, summary, forJob: (id) => byJob.get(id) || null };

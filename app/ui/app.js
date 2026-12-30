@@ -1157,6 +1157,12 @@ function showView(v) {
 
 // ---------------------------------------------------------------- журнал подій
 const EV = { list: new Map(), loaded: false, cur: null, data: null, tags: new Set() };
+// режим розпізнавання: OpenRouter чи свій сервер - показуємо лише його налаштування
+function evMode(m) {
+  $$('#evMode button').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.v === m)));
+  $$('.ev-pane').forEach((p) => { p.hidden = p.dataset.mode !== m; });
+  $('#evRefresh').hidden = m !== 'server';   // «Оновити з Hugging Face» має сенс лише зі своїм сервером
+}
 async function loadEvs() {
   const r = await api.call('ev:list');
   if (!r || !r.ok) return;
@@ -1168,10 +1174,15 @@ async function loadEvs() {
     $('#evInterval').value = String(s.evInterval || 2000);
     $('#evPrefix').value = s.evPrefix || ''; $('#evGame').value = s.evGame || ''; $('#evLanguage').value = s.evLanguage || '';
     $('#evUpload').checked = !!s.evUpload; $('#evRepo').value = s.evRepo || '';
-    $('#evAiUrl').value = s.evAiUrl || ''; $('#evAiModel').value = s.evAiModel || ''; $('#evAiAuto').checked = !!s.evAiAuto;
-    if (r.tokenSet) { $('#evToken').placeholder = tr('Збережено. Вставте новий, щоб замінити'); }
-    if (r.aiKeySet) { $('#evAiKey').placeholder = tr('Збережено. Вставте новий, щоб замінити'); }
-    if (!r.aiKeySet || (s.evUpload && !r.tokenSet)) $('#evSettings').open = true;   // ключа ще немає - одразу показуємо, куди його вставити
+    $('#evAiModel').value = s.evAiModel || ''; $('#evAiAuto').checked = !!s.evAiAuto;
+    $('#evAiServerUrl').value = s.evAiServerUrl || ''; $('#evAiServerModel').value = s.evAiServerModel || '';
+    const saved = tr('Збережено. Вставте новий, щоб замінити');
+    if (r.tokenSet) $('#evToken').placeholder = saved;
+    if (r.aiKeySet) $('#evAiKey').placeholder = saved;
+    if (r.aiServerKeySet) $('#evAiSKey').placeholder = saved;
+    evMode(s.evAiMode || 'openrouter');
+    // не налаштовано - одразу показуємо, куди вставити ключ чи адресу
+    if (s.evAiMode === 'server' ? !s.evAiServerUrl || (s.evUpload && !r.tokenSet) : !r.aiKeySet) $('#evSettings').open = true;
   }
   renderEvs();
 }
@@ -1208,10 +1219,12 @@ function renderEvs() {
     const meta = [e.source.split(/[\\/]/).pop(), e.duration ? fmtTime(e.duration) : null, e.frames ? tr('кадрів: {n}', { n: e.frames }) : null,
       e.bytes ? fmtSize(e.bytes) + (e.duration ? ' (' + tr('{s} на годину', { s: fmtSize(e.bytes / e.duration * 3600) }) + ')' : '') : null,
       e.nEvents ? tr('подій: {n}', { n: e.nEvents }) : null,
-      e.aiUsage && e.aiUsage.cost ? tr('розпізнавання: ≈ ${c}', { c: e.aiUsage.cost < 0.01 ? e.aiUsage.cost.toFixed(4) : e.aiUsage.cost.toFixed(2) }) : null].filter(Boolean).join(', ');
+      e.aiUsage && e.aiUsage.cost ? tr('розпізнавання: ≈ ${c}', { c: e.aiUsage.cost < 0.01 ? e.aiUsage.cost.toFixed(4) : e.aiUsage.cost.toFixed(2) })
+        : e.aiUsage && e.aiUsage.prompt ? tr('розпізнавання: {n} тис. токенів', { n: Math.round((e.aiUsage.prompt + e.aiUsage.completion) / 1000) }) : null].filter(Boolean).join(', ');
     const done = ['extracted', 'uploaded', 'recognized'].includes(e.status);
     // розпізнати: ще не було; «дорозпізнати» - лишились невдалі хвилини; «знову» - вибрали іншу модель
-    const other = e.aiDone && e.aiModel && e.aiModel !== S.settings.evAiModel;
+    const curModel = S.settings.evAiMode === 'server' ? (S.settings.evAiServerModel || 'Qwen/Qwen3-VL-30B-A3B-Instruct') : S.settings.evAiModel;
+    const other = e.aiDone && e.aiModel && e.aiModel !== curModel;
     const canAi = !busy && e.frames > 0 && (!e.aiDone || e.aiFailed || other);
     const aiLabel = !e.aiDone ? tr('Розпізнати події') : other ? tr('Розпізнати знову') : tr('Дорозпізнати');
     return `<div class="chan-card ev-card" data-id="${esc(e.id)}" data-status="${esc(e.status)}">
@@ -1219,7 +1232,7 @@ function renderEvs() {
         ${busy ? `<button class="ghost" data-ea="stop">${tr('Зупинити')}</button>` : done ? '' : `<button class="ghost" data-ea="resume">${tr('Продовжити')}</button>`}
         ${canAi ? `<button class="${e.aiDone ? 'ghost' : 'primary'}" data-ea="recognize">${aiLabel}</button>` : ''}
         ${done || e.nEvents ? `<button class="${e.status === 'recognized' ? 'primary' : 'ghost'}" data-ea="view">${tr('Журнал')}</button>` : ''}
-        ${done && (!u.at || (e.aiAt && e.aiAt > u.at)) ? `<button class="ghost" data-ea="upload">${tr('Завантажити на HF')}</button>` : ''}
+        ${done && S.settings.evAiMode === 'server' && (!u.at || (e.aiAt && e.aiAt > u.at)) ? `<button class="ghost" data-ea="upload">${tr('Завантажити на HF')}</button>` : ''}
         ${u.url && u.at ? `<button class="link" data-href="${esc(u.url)}">${tr('Папка в датасеті')}</button>` : ''}
         <button class="link" data-ea="open">${tr('Відкрити папку')}</button>
         ${busy ? '' : `<button class="link" data-ea="remove" title="${esc(tr('Прибрати зі списку. Файли на диску лишаться.'))}">${tr('Прибрати')}</button>`}</div>
@@ -1242,9 +1255,28 @@ $('#evPickFolder').addEventListener('click', () => evAdd('folder'));
 $('#evRoot').addEventListener('click', () => api.call('ev:open-root'));
 for (const [sel, key, fn] of [['#evInterval', 'evInterval', (el) => Number(el.value)], ['#evPrefix', 'evPrefix', (el) => el.value.trim()], ['#evGame', 'evGame', (el) => el.value.trim()],
   ['#evLanguage', 'evLanguage', (el) => el.value.trim()], ['#evUpload', 'evUpload', (el) => el.checked], ['#evRepo', 'evRepo', (el) => el.value.trim()],
-  ['#evAiUrl', 'evAiUrl', (el) => el.value.trim()], ['#evAiModel', 'evAiModel', (el) => el.value.trim()], ['#evAiAuto', 'evAiAuto', (el) => el.checked]]) {
-  $(sel).addEventListener('change', (e) => saveSetting({ [key]: fn(e.target) }));
+  ['#evAiModel', 'evAiModel', (el) => el.value.trim()], ['#evAiAuto', 'evAiAuto', (el) => el.checked],
+  ['#evAiServerUrl', 'evAiServerUrl', (el) => el.value.trim()], ['#evAiServerModel', 'evAiServerModel', (el) => el.value.trim()]]) {
+  $(sel).addEventListener('change', async (e) => {
+    const v = fn(e.target);
+    await saveSetting({ [key]: v });
+    if (key !== 'evAiServerUrl') return;
+    // програма приймає лише https (http - тільки в локальній мережі); ключі - окремо для кожної адреси
+    $('#evAiServerUrl').value = S.settings.evAiServerUrl || '';
+    const st = $('#evAiSKeyStatus');
+    if (v && !S.settings.evAiServerUrl) { st.className = 'bad'; st.textContent = tr('Потрібна адреса https:// (http - лише для сервера в локальній мережі).'); }
+    else { st.className = ''; st.textContent = ''; }
+    const r = await api.call('ev:list');
+    $('#evAiSKey').placeholder = r && r.aiServerKeySet ? tr('Збережено. Вставте новий, щоб замінити') : '';
+    renderEvs();
+  });
 }
+$('#evMode').addEventListener('click', async (e) => {
+  const b = e.target.closest('button[data-v]'); if (!b) return;
+  evMode(b.dataset.v);
+  await saveSetting({ evAiMode: b.dataset.v });
+  renderEvs();
+});
 $('#evTokenSave').addEventListener('click', async () => {
   const st = $('#evTokenStatus');
   st.className = ''; st.textContent = tr('Перевіряю…');
@@ -1252,13 +1284,15 @@ $('#evTokenSave').addEventListener('click', async () => {
   st.className = r.ok ? 'ok' : 'bad'; st.textContent = r.message;
   if (r.ok) { $('#evToken').value = ''; $('#evToken').placeholder = tr('Збережено. Вставте новий, щоб замінити'); }
 });
-$('#evAiKeySave').addEventListener('click', async () => {
-  const st = $('#evAiKeyStatus');
-  st.className = ''; st.textContent = tr('Перевіряю…');
-  const r = await api.call('ai:set-key', $('#evAiKey').value);
-  st.className = r.ok ? 'ok' : 'bad'; st.textContent = r.message;
-  if (r.ok) { $('#evAiKey').value = ''; $('#evAiKey').placeholder = tr('Збережено. Вставте новий, щоб замінити'); }
-});
+for (const [btn, input, status, mode] of [['#evAiKeySave', '#evAiKey', '#evAiKeyStatus', 'openrouter'], ['#evAiSKeySave', '#evAiSKey', '#evAiSKeyStatus', 'server']]) {
+  $(btn).addEventListener('click', async () => {
+    const st = $(status);
+    st.className = ''; st.textContent = tr('Перевіряю…');
+    const r = await api.call('ai:set-key', { key: $(input).value, mode });
+    st.className = r.ok ? 'ok' : 'bad'; st.textContent = r.message;
+    if (r.ok) { $(input).value = ''; $(input).placeholder = tr('Збережено. Вставте новий, щоб замінити'); }
+  });
+}
 $('#evList').addEventListener('click', async (e) => {
   const b = e.target.closest('[data-ea]');
   if (!b) return;
@@ -1842,7 +1876,18 @@ async function renderCost() {
       ${u.total.geminiPaid ? `<div class="sub" style="margin-top:6px;color:var(--amber)">${tr('З них {usd} - за модель Pro, у якої немає безкоштовного тарифу: ці гроші справді списуються з рахунку Google. Дешевше - модель Flash (вкладка «Очищення»).', { usd: fmtUsd(u.total.geminiPaid) })}</div>` : ''}
       ${u.total.unpriced ? `<div class="sub" style="margin-top:6px">${tr('Для частини запитів ціна невідома (нова модель): вони не враховані.')}</div>` : ''}
     </div>
+    <div class="cost-svc"><h4>${tr('Журнал подій (розпізнавання кадрів)')}</h4>
+      <div class="big">${u.total.events ? fmtUsd(u.total.events) : '$0'}</div>
+      <div class="sub">${tr('сьогодні запитів: {n}, {usd}', { n: u.eventsToday, usd: fmtUsd(u.eventsTodayUsd) })} · ${tr('усього токенів: {n} тис.', { n: Math.round(u.total.eventsTok / 1000) })}</div>
+      <div class="sub" id="costBalance" style="margin-top:6px">${esc(LV.balText || '')}</div>
+      ${u.total.eventsUnpriced ? `<div class="sub" style="margin-top:6px">${tr('Запити до свого сервера тут без ціни: він оплачується погодинно (див. рахунок RunPod).')}</div>` : ''}
+      <div class="sub" style="margin-top:6px">${tr('Це справжні гроші: OpenRouter списує їх з балансу.')}</div>
+    </div>
     ${u.since ? `<p class="hint">${tr('Рахується з {d}.', { d: new Date(u.since).toLocaleDateString() })}</p>` : ''}`;
+  const b = await api.call('ai:balance').catch(() => null);
+  const bal = $('#costBalance');
+  LV.balText = b && b.ok && b.balance != null ? tr('Залишок на OpenRouter: {usd}', { usd: '$' + b.balance.toFixed(2) }) : '';
+  if (bal) { bal.textContent = LV.balText; bal.style.color = b && b.ok && b.balance < 0.5 ? 'var(--amber)' : ''; }
 }
 // у вікні відео: скільки пішло саме на це відео
 function renderDCost(j) {

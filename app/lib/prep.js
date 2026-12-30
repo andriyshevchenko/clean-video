@@ -74,7 +74,13 @@ async function segment(ctx, info, k, dir) {
   ctx.register && ctx.register(r.child);
   const res = await r.done;
   if (ctx.signal && ctx.signal.aborted) throw new Stop('stopped');
-  if (res.code !== 0) throw new Error('ffmpeg: ' + res.lines.filter((l) => !/showinfo/.test(l)).slice(-3).join(' | '));
+  // нові збірки ffmpeg (з грудня 2026) вважають помилкою порожній вихід: у шматку без жодної зміни сцени
+  // кадрів сцени просто немає - це нормально
+  // ...але лише якщо звичайні кадри дійшли до кінця шматка: інакше ffmpeg зупинився з іншої причини (битий файл, диск)
+  const segEnd = Math.min(s + SEG, info.duration);
+  const reached = times.i.length > 0 && Math.max(...times.i) - info.start >= segEnd - 2 * ctx.intervalMs / 1000 - 0.5;
+  const noScene = times.s.length === 0 && reached && res.lines.some((l) => /out#1\b.*Nothing was written into output file/.test(l));
+  if (res.code !== 0 && !noScene) throw new Error('ffmpeg: ' + res.lines.filter((l) => !/showinfo/.test(l)).slice(-3).join(' | '));
   const toMs = (t) => Math.round((t - info.start) * 1000);
   const lo = s * 1000, hi = (k + 1) * SEG * 1000;   // шматок «володіє» кадрами [lo, hi): кадр на межі - лише в одному
   const interval = [];

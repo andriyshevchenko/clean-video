@@ -202,6 +202,7 @@ async function doChunk(o, ch, prev, prior) {
     }
     usage.prompt += res.usage.prompt; usage.completion += res.usage.completion;
     if (res.usage.cost != null) usage.cost += res.usage.cost;
+    try { o.onUsage && o.onUsage(res.usage); } catch { }
     const j = parseJson(res.text);
     if (j) return { k: ch.k, events: clean(j, ch), usage, ctx: hasCtx };
     o.log && o.log('ai: unreadable answer for minute ' + ch.k + (res.finish === 'length' ? ' (cut off)' : '') + ': ' + String(res.text).slice(0, 200));
@@ -305,13 +306,16 @@ async function checkKey(url, key, opts = {}) {
   const text = await r.text();
   if (!r.ok) throw apiError(r.status, text);
   if (ep !== '/key') return {};
-  // баланс рахунку (не ліміт ключа): /credits; не вийшло - не страшно, ключ уже перевірено
-  try {
-    const c = await f(base + '/credits', { headers: { Authorization: 'Bearer ' + key }, signal: AbortSignal.timeout(20000) });
-    const d = c.ok ? (JSON.parse(await c.text()) || {}).data : null;
-    if (d && Number.isFinite(Number(d.total_credits))) return { balance: Number(d.total_credits) - (Number(d.total_usage) || 0) };
-  } catch { }
+  // баланс рахунку (не ліміт ключа); не вийшло - не страшно, ключ уже перевірено
+  try { const b = await balance(key, opts); if (b != null) return { balance: b }; } catch { }
   return {};
 }
+// залишок на рахунку OpenRouter, $ (null - невідомо)
+async function balance(key, opts = {}) {
+  const c = await (opts.fetch || fetch)(DEFAULT_URL + '/credits', { headers: { Authorization: 'Bearer ' + key }, signal: AbortSignal.timeout(20000) });
+  if (!c.ok) throw apiError(c.status, await c.text());
+  const d = (JSON.parse(await c.text()) || {}).data;
+  return d && Number.isFinite(Number(d.total_credits)) ? Number(d.total_credits) - (Number(d.total_usage) || 0) : null;
+}
 
-module.exports = { recognize, checkKey, chunks, clean, parseJson, merge, Stop, ApiError, DEFAULT_URL, DEFAULT_MODEL, TAGS };
+module.exports = { recognize, checkKey, balance, chunks, clean, parseJson, merge, Stop, ApiError, DEFAULT_URL, DEFAULT_MODEL, TAGS };

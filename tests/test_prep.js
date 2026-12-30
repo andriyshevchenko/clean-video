@@ -102,6 +102,13 @@ const base = { ffmpeg: 'ffmpeg', ffprobe: 'ffprobe', input: SRC, videoId: 'da_20
   assert(!fs.existsSync(path.join(TMP, 'ntsc', 'events.json')), 'old events removed when the folder gets another video');
   assert(fs.existsSync(path.join(TMP, 'ntsc', 'audio.opus')), 'new video audio extracted');
 
+  // ---- 9. відео без жодної зміни сцени: нові збірки ffmpeg вважали порожній вихід помилкою
+  const STATIC = path.join(TMP, 'static 2026-12-29.mp4');
+  execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=gray:s=320x240:r=30:d=50', '-c:v', 'libx264', '-preset', 'ultrafast', STATIC]);
+  const r6 = await P.prepare({ ...base, input: STATIC, dir: path.join(TMP, 'static') });
+  assert.strictEqual(r6.manifest.frames.filter((f) => f.kind === 'interval').length, 25, 'static video: all interval frames');
+  assert.strictEqual(r6.manifest.frames.filter((f) => f.kind === 'scene').length, 0);
+
   fs.rmSync(TMP, { recursive: true, force: true });
   console.log('prep ok');
 })().catch((e) => { console.error(e); process.exit(1); });

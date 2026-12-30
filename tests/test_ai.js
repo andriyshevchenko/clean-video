@@ -69,7 +69,9 @@ const srv = http.createServer((req, res) => {
   // 2. продовження: готові хвилини вдруге не надсилаються; хвилина 3 - нерозбірлива тричі -> позначена невдалою
   const before = calls.length;
   let last;
-  const r2 = await ai.recognize({ ...base, onProgress: (p) => (last = p) });
+  const seen = [];
+  const r2 = await ai.recognize({ ...base, onProgress: (p) => (last = p), onUsage: (u) => seen.push(u) });
+  assert(seen.length >= 4 && seen.every((u) => u.prompt > 0), 'every answer reported for the cost log');
   const sentK = calls.slice(before).map((c) => c.k);
   assert.strictEqual(new Set(sentK).size, 5 - firstDone, 'only remaining minutes sent: ' + sentK);
   assert(sentK.filter((k) => k === 3).length === 3, 'unreadable answer retried 3 times (failed minute tried again)');

@@ -106,18 +106,37 @@
         <label class="field"><span>Префікс назви</span><input id="evPrefix" type="text" spellcheck="false" maxlength="12"><small>Папка відео: префікс_дата_номер, напр. da_2026-12-14_01</small></label>
         <label class="field"><span>Гра</span><input id="evGame" type="text" spellcheck="false"></label>
         <label class="field"><span>Мова гри</span><input id="evLanguage" type="text" spellcheck="false" maxlength="8"></label>
-        <label class="switch"><input type="checkbox" id="evUpload"><span></span>Завантажувати на Hugging Face</label>
-        <label class="field"><span>Датасет (приватний)</span><input id="evRepo" type="text" spellcheck="false" placeholder="користувач/назва"></label>
-        <label class="field"><span>Токен Hugging Face</span>
-          <div class="row"><input id="evToken" type="password" spellcheck="false" placeholder="hf_…"><button class="ghost" id="evTokenSave" type="button">Зберегти</button></div>
-          <small id="evTokenStatus">Токен з правом запису створюється на <button class="link" data-href="https://huggingface.co/settings/tokens">huggingface.co/settings/tokens</button>.</small></label>
         <h4 class="ev-sub">Розпізнавання подій</h4>
-        <label class="field"><span>Ключ сервісу</span>
-          <div class="row"><input id="evAiKey" type="password" spellcheck="false" placeholder="sk-or-…"><button class="ghost" id="evAiKeySave" type="button">Зберегти</button></div>
-          <small id="evAiKeyStatus">Ключ створюється на <button class="link" data-href="https://openrouter.ai/settings/keys">openrouter.ai/settings/keys</button>. Спершу поповніть баланс на <button class="link" data-href="https://openrouter.ai/settings/credits">openrouter.ai/settings/credits</button> (≈ $0.2–0.5 на годину відео).</small></label>
-        <label class="switch"><input type="checkbox" id="evAiAuto"><span></span>Розпізнавати одразу після кадрів</label>
-        <label class="field"><span>Сервіс</span><input id="evAiUrl" type="text" spellcheck="false"><small>Будь-який сервіс з протоколом OpenAI, напр. власний сервер на RunPod.</small></label>
-        <label class="field"><span>Модель</span><input id="evAiModel" type="text" spellcheck="false"></label>
+        <div class="field ev-full"><span>Де розпізнавати</span>
+          <div class="seg" id="evMode" role="radiogroup" aria-label="Де розпізнавати">
+            <button type="button" role="radio" data-v="openrouter">OpenRouter (хмара)</button>
+            <button type="button" role="radio" data-v="server">Свій сервер (RunPod)</button>
+          </div></div>
+        <div class="ev-pane ev-full" data-mode="openrouter">
+          <p class="hint">Модель працює в хмарі OpenRouter. Платите лише за розпізнане: ≈ $0.2–0.5 за годину відео. Нічого запускати не треба.</p>
+          <div class="ev-grid">
+            <label class="field"><span>Ключ OpenRouter</span>
+              <div class="row"><input id="evAiKey" type="password" spellcheck="false" placeholder="sk-or-…"><button class="ghost" id="evAiKeySave" type="button">Зберегти</button></div>
+              <small id="evAiKeyStatus">Ключ створюється на <button class="link" data-href="https://openrouter.ai/settings/keys">openrouter.ai/settings/keys</button>. Спершу поповніть баланс на <button class="link" data-href="https://openrouter.ai/settings/credits">openrouter.ai/settings/credits</button>.</small></label>
+            <label class="field"><span>Модель</span><input id="evAiModel" type="text" spellcheck="false"></label>
+          </div>
+        </div>
+        <div class="ev-pane ev-full" data-mode="server" hidden>
+          <p class="hint">Модель на вашому сервері (напр. vLLM на RunPod) з протоколом OpenAI. Платите за години роботи сервера; вимикайте його, коли не користуєтесь.</p>
+          <div class="ev-grid">
+            <label class="field"><span>Адреса сервера</span><input id="evAiServerUrl" type="text" spellcheck="false" placeholder="https://…-8000.proxy.runpod.net/v1"></label>
+            <label class="field"><span>Модель</span><input id="evAiServerModel" type="text" spellcheck="false" placeholder="Qwen/Qwen3-VL-30B-A3B-Instruct"></label>
+            <label class="field"><span>Ключ сервера (якщо потрібен)</span>
+              <div class="row"><input id="evAiSKey" type="password" spellcheck="false"><button class="ghost" id="evAiSKeySave" type="button">Зберегти</button></div>
+              <small id="evAiSKeyStatus"></small></label>
+            <label class="switch ev-full"><input type="checkbox" id="evUpload"><span></span>Копія кадрів на Hugging Face (якщо сервер забирає їх звідти)</label>
+            <label class="field"><span>Датасет (приватний)</span><input id="evRepo" type="text" spellcheck="false" placeholder="користувач/назва"></label>
+            <label class="field"><span>Токен Hugging Face</span>
+              <div class="row"><input id="evToken" type="password" spellcheck="false" placeholder="hf_…"><button class="ghost" id="evTokenSave" type="button">Зберегти</button></div>
+              <small id="evTokenStatus">Токен з правом запису створюється на <button class="link" data-href="https://huggingface.co/settings/tokens">huggingface.co/settings/tokens</button>.</small></label>
+          </div>
+        </div>
+        <label class="switch ev-full"><input type="checkbox" id="evAiAuto"><span></span>Розпізнавати одразу після кадрів</label>
       </div>
     </details>
     <div id="evList"></div>
@@ -337,7 +356,7 @@
         <small>«Тиша» - мат не проскочить, але інколи на кілька секунд пропадає звук. «Як є» - звук не пропадає, але те, що Groq не встиг перевірити, звучить без змін. Перемикати можна й просто під час перегляду.</small></div>
     </section>
     <section data-stab="cost">
-      <h3>Витрати на Groq і Gemini</h3>
+      <h3>Витрати</h3>
       <p class="hint">Groq на безкоштовному тарифі нічого не коштує. Тут видно, скільки це коштувало б на платному, і скільки безкоштовного ліміту вже використано.</p>
       <div id="costBox" class="cost-box"></div>
     </section>
