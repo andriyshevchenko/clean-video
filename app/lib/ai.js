@@ -9,6 +9,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
+const agent = require('./agent');
 
 class Stop extends Error {}
 const sleep = (ms, signal) => new Promise((res, rej) => {
@@ -281,8 +282,11 @@ async function askJson(o, messages, opts = {}) {
   for (let tries = 0; tries < 3;) {
     if (o.signal && o.signal.aborted) throw new Stop('stopped');
     let res;
-    try { res = await request(o, messages, maxTokens, !!opts.hasVideo, timeoutMs); } catch (e) {
+    // o.agent - пише Claude Code за підпискою користувача (лише текст: відео він не дивиться)
+    try { res = o.agent && !opts.hasVideo ? await agent.ask(o.agent, messages, { signal: o.signal, timeoutMs }) : await request(o, messages, maxTokens, !!opts.hasVideo, timeoutMs); } catch (e) {
       if (e instanceof Stop) throw e;
+      if (e.kind === 'stop') throw new Stop('stopped');
+      if (e instanceof agent.AgentError && e.kind === 'retry' && net >= 4) throw e;
       if (e.kind === 'fatal' && e.status === 400 && o.jsonMode.on && /response_format|json/i.test(e.message)) { o.jsonMode.on = false; continue; }
       if (e.kind === 'fatal' && e.status === 400 && opts.hasVideo && o.audioKw.on && /mm_processor_kwargs|use_audio_in_video|extra/i.test(e.message)) { o.audioKw.on = false; continue; }
       if (e.kind === 'timeout' && slow++ < 1) continue;

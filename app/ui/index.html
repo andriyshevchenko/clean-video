@@ -176,11 +176,20 @@
     <button class="back" id="stBack">Назад</button>
     <h2 id="stTitle"></h2>
     <span class="grow"></span>
+    <label class="st-by"><span>Пише</span>
+      <select id="stBy"><option value="service">OpenRouter</option><option value="claude">Claude Code (моя підписка)</option></select></label>
+    <select id="stCModel" class="st-cm" aria-label="Модель Claude" hidden><option value="">Модель: стандартна</option><option value="opus">Opus, найсильніша</option><option value="sonnet">Sonnet, ощадніша</option><option value="haiku">Haiku, найшвидша</option></select>
     <div class="seg" id="stTabs" role="radiogroup" aria-label="Проходження">
       <button type="button" role="radio" data-v="story">Хроніка</button>
       <button type="button" role="radio" data-v="film">Ролик</button>
       <button type="button" role="radio" data-v="chat">Розмова</button>
     </div>
+  </div>
+  <div class="st-agent" id="stAgent" hidden>
+    <span id="stAgentText"></span><span class="grow"></span>
+    <button class="primary" id="stAgentGo" type="button"></button>
+    <button class="link" id="stAgentHelp" type="button" data-href="https://code.claude.com/docs/en/setup">Інструкція</button>
+    <button class="ghost" id="stAgentCheck" type="button">Перевірити</button>
   </div>
   <div class="ev-body st-body">
     <div class="st-stage">
@@ -195,13 +204,6 @@
           <button class="primary" id="stBuild" type="button">Скласти хроніку</button>
           <select id="stLang" aria-label="Мова хроніки"><option value="uk">Українською</option><option value="ru">По-русски</option><option value="en">In English</option></select>
           <span class="st-sub" id="stFresh"></span>
-          <span class="grow"></span>
-          <button class="link" id="stClaude" type="button">Для Claude…</button>
-        </div>
-        <div class="st-claude" id="stClaudeBox" hidden>
-          <p>Claude може бути вашим асистентом по проходженню: хроніка, журнали й сценарій складаються у Word-файли в папку Google Диска і самі оновлюються, а Claude читає їх звідти.</p>
-          <ol><li>Встановіть <button class="link" data-href="https://www.google.com/drive/download/">Google Диск для комп'ютера</button>, якщо його ще немає.</li><li>Виберіть папку на Google Диску.</li><li>Увімкніть конектор Google Drive: <button class="link" data-href="https://claude.ai/customize/connectors">claude.ai → Connectors</button>. Тоді питайте Claude, наприклад: «Знайди на Диску хроніку Clean Video і запропонуй сюжет ролика».</li></ol>
-          <div class="st-claude-row"><button class="ghost" id="stClaudePick" type="button">Вибрати папку…</button><span id="stClaudeSt"></span><span class="grow"></span><button class="link" id="stClaudeOff" type="button">Вимкнути</button></div>
         </div>
         <div class="st-scroll st-story" id="stStory"></div>
       </div>

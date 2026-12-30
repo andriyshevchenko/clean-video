@@ -166,10 +166,12 @@ async function build(o) {
   let prev = null;
   for (const [i, v] of videos.entries()) {
     o.onProgress && o.onProgress({ stage: 'digest', done: i, total: videos.length + 1, usage });
-    // ключ - лише власний журнал: змінився один запис - решту вдруге не читаємо й не оплачуємо
-    const key = sha([PROMPT_V, model, o.lang, o.game || '', eventsHash(v.events)]);
+    // ключ - лише власний журнал: змінився один запис чи вибрали іншу модель - прочитане вдруге не читаємо й не оплачуємо
+    const h = eventsHash(v.events), key = sha([PROMPT_V, o.lang, o.game || '', h]);
     const file = path.join(cache, v.id + '-' + key + '.json');
     let d = readJson(file);
+    // 0.7.30 зберігала дайджести окремо для кожної моделі
+    for (const m of d ? [] : [model, 'google/gemini-4-carbon', 'google/gemini-3.5-flash-lite', 'google/gemini-4-neon']) { d = readJson(path.join(cache, v.id + '-' + sha([PROMPT_V, m, o.lang, o.game || '', h]) + '.json')); if (d) break; }
     if (!d || !d.chapters) {
       const user = `${prev ? 'State at the end of the previous recording:\n' + JSON.stringify(prev.state) + '\nPrevious recording: ' + prev.summary : 'This is the first recording of the playthrough.'}\n\nRecording ${i + 1} of ${videos.length}, ${v.id}, length ${tc(v.duration_ms || 0)}. Event log:\n${journal(v.events)}`;
       d = await ai.askJson(oo, [{ role: 'system', content: digestPrompt(o.lang, o.game) }, { role: 'user', content: user }], { maxTokens: 24000, check: (j) => cleanDigest(j, v.id, v.events) });
@@ -181,8 +183,12 @@ async function build(o) {
   }
   o.onProgress && o.onProgress({ stage: 'overall', done: videos.length, total: videos.length + 1, usage });
   const ix = index(digests);
-  const okey = path.join(cache, 'overall-' + sha([PROMPT_V, ...videos.map((v) => v.id), ...keys]) + '.json');
+  const okey = path.join(cache, 'overall-' + sha([PROMPT_V, model, ...videos.map((v) => v.id), ...keys]) + '.json');
   let overall = readJson(okey);
+  if (!overall) {   // та сама модель і ті самі журнали, що й минулого разу, - загальну історію не переписуємо
+    const old = readJson(path.join(o.dir, 'story.json')), same = (x) => JSON.stringify((x || []).map((v) => [v.id, v.hash]));
+    if (old && old.overall && old.model === model && old.lang === o.lang && same(old.videos) === same(videos.map((v) => ({ id: v.id, hash: eventsHash(v.events) })))) overall = old.overall;
+  }
   if (!overall) {
     overall = await ai.askJson(oo, [{ role: 'system', content: overallPrompt(o.lang, o.game) }, { role: 'user', content: digests.map((d, i) => digestText(d, 'V' + (i + 1))).join('\n\n') }], { maxTokens: 24000, check: (j) => cleanOverall(j, ix) });
     writeAtomic(okey, JSON.stringify(overall));
@@ -505,30 +511,6 @@ function scriptMd(film, tr = (s) => s) {
   return out.join('\n');
 }
 
-// Хроніка й журнал текстом (для Claude): часи поруч з кожним фактом, щоб на них можна було посилатися
-function storyMd(st, tr = (s) => s) {
-  const o = st.overall, hl = new Map(st.digests.flatMap((d) => d.highlights.map((h) => [h.hid, h])));
-  const at = (x) => `${x.video}, ${tc(x.start_ms)}–${tc(x.end_ms)}`;
-  const out = [`# ${o.title}`, o.logline];
-  if (st.game) out.push(`${tr('Гра')}: ${st.game}`);
-  for (const p of o.parts) out.push(`## ${p.title}`, p.text);
-  if (o.now) out.push(`## ${tr('Де ви зараз')}`, o.now);
-  if (o.video_idea) out.push(`## ${tr('Ідея ролика')}`, o.video_idea);
-  if (o.top.length) out.push(`## ${tr('Найкращі моменти')}`, ...o.top.map((k) => hl.get(k)).filter(Boolean).map((h) => `- **${h.title}** (${at(h)}): ${h.why}`));
-  for (const d of st.digests) {
-    out.push(`## ${d.id}: ${d.title}`, d.summary, ...d.chapters.map((c) => `- **${c.title}** (${tc(c.start_ms)}–${tc(c.end_ms)}${c.location ? ', ' + c.location : ''}): ${c.summary}`));
-    if (d.close_calls.length) out.push(`### ${tr('На волосині')}`, ...d.close_calls.map((c) => `- ${tc(c.start_ms)}: ${c.text}`));
-    out.push(`### ${tr('Моменти для ролика')}`, ...d.highlights.map((h) => `- ${tc(h.start_ms)}–${tc(h.end_ms)} **${h.title}** (${h.kind}, ${h.score}/10): ${h.why}`));
-    const s = d.state;
-    out.push(`### ${tr('Стан наприкінці запису')}`, ...[s.location, s.health, s.money, s.gear.join(', '), s.quests_active.join('; '), s.note].filter(Boolean).map((x) => '- ' + x));
-  }
-  return out.join('\n\n') + '\n';
-}
-const journalMd = (id, events) => [`# ${id}`, ...events.flatMap((e) => [
-  `## ${tc(e.t_start_ms)}${e.t_end_ms != null ? '–' + tc(e.t_end_ms) : ''}${e.location ? ' · ' + str(e.location, 120) : ''}`, str(e.summary, 2000),
-  [e.importance ? '★'.repeat(e.importance) : null, (e.tags || []).join(', ') || null, e.hp ? 'HP: ' + e.hp : null].filter(Boolean).join('; '),
-  e.heard ? '🔊 ' + str(e.heard, 1000) : null, e.text_seen ? '> ' + str(e.text_seen, 1500) : null]).filter(Boolean)].join('\n\n') + '\n';
-
 // ---------------------------------------------------------------- розмова
 function chatPrompt(lang, game, last) {
   return [
@@ -567,5 +549,5 @@ async function chat(o, story, events, history, question) {
   return { answer: cleanAnswer(r.answer, ix), usage };
 }
 
-module.exports = { build, plan, refine, render, fcpXml, scriptMd, storyMd, journalMd, chat, applyEdits, stdFps, groupOf, byOrder, eventsHash, journal, filmMs, itemMs, tc,
+module.exports = { build, plan, refine, render, fcpXml, scriptMd, chat, applyEdits, stdFps, groupOf, byOrder, eventsHash, journal, filmMs, itemMs, tc,
   cleanDigest, cleanOverall, cleanFilm, cleanAnswer, index, windowOf, assFile, fileUrl, probeSource };

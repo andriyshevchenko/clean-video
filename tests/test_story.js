@@ -1,11 +1,11 @@
 'use strict';
-// «Проходження»: посилання моделі на події, кеш, межі кліпів, сценарій, правки, розмова, файли для монтажки й Claude.
+// «Проходження»: посилання моделі на події, кеш, межі кліпів, сценарій, правки, розмова, файли для монтажки.
 // Склейка mp4 - коротким справжнім відео через ffmpeg.
 process.env.CV_AI_BACKOFF = '0.02';
 const assert = require('assert');
 const fs = require('fs'), os = require('os'), path = require('path'), http = require('http');
 const { execFileSync } = require('child_process');
-const S = require('../app/lib/story.js'), { docx } = require('../app/lib/docx.js');
+const S = require('../app/lib/story.js');
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'cv-story-'));
 const ev = (n, len = 20000) => Array.from({ length: n }, (_, i) => ({ t_start_ms: i * len, t_end_ms: (i + 1) * len, location: 'Кордон', summary: 'Подія ' + (i + 1), tags: ['combat'], importance: i % 5 + 1, frame: `frames/${String(i * len + 15000).padStart(9, '0')}.jpg` }));
 
@@ -103,12 +103,6 @@ const ev = (n, len = 20000) => Array.from({ length: n }, (_, i) => ({ t_start_ms
   execFileSync('python3', ['-c', 'import sys,xml.dom.minidom as m; m.parse(sys.argv[1])', path.join(TMP, 'f.xml')]);
   assert(xml.includes('<in>75</in><out>138</out>') && xml.includes('<ntsc>TRUE</ntsc>') && !xml.includes('вимкнено'), 'cut points in source frames');
   assert.strictEqual(S.fileUrl('C:\\Відео\\a b#1.mp4'), 'file://localhost/C:/' + encodeURIComponent('Відео') + '/a%20b%231.mp4');
-
-  // Word для Claude: однаковий вміст - однаковий файл
-  const md = S.storyMd(st);
-  assert(/Найкращі моменти/.test(md) && /a_2026-01-01_01, 1:20–1:40/.test(md));
-  assert(docx(md).equals(docx(md)) && docx('# A & B <c>\n\n**ж** т').length > 500);
-  assert(/## 0:00–0:20 · Кордон/.test(S.journalMd('x', E)));
 
   fs.rmSync(TMP, { recursive: true, force: true });
   console.log('story ok');

@@ -18,7 +18,7 @@ const prep = require('./lib/prep');
 const hf = require('./lib/hf');
 const ai = require('./lib/ai');
 const story = require('./lib/story');
-const { docx } = require('./lib/docx');
+const agent = require('./lib/agent');
 const speakers = require('./lib/speakers');
 
 // ---------------------------------------------------------------- папки: спільна папка даних для всіх копій програми
@@ -85,7 +85,7 @@ const DEFAULTS = {
   evAiMode: 'openrouter', evAiModel: 'google/gemini-4-carbon', evAiServerUrl: '', evAiServerModel: '', evAiAuto: true, evModelMigrated: true,
   // «Проходження»: мова хроніки й підписів ('' - мова програми), довжина ролика (хв), якість
   stLang: '', stMinutes: 10, stQuality: '720', stRefine: true,
-  stClaudeDir: '',   // папка (напр. Google Диска), куди складаються хроніка й журнали у Word - їх читає Claude
+  stTextBy: 'service', stClaudeModel: '',   // хто пише хроніку, сценарій і відповіді: сервіс (OpenRouter) чи Claude Code за підпискою
   evInterval: 2000, evPrefix: 'da', evUpload: true, evRepo: '',   // датасет: «користувач/назва», вводить користувач
   evGame: 'S.T.A.L.K.E.R.: Call of Pripyat — Dead Air', evLanguage: 'ru',   // «Транскрипти каналу»: останній вибір у формі
   uiLang: '',   // порожньо: за мовою Windows
@@ -748,6 +748,8 @@ H('settings:set', (patch) => {
   if (!['openrouter', 'server'].includes(settings.evAiMode)) settings.evAiMode = DEFAULTS.evAiMode;
   if (settings.evAiServerUrl && !okAsrUrl(settings.evAiServerUrl)) settings.evAiServerUrl = '';
   if (!String(settings.evAiModel || '').trim()) settings.evAiModel = DEFAULTS.evAiModel;
+  if (!['service', 'claude'].includes(settings.stTextBy)) settings.stTextBy = 'service';
+  if (!agent.MODELS.includes(settings.stClaudeModel)) settings.stClaudeModel = '';
   // свій ключ для кожного сервісу: ключ Groq не має піти в DeepInfra, коли перемкнули сервіс
   if (before.asrUrl !== settings.asrUrl && !('groqKey' in (patch || {}))) {
     settings.asrKeys = { ...(settings.asrKeys || {}), [before.asrUrl]: before.groqKey };
@@ -1414,7 +1416,6 @@ async function evRecognize(e, r) {
   });
   log('ev', e.id, 'recognized', out.events, 'events', JSON.stringify(out.usage), 'failed minutes', out.failed);
   evUpdate(e, { status: 'recognized', ai: false, aiDone: true, aiAt: Date.now(), nEvents: out.events, aiUsage: out.usage, aiFailed: out.failed, progress: null, wait: null });
-  stMirror(story.groupOf(e.id));   // новий журнал - одразу і в папку для Claude
 }
 H('ev:list', () => ({ ok: true, list: evs, root: evRoot(), tokenSet: !!hfToken.get(), aiKeySet: !!aiKey.get('openrouter'), aiServerKeySet: !!aiKey.get('server'), encrypted: safeStorage.isEncryptionAvailable() }));
 // залишок на рахунку OpenRouter - для вкладки «Витрати»
@@ -1675,42 +1676,31 @@ function stAi(g, r, extra = {}) {
     onWait: (sec) => stUpdate(g, { wait: sec ? Date.now() + sec * 1000 : null }), ...extra,
   };
 }
-// Папка для Claude: хроніка, сценарій і журнали у Word. Папку синхронізує сам Google Диск, а Claude читає її своїм
-// конектором Google Drive. Пишемо лише те, що змінилось
-// (за списком контрольних сум: самі файли з Диска не читаємо, вони можуть бути лише в хмарі)
-const stClaude = new Map();   // група -> { at, files, error }
-const stMirrorQ = new Map();  // група -> проміс поточного запису
-function stMirror(g, onlyFilm) {
-  if (!settings.stClaudeDir) return Promise.resolve();
-  const p = (stMirrorQ.get(g) || Promise.resolve()).then(() => stMirrorRun(g, onlyFilm));
-  stMirrorQ.set(g, p);
-  return p;
+// Текст (хроніка, сценарій, розмова) може писати Claude Code користувача; відео дивиться лише сервіс
+const stByClaude = () => settings.stTextBy === 'claude';
+function stTextAi(g, r, extra = {}) {
+  if (!stByClaude()) return stAi(g, r, extra);
+  const m = agent.MODELS.includes(settings.stClaudeModel) ? settings.stClaudeModel : '', model = 'claude-code' + (m ? ':' + m : '');
+  return { ...stAi(g, r), model, agent: { exe: agent.find(), model: m },
+    onUsage: (u) => usageLog.record({ s: 'events', mode: 'claude', job: 'story:' + g, model, tin: u.prompt, tout: u.completion, usd: 0 }), ...extra };
 }
-async function stMirrorRun(g, onlyFilm) {
-  const root = settings.stClaudeDir, fsp = fs.promises;
-  if (!root) return;
-  try {
-    if (!fs.existsSync(root)) throw new Error(tr('Папки немає: {d}. Чи запущено Google Диск?', { d: root }));
-    const dir = path.join(root, `Clean Video ${g}`), sumsFile = stFile(g, 'claude.json'), film = readJsonFile(stFile(g, 'film.json')), files = [];
-    await fsp.mkdir(dir, { recursive: true });
-    const saved = readJsonFile(sumsFile), sums = saved && saved.dir === dir ? saved.sums : {};
-    if (film) files.push([tr('Сценарій ролика'), () => story.scriptMd(film, tr)]);
-    if (!onlyFilm || !sums[tr('Хроніка')]) {   // хроніки в папці ще немає - пишемо все
-      const st = readJsonFile(stFile(g, 'story.json'));
-      if (st && st.overall) files.push([tr('Хроніка'), () => story.storyMd(st, tr)]);
-      for (const v of stVideos(g).ready) files.push([`${tr('Журнал')} ${v.id}`, () => story.journalMd(v.id, v.events)]);
-    }
-    let failed = null;
-    for (const [name, make] of files) {   // файл може бути відкритий у Word - решту все одно пишемо
-      const md = make(), sum = require('crypto').createHash('sha1').update(md).digest('hex'), f = path.join(dir, name + '.docx');
-      if (sums[name] === sum && fs.existsSync(f)) continue;
-      try { await fsp.writeFile(f, docx(md)); sums[name] = sum; } catch (err) { failed = tr('Не вдалося записати «{f}»: можливо, файл відкритий.', { f: name + '.docx' }); log('story', g, 'claude file', name, err.message || err); }
-    }
-    writeAtomic(sumsFile, JSON.stringify({ dir, sums }));
-    stClaude.set(g, { at: Date.now(), files: Object.keys(sums).length, ...(failed ? { error: failed } : {}) });
-  } catch (err) { log('story', g, 'claude folder', err.message || err); stClaude.set(g, { error: String(err.message || err) }); }
+let agentApiKey = false;   // у Claude Code увійшли ключем API - тоді платили б за кожен запит, а не підпискою
+const stTextReady = () => (stByClaude() ? !!agent.find() && !agentApiKey : aiReady());
+const stTextNotReady = () => (stByClaude() ? agentApiKey ? tr('У Claude Code вхід виконано з ключем API: запити оплачуватимуться окремо, а не підпискою. Увійдіть з обліковим записом Claude.') : tr('Claude Code не знайдено. Встановіть його або виберіть інший спосіб.') : aiNotReady());
+// вікно терміналу з офіційною командою: і встановлення, і вхід користувач бачить і підтверджує сам
+async function agentWindow(name, lines) {
+  if (process.platform !== 'win32') return { ok: false, message: tr('Доступно лише у Windows.') };
+  const f = path.join(HOME, name + '.cmd');
+  fs.writeFileSync(f, ['@echo off', 'chcp 65001 >nul', ...lines, 'echo.', 'pause'].join('\r\n') + '\r\n');
+  const err = await shell.openPath(f);
+  return err ? { ok: false, message: err } : { ok: true };
 }
-const stMirrorT = new Map();
+H('agent:status', async () => { const a = await agent.status(); agentApiKey = !!a.apiKey; return { ok: true, ...a, ready: !!(a.installed && a.loggedIn && !a.apiKey) }; });
+H('agent:install', () => agentWindow('install-claude-code', ['title Claude Code', 'winget install --id Anthropic.ClaudeCode -e --source winget']));
+H('agent:login', () => {
+  const exe = agent.find();
+  return exe ? agentWindow('login-claude-code', ['title Claude Code', 'set ANTHROPIC_API_KEY=', `"${exe.replace(/%/g, '%%')}" auth login --claudeai`]) : { ok: false, message: stTextNotReady() };
+});
 // одне завдання на проходження за раз: хроніка, сценарій або склейка
 async function stTask(g, task, fn) {
   if (running.has('st:' + g)) return { ok: false, message: tr('Зачекайте: ще триває попереднє завдання.') };
@@ -1719,14 +1709,13 @@ async function stTask(g, task, fn) {
   stUpdate(g, { task, busy: true, error: null, wait: null, stage: null, done: 0, total: 0, usage: null, eta: null });
   try {
     const out = await fn(r);
-    stMirror(g);
     stUpdate(g, { busy: false, wait: null });
     return { ok: true, ...(out || {}) };
   } catch (err) {
     const stopped = r.stopped || err instanceof ai.Stop;
     if (!stopped) log('story', g, task, 'error', err.stack || err);
     stUpdate(g, { busy: false, wait: null, error: stopped ? null : String(err.message || err) });
-    return stopped ? { ok: false, stopped: true } : { ok: false, message: String(err.message || err) };
+    return stopped ? { ok: false, stopped: true } : { ok: false, message: String(err.message || err), kind: err.kind };
   } finally { untrack('st:' + g, r); }
 }
 H('st:list', () => ({ ok: true, list: stGroups().map((g) => {
@@ -1742,39 +1731,29 @@ H('st:get', (g) => {
   if (!okGroup(g)) return { ok: false };
   const { ready, waiting } = stVideos(g), st = readJsonFile(stFile(g, 'story.json')), film = readJsonFile(stFile(g, 'film.json'));
   return { ok: true, group: g, ready: ready.map((v) => v.id), waiting, story: st && st.overall ? st : null, fresh: stFresh(st, ready), film, films: stFilms(g), chat: readJsonFile(stFile(g, 'chat.json')) || [],
-    frames: Object.fromEntries(evs.filter((e) => story.groupOf(e.id) === g).map((e) => [e.id, pathToFileURL(e.dir + path.sep).href])), dir: stDir(g), lang: stLang(), state: stState.get(g) || null, claude: { dir: settings.stClaudeDir, ...(stClaude.get(g) || {}) } };
-});
-H('st:claude-dir', async (g, off) => {
-  if (!okGroup(g)) return { ok: false };
-  if (off) { settings.stClaudeDir = ''; stClaude.clear(); saveSettings(); return { ok: true, claude: { dir: '' } }; }   // файли в папці лишаються
-  const r = await dialog.showOpenDialog(win, { title: tr('Папка на Google Диску'), properties: ['openDirectory', 'createDirectory'], defaultPath: settings.stClaudeDir || undefined });
-  if (r.canceled || !r.filePaths[0]) return { ok: false, cancelled: true };
-  settings.stClaudeDir = r.filePaths[0]; saveSettings();
-  for (const x of stGroups()) await stMirror(x);
-  const c = stClaude.get(g) || {};
-  return c.error ? { ok: false, message: c.error } : { ok: true, claude: { ...c, dir: settings.stClaudeDir } };
+    frames: Object.fromEntries(evs.filter((e) => story.groupOf(e.id) === g).map((e) => [e.id, pathToFileURL(e.dir + path.sep).href])), dir: stDir(g), lang: stLang(), state: stState.get(g) || null };
 });
 H('st:build', (g) => {
   if (!okGroup(g)) return { ok: false };
-  if (!aiReady()) return { ok: false, message: aiNotReady() };
+  if (!stTextReady()) return { ok: false, message: stTextNotReady() };
   return stTask(g, 'build', async (r) => {
     const { ready } = stVideos(g);
-    const st = await story.build(stAi(g, r, { videos: ready, onProgress: (p) => stUpdate(g, { stage: p.stage, done: p.done, total: p.total, usage: { ...p.usage } }) }));
+    const st = await story.build(stTextAi(g, r, { videos: ready, onProgress: (p) => stUpdate(g, { stage: p.stage, done: p.done, total: p.total, usage: { ...p.usage } }) }));
     log('story', g, 'chronicle of', st.videos.length, 'videos', JSON.stringify(st.usage));
     stUpdate(g, { usage: st.usage });
   });
 });
 H('st:plan', (g, { minutes, wish } = {}) => {
   if (!okGroup(g)) return { ok: false };
-  if (!aiReady()) return { ok: false, message: aiNotReady() };
+  if (!stTextReady()) return { ok: false, message: stTextNotReady() };
   const st = readJsonFile(stFile(g, 'story.json'));
   if (!st || !st.overall) return { ok: false, message: tr('Спершу складіть хроніку.') };
   minutes = Math.max(1, Math.min(60, Math.round(Number(minutes)) || 10));
   return stTask(g, 'plan', async (r) => {
     stUpdate(g, { stage: 'plan' });
-    let film = await story.plan(stAi(g, r), st, { minutes, wish });
+    let film = await story.plan(stTextAi(g, r), st, { minutes, wish });
     writeAtomic(stFile(g, 'film.json'), JSON.stringify(film, null, 1));
-    if (settings.stRefine) film = await stRefineFilm(g, r, film);
+    if (settings.stRefine && aiReady()) film = await stRefineFilm(g, r, film);   // без ключа сервісу - межі з журналу
     log('story', g, 'film plan', film.items.length, 'items', JSON.stringify(film.usage));
     stUpdate(g, { usage: film.usage });
   });
@@ -1806,7 +1785,6 @@ const stSaveFilm = (g, edit) => {
 H('st:save-film', (g, edit) => {
   if (!okGroup(g) || running.has('st:' + g)) return { ok: false };
   const film = stSaveFilm(g, edit);
-  clearTimeout(stMirrorT.get(g)); stMirrorT.set(g, setTimeout(() => stMirror(g, true), 5000));
   return { ok: !!film, film };
 });
 H('st:render', (g, { edit, quality } = {}) => {
@@ -1835,21 +1813,21 @@ H('st:render', (g, { edit, quality } = {}) => {
 H('st:chat', async (g, q) => {
   q = String(q || '').trim().slice(0, 3000);
   if (!okGroup(g) || !q) return { ok: false };
-  if (!aiReady()) return { ok: false, message: aiNotReady() };
+  if (!stTextReady()) return { ok: false, message: stTextNotReady() };
   const st = readJsonFile(stFile(g, 'story.json'));
   if (!st || !st.overall) return { ok: false, message: tr('Спершу складіть хроніку.') };
   if (running.has('stc:' + g)) return { ok: false, message: tr('Зачекайте на відповідь.') };
   const r = track('stc:' + g);
   try {
     const hist = readJsonFile(stFile(g, 'chat.json')) || [];
-    const out = await story.chat({ ...stAi(g, r), onWait: null }, st, stEvents, hist, q);
+    const out = await story.chat({ ...stTextAi(g, r), onWait: null }, st, stEvents, hist, q);
     hist.push({ role: 'user', text: q, at: Date.now() }, { role: 'model', text: out.answer, usd: out.usage.cost, at: Date.now() });
     writeAtomic(stFile(g, 'chat.json'), JSON.stringify(hist.slice(-200), null, 1));
     return { ok: true, chat: hist };
   } catch (err) {
     if (r.stopped || err instanceof ai.Stop) return { ok: false, stopped: true };
     log('story', g, 'chat error', err.stack || err);
-    return { ok: false, message: String(err.message || err) };
+    return { ok: false, message: String(err.message || err), kind: err.kind };
   } finally { untrack('stc:' + g, r); }
 });
 H('st:chat-clear', (g) => { if (okGroup(g)) fs.rmSync(stFile(g, 'chat.json'), { force: true }); return { ok: true }; });

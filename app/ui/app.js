@@ -1445,7 +1445,8 @@ async function openSt(g, reload) {
   $('#stView').hidden = false;
   const top = $('#stFilm').scrollTop;
   if (!same) stTab('story');
-  renderStTask(d.state); renderStory(); renderFilm(); renderChat(); renderStClaude(d.claude);
+  renderStTask(d.state); renderStory(); renderFilm(); renderChat(); renderBy();
+  if (!same && S.settings.stTextBy === 'claude') agentCheck();
   if (same) $('#stFilm').scrollTop = top;
 }
 function stTab(t) {
@@ -1502,7 +1503,7 @@ function renderStory() {
   $('#stBuild').className = !st || d.fresh ? 'primary' : 'ghost';
   $('#stFresh').textContent = [st && d.fresh ? tr('нових або змінених відео: {n}', { n: d.fresh }) : null, d.waiting.length ? tr('ще не розпізнано: {n}', { n: d.waiting.length }) : null].filter(Boolean).join(', ');
   if (!st) {
-    box.innerHTML = `<div class="ev-empty">${esc(tr('Модель прочитає журнали всіх розпізнаних відео ({n}) і складе одну історію: розділи, як ріс персонаж, моменти на волосині, найкращі сцени для ролика. Коштує ≈ $0.2 за відео; вже прочитані вдруге не оплачуються.', { n: d.ready.length }))}</div>`;
+    box.innerHTML = `<div class="ev-empty">${esc(tr('Модель прочитає журнали всіх розпізнаних відео ({n}) і складе одну історію: розділи, як ріс персонаж, моменти на волосині, найкращі сцени для ролика.', { n: d.ready.length }) + ' ' + (S.settings.stTextBy === 'claude' ? tr('Пише Claude за вашою підпискою: окремо платити не треба, але це витрачає її ліміт.') : tr('Коштує ≈ $0.2 за відео; вже прочитані вдруге не оплачуються.')))}</div>`;
     return;
   }
   const o = st.overall, hl = new Map(st.digests.flatMap((x) => x.highlights.map((h) => [h.hid, h]))), close = st.digests.flatMap((x) => x.close_calls);
@@ -1516,26 +1517,52 @@ function renderStory() {
     ${o.progress.length ? `<h3>${tr('Як ріс персонаж')}</h3><ul>${o.progress.map((p) => `<li>${stJump(p.video, 0, p.video)} ${esc(p.text)}</li>`).join('')}</ul>` : ''}
     <h3>${tr('Розділи')}</h3>${st.digests.map((x) => `<details${st.digests.length < 3 ? ' open' : ''}><summary>${esc(x.id)}: ${esc(x.title)}</summary>${x.chapters.map((c) => `<div class="st-ch">${stJump(c.video, c.start_ms)} <b>${esc(c.title)}</b>${c.location ? ` <span class="loc">${esc(c.location)}</span>` : ''}<p>${esc(c.summary)}</p></div>`).join('')}</details>`).join('')}`;
 }
-// папка для Claude (Google Диск)
-function renderStClaude(c) {
-  ST.d.claude = c || {};
-  const on = !!ST.d.claude.dir;
-  $('#stClaude').textContent = on ? tr('Для Claude: увімкнено') : tr('Для Claude…');
-  $('#stClaudeSt').textContent = !on ? '' : c.error ? c.error : c.files ? tr('{d}: файлів {n}', { d: c.dir, n: c.files }) : c.dir;
-  $('#stClaudeSt').className = c && c.error ? 'bad' : '';
-  $('#stClaudeOff').hidden = !on;
+// хто пише текст: сервіс чи Claude Code за підпискою. Claude не готовий - показуємо один наступний крок
+const AG = { st: null, seq: 0 };
+function renderBy() {
+  const cl = S.settings.stTextBy === 'claude';
+  $('#stBy').value = cl ? 'claude' : 'service';
+  $('#stBy').options[0].textContent = S.settings.evAiMode === 'server' ? tr('Свій сервер (RunPod)') : 'OpenRouter';
+  $('#stCModel').hidden = !cl; $('#stCModel').value = S.settings.stClaudeModel || '';
+  const a = AG.st, box = $('#stAgent');
+  box.hidden = !cl || !!(a && a.ready);
+  if (box.hidden) return;
+  $('#stAgentText').textContent = !a ? tr('Перевіряю Claude Code…') : !a.installed ? tr('Крок 1 з 2. Claude Code ще не встановлено. Потрібна підписка Pro або вища. Відкриється вікно з офіційним встановленням від Anthropic.') + (a.error ? ' ' + a.error : '')
+    : !a.loggedIn ? tr('Крок 2 з 2. Увійдіть у Claude Code: відкриється вікно, а потім браузер зі сторінкою Claude. Clean Video вашого пароля не бачить.')
+      : tr('У Claude Code вхід виконано з ключем API: запити оплачуватимуться окремо, а не підпискою. Увійдіть з обліковим записом Claude.');
+  $('#stAgentGo').hidden = !a; $('#stAgentGo').textContent = a && a.installed ? tr('Увійти') : tr('Встановити');
 }
-$('#stClaude').addEventListener('click', () => { const b = $('#stClaudeBox'); b.hidden = !b.hidden; });
-$('#stClaudePick').addEventListener('click', async () => {
-  const r = await api.call('st:claude-dir', ST.g);
-  if (r.ok) { renderStClaude(r.claude); toast(tr('Готово. Файли для Claude оновлюватимуться самі.'), 'ok'); } else if (r.message) toast(r.message, 'bad');
+async function agentCheck() {
+  const was = AG.st;
+  AG.st = await api.call('agent:status').catch(() => ({ installed: false }));
+  if (S.settings.stTextBy === 'claude' && AG.st.ready && !(was && was.ready)) toast(tr('Claude Code підключено.') + (AG.st.plan ? ' ' + tr('Підписка: {p}.', { p: AG.st.plan }) : ''), 'ok');
+  renderBy();
+}
+// після «Встановити» чи «Увійти» самі стежимо, коли все готово
+function agentWatch() {
+  const n = ++AG.seq, until = Date.now() + 10 * 60e3;
+  const tick = async () => {
+    if (n !== AG.seq || $('#stView').hidden || S.settings.stTextBy !== 'claude' || Date.now() > until) return;
+    await agentCheck();
+    if (!AG.st.ready) setTimeout(tick, 4000);
+  };
+  setTimeout(tick, 4000);
+}
+// вхід у Claude Code застарів - знову показуємо «Увійти»
+function agentAuth(r) { if (r && r.kind === 'auth') { AG.st = { ...(AG.st || {}), installed: true, loggedIn: false, ready: false }; renderBy(); } }
+$('#stBy').addEventListener('change', async (e) => { await saveSetting({ stTextBy: e.target.value }); AG.st = null; renderBy(); if (ST.d) renderStory(); if (e.target.value === 'claude') agentCheck(); });
+$('#stCModel').addEventListener('change', (e) => saveSetting({ stClaudeModel: e.target.value }));
+$('#stAgentCheck').addEventListener('click', () => { AG.st = null; renderBy(); agentCheck(); });
+$('#stAgentGo').addEventListener('click', async () => {
+  const r = await api.call(AG.st && AG.st.installed ? 'agent:login' : 'agent:install');
+  if (!r.ok) return toast(r.message, 'bad');
+  agentWatch();
 });
-$('#stClaudeOff').addEventListener('click', async () => { const r = await api.call('st:claude-dir', ST.g, true); if (r.ok) renderStClaude(r.claude); });
 $('#stBuild').addEventListener('click', async () => {
   const g = ST.g, r = await api.call('st:build', g);
   if (!r.ok && r.message) toast(r.message, 'bad');
   if (r.ok) toast(tr('Хроніка готова.'), 'ok');
-  stReload(g);
+  await stReload(g); agentAuth(r);
 });
 $('#stLang').addEventListener('change', (e) => saveSetting({ stLang: e.target.value }));
 
@@ -1630,7 +1657,7 @@ $('#stPlan').addEventListener('click', async () => {
   const g = ST.g, r = await api.call('st:plan', g, { minutes, wish: $('#stWish').value });
   if (!r.ok && r.message) toast(r.message, 'bad');
   if (r.ok) toast(tr('Сценарій готовий.'), 'ok');
-  stReload(g);
+  await stReload(g); agentAuth(r);
 });
 $('#stMore').addEventListener('click', async () => {
   clearTimeout(ST.saveT); ST.dirty = false;
@@ -1666,6 +1693,7 @@ async function stAskQ(q) {
   const r = await api.call('st:chat', g, q);
   ST.asking.delete(g);
   if (!r.ok && r.message) toast(r.message, 'bad');
+  agentAuth(r);
   if (ST.g !== g) return;
   if (r.ok) ST.d.chat = r.chat; else $('#stQ').value = q;
   renderChat();
