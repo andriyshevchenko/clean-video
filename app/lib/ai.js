@@ -28,9 +28,10 @@ const HP = ['high', 'mid', 'low', 'critical'];
 const LANG = { ru: 'Russian', uk: 'Ukrainian', en: 'English', pl: 'Polish', de: 'German' };
 
 const DEFAULT_URL = 'https://openrouter.ai/api/v1';
-// Gemini бачить відео й чує звук; Flash Lite: ≈ $0.15 за годину відео (перевірено). Qwen Omni на OpenRouter - лише в
-// Alibaba, а її сервіс зберігає дані: з увімкненим Zero Data Retention він недоступний
-const DEFAULT_MODEL = 'google/gemini-3.5-flash-lite';
+// Найпотужніша модель Google: бачить відео й чує звук; ≈ $2.5 за годину відео (перевірено). Дешевше:
+// google/gemini-3.5-flash-lite (≈ $0.15/год). Qwen Omni на OpenRouter - лише в Alibaba, яка зберігає дані:
+// з увімкненим Zero Data Retention вона недоступна
+const DEFAULT_MODEL = 'google/gemini-4-carbon';
 
 function readJson(f) { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } }
 function writeAtomic(f, data) { const t = f + '.tmp'; fs.writeFileSync(t, data); fs.renameSync(t, f); }

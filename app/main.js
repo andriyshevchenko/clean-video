@@ -80,7 +80,7 @@ const DEFAULTS = {
   chanLang: 'auto', chanSpeakers: false, chanDir: '', chanKeepAudio: false,
   // «Журнал подій»: кадри для моделі
   // розпізнавання подій: OpenRouter (хмара, оплата за кадри) або свій сервер (vLLM на RunPod: оплата погодинна)
-  evAiMode: 'openrouter', evAiModel: 'google/gemini-3.5-flash-lite', evAiServerUrl: '', evAiServerModel: '', evAiAuto: true,
+  evAiMode: 'openrouter', evAiModel: 'google/gemini-4-carbon', evAiServerUrl: '', evAiServerModel: '', evAiAuto: true,
   evInterval: 2000, evPrefix: 'da', evUpload: true, evRepo: '',   // датасет: «користувач/назва», вводить користувач
   evGame: 'S.T.A.L.K.E.R.: Call of Pripyat — Dead Air', evLanguage: 'ru',   // «Транскрипти каналу»: останній вибір у формі
   uiLang: '',   // порожньо: за мовою Windows
@@ -97,7 +97,7 @@ try {
   if (!('uiLang' in saved)) settings.uiLang = 'uk';
   // до 0.7.27 модель за замовчуванням дивилась лише картинки; нова дивиться відео зі звуком
   // старі моделі за замовчуванням: 0.7.25 - лише картинки, 0.7.27 - Qwen Omni (часто недоступна через Zero Data Retention)
-  if (['qwen/qwen3-vl-30b-a3b-instruct', 'qwen/qwen3.8-omni-flash'].includes(saved.evAiModel)) settings.evAiModel = DEFAULTS.evAiModel;
+  if (['qwen/qwen3-vl-30b-a3b-instruct', 'qwen/qwen3.8-omni-flash', 'google/gemini-3.5-flash-lite'].includes(saved.evAiModel)) settings.evAiModel = DEFAULTS.evAiModel;
   // свій сервер з порожнім полем «Модель» працював з Qwen3-VL - лишаємо її явно, щоб нічого не зламати
   if (saved.evAiMode === 'server' && !String(saved.evAiServerModel || '').trim()) settings.evAiServerModel = 'Qwen/Qwen3-VL-30B-A3B-Instruct';
   // 0.7.25: одна адреса evAiUrl; якщо там був свій сервер - переносимо в режим «свій сервер»
