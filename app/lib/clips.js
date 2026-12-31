@@ -7,6 +7,7 @@ const path = require('path');
 const { run } = require('./proc');
 const ai = require('./ai');
 const story = require('./story');
+const tech = require('./tech');
 const { str, text, clamp, sha, uid, langName, metered, zero, assText, assTime } = story._;
 
 const RENDER_V = 1, W = 1080, H = 1920;
@@ -48,7 +49,7 @@ function cleanTags(x) {
 // той самий момент: перекриваються щонайменше наполовину. Номер моменту не годиться: з іншим журналом він означає інше
 const overlap = (h, x) => { const a = x.at_ms || [x.start_ms, x.end_ms], c = Math.min(h.end_ms, a[1]) - Math.max(h.start_ms, a[0]); return h.video === x.video && c > 0 && c * 2 >= Math.min(h.end_ms - h.start_ms, a[1] - a[0]); };
 const wasUsed = (h, used) => used.some((x) => overlap(h, x));
-function cleanPicks(j, ix, durations, used, count, layout) {
+function cleanPicks(j, ix, durations, used, count, layout, skip = new Map()) {
   const out = [], seen = new Set();
   for (const x of j && Array.isArray(j.shorts) ? j.shorts : []) {
     const h = x && ix.h.get(String(x.id || '').trim());
@@ -59,6 +60,8 @@ function cleanPicks(j, ix, durations, used, count, layout) {
     const wide = { ...h, start_ms: Math.max(0, h.start_ms - AROUND), end_ms: Math.min(dur, h.end_ms + AROUND) };
     let [a, b] = story.windowOf(wide, clamp(Number(x.seconds) || 25, 8, 58));
     if (b > dur) { b = dur; a = Math.max(0, Math.min(a, b - MIN)); }
+    const clear = tech.avoid(a, b, skip.get(h.video), MIN); if (!clear) continue;
+    [a, b] = clear;
     out.push({ uid: uid(), type: 'clip', hid: h.hid, video: h.video, start_ms: Math.round(a), end_ms: Math.round(b), from_ms: wide.start_ms, to_ms: wide.end_ms, at_ms: [h.start_ms, h.end_ms], frame: h.frame, name: h.title, why: h.why, kind: h.kind, score: h.score,
       caption: str(x.hook, 60), title: cleanTitle(x.title), description: plain(text(x.description, 1500)), tags: cleanTags(x.hashtags), layout, keepCaption: true, at: Date.now() });
     if (out.length >= count) break;
@@ -66,7 +69,7 @@ function cleanPicks(j, ix, durations, used, count, layout) {
   return out.length ? out : null;
 }
 // used - Shorts, які вже є: з тих самих моментів вдруге не робимо
-async function pick(o, st, used, { count = 5, wish = '', layout = 'mid' } = {}) {
+async function pick(o, st, used, { count = 5, wish = '', layout = 'mid', skip } = {}) {
   const ix = story.index(st.digests), usage = zero(), oo = metered(o, usage), top = new Set(st.overall.top);
   const all = [...ix.h].filter(([, h]) => !wasUsed(h, used));
   if (!ix.h.size) throw new Error('У хроніці немає моментів для Shorts. Додайте більше відео й оновіть хроніку.');
@@ -76,8 +79,21 @@ async function pick(o, st, used, { count = 5, wish = '', layout = 'mid' } = {}) 
   const lines = all.filter(([k]) => best.has(k)).map(([k, h]) => `${k} (${Math.round((h.end_ms - h.start_ms) / 1000)} s, ${h.kind}, score ${h.score}${top.has(h.hid) ? ', one of the best' : ''}) ${h.title}: ${h.why}`);
   const user = [`Playthrough: ${st.overall.title}. ${st.overall.logline}`, wish && `The author's wishes (most important): ${text(wish, 1500)}`, 'Moments:\n' + lines.join('\n')].filter(Boolean).join('\n\n');
   const durations = new Map(st.digests.map((d) => [d.id, d.duration_ms]));
-  const items = await ai.askJson(oo, [{ role: 'system', content: pickPrompt(o.lang, o.game, count) }, { role: 'user', content: user }], { maxTokens: 12000, check: (j) => cleanPicks(j, ix, durations, used, count, layout) });
+  const items = await ai.askJson(oo, [{ role: 'system', content: pickPrompt(o.lang, o.game, count) }, { role: 'user', content: user }], { maxTokens: 12000, check: (j) => cleanPicks(j, ix, durations, used, count, layout, skip) });
   return { items, usage };
+}
+
+// Short з моменту, який вибрав користувач: модель пише лише тексти й довжину
+async function one(o, st, hid, { layout = 'mid', skip } = {}) {
+  const ix = story.index(st.digests), found = [...ix.h].find(([, h]) => h.hid === hid);
+  if (!found) throw new Error('Цього моменту вже немає в хроніці. Відкрийте сагу ще раз.');
+  const [k, h] = found, usage = zero(), oo = metered(o, usage), durations = new Map(st.digests.map((d) => [d.id, d.duration_ms])), d = st.digests.find((x) => x.id === h.video);
+  const probe = (j) => cleanPicks({ shorts: (j && Array.isArray(j.shorts) ? j.shorts : []).slice(0, 1).map((x) => ({ ...x, id: k })) }, ix, durations, [], 1, layout, skip);
+  if (!probe({ shorts: [{ id: k, title: 'x' }] })) throw new Error('Цей момент позначено як технічний, Short з нього не зробити.');   // до запиту: даремно не платимо
+  const near = (d.chapters || []).filter((c) => c.start_ms < h.end_ms && c.end_ms > h.start_ms).map((c) => `[${c.location}] ${c.title}: ${c.summary}`).join('\n');
+  const user = [`Playthrough: ${st.overall.title}. ${st.overall.logline}`, near && 'What was going on:\n' + near, `Moments:\n${k} (${Math.round((h.end_ms - h.start_ms) / 1000)} s, ${h.kind}) ${h.title}: ${h.why}`].filter(Boolean).join('\n\n');
+  const items = await ai.askJson(oo, [{ role: 'system', content: pickPrompt(o.lang, o.game, 1) + '\nThe author has already chosen the moment: the list has only one. Always return it.' }, { role: 'user', content: user }], { maxTokens: 6000, check: probe });
+  return { item: items[0], usage };
 }
 
 // правки з вікна: лише те, що можна міняти
@@ -174,4 +190,4 @@ async function render(o, x, src, others = []) {
   } finally { for (const f of [part, sub]) { try { fs.rmSync(path.join(work, f), { force: true }); } catch { } } }
 }
 
-module.exports = { pick, applyEdits, render, isFresh, fullDescription, fileName, cleanTags, cleanPicks, LAYOUTS };
+module.exports = { one, pick, applyEdits, render, isFresh, fullDescription, fileName, cleanTags, cleanPicks, LAYOUTS };

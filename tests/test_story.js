@@ -76,6 +76,11 @@ const ev = (n, len = 20000) => Array.from({ length: n }, (_, i) => ({ t_start_ms
   // змінився перший запис - другий удруге не читаємо
   videos[1].events = ev(4); asked = []; await S.build(o);
   assert.deepStrictEqual(asked, ['1', 'all'], 'a changed earlier recording does not re-bill later ones');
+  // «Переписати»: усе заново; перервали після першого - вдруге його не оплачуємо; звичайне оновлення потім нічого не коштує
+  await new Promise((r) => setTimeout(r, 1100));   // записане щойно старіше за позначку «переписати»
+  asked = []; const cut = new AbortController(), stopAt = { ...o, again: true, signal: cut.signal, onProgress: (p) => { if (p.stage === 'digest' && p.done === 1) cut.abort(); } };
+  await assert.rejects(S.build(stopAt)); assert.deepStrictEqual(asked, ['1']); asked = []; await S.build({ ...o, again: true }); assert.deepStrictEqual(asked, ['2', 'all']);
+  asked = []; await S.build(o); assert.deepStrictEqual(asked, []);
   srv.close();
   // модель мовчить довше за ліміт: одна повторна спроба, не безкінечно
   let hits = 0; const mute = http.createServer(() => { hits++; }); await new Promise((r) => mute.listen(0, '127.0.0.1', r));

@@ -8,6 +8,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { run } = require('./proc');
 const ai = require('./ai');
+const tech = require('./tech');
 
 const PROMPT_V = 1;
 const LANG = { ru: 'Russian', uk: 'Ukrainian', en: 'English', pl: 'Polish', de: 'German' };
@@ -163,15 +164,20 @@ async function build(o) {
   const usage = zero(), oo = metered(o, usage);
   const model = o.model || ai.DEFAULT_MODEL, digests = [];
   const keys = [];
+  // переписуємо все заново. Перервали - наступного разу продовжимо: переписане після початку вдруге не оплачуємо
+  const mark = path.join(o.dir, '.state', 'rewrite.json');
+  let since = 0;
+  if (o.again) { const m = readJson(mark); since = m && m.at && m.lang === o.lang && m.model === (o.model || ai.DEFAULT_MODEL) ? m.at : Date.now(); writeAtomic(mark, JSON.stringify({ at: since, lang: o.lang, model: o.model || ai.DEFAULT_MODEL })); }
+  const recent = (f) => { try { return fs.statSync(f).mtimeMs >= since - 1000; } catch { return false; } };
   let prev = null;
   for (const [i, v] of videos.entries()) {
     o.onProgress && o.onProgress({ stage: 'digest', done: i, total: videos.length + 1, usage });
     // ключ - лише власний журнал: змінився один запис чи вибрали іншу модель - прочитане вдруге не читаємо й не оплачуємо
     const h = eventsHash(v.events), key = sha([PROMPT_V, o.lang, o.game || '', h]);
     const file = path.join(cache, v.id + '-' + key + '.json');
-    let d = readJson(file);
+    let d = since && !recent(file) ? null : readJson(file);
     // 0.7.30 зберігала дайджести окремо для кожної моделі
-    for (const m of d ? [] : [model, 'google/gemini-4-carbon', 'google/gemini-3.5-flash-lite', 'google/gemini-4-neon']) { d = readJson(path.join(cache, v.id + '-' + sha([PROMPT_V, m, o.lang, o.game || '', h]) + '.json')); if (d) break; }
+    for (const m of d || since ? [] : [model, 'google/gemini-4-carbon', 'google/gemini-3.5-flash-lite', 'google/gemini-4-neon']) { d = readJson(path.join(cache, v.id + '-' + sha([PROMPT_V, m, o.lang, o.game || '', h]) + '.json')); if (d) break; }
     if (!d || !d.chapters) {
       const user = `${prev ? 'State at the end of the previous recording:\n' + JSON.stringify(prev.state) + '\nPrevious recording: ' + prev.summary : 'This is the first recording of the playthrough.'}\n\nRecording ${i + 1} of ${videos.length}, ${v.id}, length ${tc(v.duration_ms || 0)}. Event log:\n${journal(v.events)}`;
       d = await ai.askJson(oo, [{ role: 'system', content: digestPrompt(o.lang, o.game) }, { role: 'user', content: user }], { maxTokens: 24000, check: (j) => cleanDigest(j, v.id, v.events) });
@@ -184,8 +190,10 @@ async function build(o) {
   o.onProgress && o.onProgress({ stage: 'overall', done: videos.length, total: videos.length + 1, usage });
   const ix = index(digests);
   const okey = path.join(cache, 'overall-' + sha([PROMPT_V, model, ...videos.map((v) => v.id), ...keys]) + '.json');
-  let overall = readJson(okey);
-  if (!overall) {   // та сама модель і ті самі журнали, що й минулого разу, - загальну історію не переписуємо
+  // якщо якийсь запис переписали пізніше, загальна історія застаріла: номери найкращих моментів у ній від старих
+  const stale = () => { try { const t = fs.statSync(okey).mtimeMs; return videos.some((v, i) => fs.statSync(path.join(cache, v.id + '-' + keys[i] + '.json')).mtimeMs > t); } catch { return false; } };
+  let overall = since || stale() ? null : readJson(okey);
+  if (!overall && !since && !stale()) {   // та сама модель і ті самі журнали, що й минулого разу, - загальну історію не переписуємо
     const old = readJson(path.join(o.dir, 'story.json')), same = (x) => JSON.stringify((x || []).map((v) => [v.id, v.hash]));
     if (old && old.overall && old.model === model && old.lang === o.lang && same(old.videos) === same(videos.map((v) => ({ id: v.id, hash: eventsHash(v.events) })))) overall = old.overall;
   }
@@ -195,6 +203,7 @@ async function build(o) {
   }
   const story = { v: 1, lang: o.lang, model, game: o.game || null, at: Date.now(), usage, videos: videos.map((v) => ({ id: v.id, hash: eventsHash(v.events) })), digests, overall };
   writeAtomic(path.join(o.dir, 'story.json'), JSON.stringify(story, null, 1));
+  if (since) fs.rmSync(mark, { force: true });
   return story;
 }
 
@@ -227,7 +236,8 @@ function windowOf(h, sec) {
 }
 const itemMs = (x) => (x.off ? 0 : x.type === 'title' ? x.ms : x.end_ms - x.start_ms);
 const filmMs = (items) => items.reduce((s, x) => s + itemMs(x), 0);
-function cleanFilm(j, ix, durations, minutes) {
+// skip: Map(відео -> [[початок, кінець]]) - технічні моменти, їх у ролик не беремо
+function cleanFilm(j, ix, durations, minutes, skip = new Map()) {
   if (!j || !Array.isArray(j.items)) return null;
   const seen = new Set(), items = [];
   for (const x of j.items) {
@@ -244,6 +254,8 @@ function cleanFilm(j, ix, durations, minutes) {
     let [a, b] = windowOf(h, Number(x.seconds) || 10);
     const dur = durations.get(h.video);
     if (dur && b > dur) { b = dur; a = Math.max(0, Math.min(a, b - MIN_CLIP)); }
+    const clear = tech.avoid(a, b, skip.get(h.video), MIN_CLIP - 1); if (!clear) continue;
+    [a, b] = clear;
     items.push({ uid: uid(), type: 'clip', hid: h.hid, video: h.video, start_ms: a, end_ms: b, from_ms: h.start_ms, to_ms: h.end_ms, frame: h.frame, name: h.title, why: h.why, kind: h.kind, score: h.score, caption: str(x.caption, 90), voice: text(x.voice, 600), ...(hook ? { hook: true } : {}) });
   }
   while (items.length && items[items.length - 1].type === 'title' && items.filter((y) => y.type === 'clip').length === 0) items.pop();
@@ -257,13 +269,13 @@ function cleanFilm(j, ix, durations, minutes) {
   }
   return { title: str(j.title, 200), description: text(j.description, 1500), items };
 }
-async function plan(o, story, { minutes = 10, wish = '' } = {}) {
+async function plan(o, story, { minutes = 10, wish = '', skip } = {}) {
   const ix = index(story.digests), usage = zero(), oo = metered(o, usage);
   const durations = new Map(story.digests.map((d) => [d.id, d.duration_ms]));
   const ov = story.overall;
   const user = [`Playthrough: ${ov.title}. ${ov.logline}`, ...ov.parts.map((p) => `${p.title}: ${p.text}`), ov.video_idea && 'Angle: ' + ov.video_idea,
     wish && `The author's wishes (most important): ${text(wish, 1500)}`, '', ...story.digests.map((d, i) => `${digestText(d, 'V' + (i + 1), { state: false })}`)].filter((x) => x != null && x !== false).join('\n');
-  const f = await ai.askJson(oo, [{ role: 'system', content: filmPrompt(o.lang, o.game, minutes) }, { role: 'user', content: user }], { maxTokens: 32000, check: (j) => cleanFilm(j, ix, durations, minutes) });
+  const f = await ai.askJson(oo, [{ role: 'system', content: filmPrompt(o.lang, o.game, minutes) }, { role: 'user', content: user }], { maxTokens: 32000, check: (j) => cleanFilm(j, ix, durations, minutes, skip) });
   return { v: 1, at: Date.now(), lang: o.lang, model: o.model || ai.DEFAULT_MODEL, minutes, wish: text(wish, 1500), usage, ...f };
 }
 
@@ -306,6 +318,9 @@ async function refineItem(o, x, source, duration, dir) {
   }
   let s = clamp(a + r.s, a, b - MIN_CLIP), e = clamp(a + r.e, s + MIN_CLIP, b);
   if (e - s > want * 1.8) e = s + Math.round(want * 1.8);
+  const clear = tech.avoid(s, e, o.skip && o.skip.get(x.video), MIN_CLIP - 1);
+  if (!clear) return { ...x, refined: true, off: true, note: 'технічний момент' };
+  [s, e] = clear;
   // тизер на початку - короткий, навіть якщо сама сцена довга
   return { ...x, start_ms: Math.round(s), end_ms: Math.round(e), refined: true, ...(r.caption != null && (r.caption || !x.keepCaption) ? { caption: r.caption } : {}), ...(r.good ? {} : { off: true, note: r.reason }) };
 }

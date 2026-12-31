@@ -62,8 +62,8 @@ async function copyTwin(from, to, logId) {
     const p = rel.split(/[\\/]/);
     if (!rel) return true;
     if (p[0] === 'logs') return p.length === 1 || p[1] === logId + '.json';
-    if (p[0] === '.state') return p.length === 1 || p[1] === 'config.json' || /^seg\d+\.json$/.test(p[1]) || p[1].startsWith('ai-' + logId + '-v');
-    return ['frames', 'audio.opus', 'manifest.json'].includes(p[0]) && !/\.(tmp|part)$/.test(rel);
+    if (p[0] === '.state') return p.length === 1 || p[1] === 'config.json' || /^seg\d+\.json$/.test(p[1]) || p[1].startsWith('ai-' + logId + '-v') || p[1] === 'tech-' + logId;
+    return ['frames', 'audio.opus', 'manifest.json', 'tech.json'].includes(p[0]) && !/\.(tmp|part)$/.test(rel);
   };
   // спершу в сусідню теку, потім одним перейменуванням: перервали посередині - почнемо знову, половини журналу не буде
   const tmp = to + '.part';

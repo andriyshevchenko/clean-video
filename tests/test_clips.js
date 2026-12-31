@@ -65,6 +65,10 @@ const h = (k, a, b, x = {}) => ({ hid: 'v1#' + k, video: 'v1', start_ms: a, end_
   const p1 = await C.pick(o, st, [picks[0]], { count: 2, wish: 'бої' });
   assert(p1.items.length === 1 && p1.usage.cost === 0.1 && !/V1H2 \(/.test(sent) && /V1H1 \(/.test(sent) && /бої/.test(sent));
   await assert.rejects(C.pick(o, st, [picks[0], picks[1], p1.items[0]], {}), /уже зроблено/);
+  // момент вибрав користувач: лише він у запиті, і Short саме з нього, хоч би який номер назвала модель
+  const hx = st.digests[0].highlights[1], w = await C.one(o, st, hx.hid, {});
+  assert(w.item.hid === hx.hid && w.item.title === 'Т' && /V1H2 \(/.test(sent) && !/V1H1 \(/.test(sent), JSON.stringify(w.item));
+  sent = ''; await assert.rejects(C.one(o, st, hx.hid, { skip: new Map([[hx.video, [[0, 9e9]]]]) }), /технічний/); assert.strictEqual(sent, '');
   srv.close();
 
   // ---- Buffer: частинами й одним запитом, помилки, обрив публікації не повторюється

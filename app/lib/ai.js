@@ -10,6 +10,7 @@ const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
 const agent = require('./agent');
+const tech = require('./tech');
 
 class Stop extends Error {}
 const sleep = (ms, signal) => new Promise((res, rej) => {
@@ -65,7 +66,7 @@ function prompt(manifest) {
     'Do not invent anything that is not visible or audible. Routine walking with nothing happening is one "travel" event, not many.',
     'All times are in seconds from the start of THIS clip.',
     'Answer with JSON only, no other text:',
-    '{"events":[{"t_start_s":0,"t_end_s":0,"best_s":0,"location":"","summary":"","heard":null,"tags":[],"hp":null,"importance":1,"text_seen":null,"continues_previous":false}]}',
+    '{"events":[{"t_start_s":0,"t_end_s":0,"best_s":0,"location":"","summary":"","heard":null,"tags":[],"hp":null,"importance":1,"text_seen":null,"continues_previous":false}],"technical":[{"start_s":0,"end_s":0,"kind":"menu"}]}',
     `- location, summary, heard, text_seen: in ${lang}. location - the game location if you can tell (from the map, PDA, signs, speech), else null. The location changes only through a loading screen or a transition: without one, stay with the location of the previous clip.`,
     '- heard: important sounds or speech in this event (short), else null.',
     `- tags: only from ${JSON.stringify(TAGS)}.`,
@@ -74,6 +75,8 @@ function prompt(manifest) {
     '- text_seen: important on-screen text (PDA messages, dialog lines, item names), else null.',
     '- best_s: the moment that shows the event best.',
     '- continues_previous: true only for the first event if it is the same event that the previous clip ended with.',
+    tech.RULE,
+    '- Write no events about the technical parts.',
   ].join('\n');
 }
 
@@ -135,6 +138,8 @@ function parseJson(text) {
 // події однієї хвилини: лише в її межах, теги й стан здоровʼя з дозволеного набору, мініатюра - найближчий кадр
 function clean(raw, ch) {
   const lo = ch.start, hi = ch.end;
+  // кадрів заздалегідь немає - назвою задаємо час, картинку зробимо після розпізнавання (prep.thumbs)
+  const thumb = (t) => `frames/${String(Math.max(lo, Math.min(hi - 200, Math.round(t)))).padStart(9, '0')}.jpg`;
   const near = (t) => (ch.frames.length ? ch.frames.reduce((best, f) => (Math.abs(f.t_ms - t) < Math.abs(best.t_ms - t) ? f : best), ch.frames[0]) : null);
   const str = (x, n) => (x == null || x === '' ? null : String(x).slice(0, n));
   const list = Array.isArray(raw && raw.events) ? raw.events : Array.isArray(raw) ? raw : [];
@@ -154,7 +159,7 @@ function clean(raw, ch) {
       tags: Array.isArray(e.tags) ? [...new Set(e.tags.map(String).filter((t) => TAGS.includes(t)))] : [],
       hp: HP.includes(e.hp) ? e.hp : null,
       importance: Number.isFinite(imp) ? Math.max(1, Math.min(5, Math.round(imp))) : 1,
-      heard: str(e.heard, 500), text_seen: str(e.text_seen, 1000), frame: fr ? fr.file : null,
+      heard: str(e.heard, 500), text_seen: str(e.text_seen, 1000), frame: fr ? fr.file : thumb(Number.isFinite(ft) ? ft : a),
       continues_previous: e === firstRaw && e.continues_previous === true,
     });
   }
@@ -238,7 +243,7 @@ async function doChunk(o, ch, prev, prior) {
       o.log && o.log('ai: cannot cut minute ' + ch.k + ': ' + String(e.message).slice(0, 300));
       return { k: ch.k, events: [], usage: { prompt: prior ? prior.prompt : 0, completion: prior ? prior.completion : 0, cost: prior ? prior.cost || 0 : 0 }, failed: true };
     }
-    if (!got) return { k: ch.k, events: [], usage: { prompt: 0, completion: 0, cost: 0 } };   // за кінцем відео
+    if (!got) return { k: ch.k, events: [], technical: [], usage: { prompt: 0, completion: 0, cost: 0 } };   // за кінцем відео
     fs.renameSync(got, clip);
   }
   // гроші, витрачені на попередні невдалі спроби цієї хвилини, теж рахуємо
@@ -265,7 +270,7 @@ async function doChunk(o, ch, prev, prior) {
     if (res.usage.cost != null) usage.cost += res.usage.cost;
     try { o.onUsage && o.onUsage(res.usage); } catch { }
     const j = parseJson(res.text);
-    if (j) { fs.rmSync(clip, { force: true }); return { k: ch.k, events: clean(toAbs(j, ch), ch), usage, ctx: hasCtx }; }
+    if (j) { fs.rmSync(clip, { force: true }); return { k: ch.k, events: clean(toAbs(j, ch), ch), technical: tech.clean(j, ch, secToMs), usage, ctx: hasCtx }; }
     o.log && o.log('ai: unreadable answer for minute ' + ch.k + (res.finish === 'length' ? ' (cut off)' : '') + ': ' + String(res.text).slice(0, 200));
     if (res.finish === 'length') maxTokens = 16000;   // відповідь обрізано - наступного разу більше місця
     tries++;
@@ -343,7 +348,9 @@ function eventsOf(model, manifest, results, total) {
   const usage = results.reduce((a, r) => ({ prompt: a.prompt + r.usage.prompt, completion: a.completion + r.usage.completion, cost: a.cost + (r.usage.cost || 0) }), { prompt: 0, completion: 0, cost: 0 });
   const failed = results.filter((r) => r.failed).length;
   return { video_id: manifest.video_id, model, created_at: new Date().toISOString(), chunk_ms: CHUNK_MS,
-    minutes_done: results.length, minutes_total: total, minutes_failed: failed, usage, events: merge(results) };
+    minutes_done: results.length, minutes_total: total, minutes_failed: failed, usage, events: merge(results),
+    // що знайдено, і номери хвилин, про які невідомо: старіша версія не питала, хвилина не вдалась або ще не розпізнана
+    technical: tech.merge(results.flatMap((r) => r.technical || [])), technical_unknown: Array.from({ length: total }, (_, k) => k).filter((k) => !results.some((r) => r.k === k && Array.isArray(r.technical))) };
 }
 // o.outs() - куди писати журнал: файл цієї моделі, а якщо він основний - ще й events.json
 function writeEvents(o, manifest, results, total) {
@@ -358,7 +365,7 @@ function savedModels(dir) {
 }
 function rebuild(dir, id, model) {
   const manifest = readJson(path.join(dir, 'manifest.json')), sd = path.join(dir, '.state', 'ai-' + id + '-v' + PROMPT_V);
-  if (!manifest || !Array.isArray(manifest.frames) || !manifest.frames.length) return null;
+  if (!manifest || !manifest.duration_ms) return null;
   let at = 0;
   const all = chunks(manifest), got = all.map((ch) => { const f = path.join(sd, ch.k + '.json'), r = readJson(f); if (!r || !Array.isArray(r.events)) return null; at = Math.max(at, fs.statSync(f).mtimeMs); return { ...r, usage: r.usage || { prompt: 0, completion: 0, cost: 0 } }; }).filter(Boolean);
   return got.length ? { ...eventsOf(model, manifest, got, all.length), created_at: new Date(at).toISOString() } : null;
@@ -367,7 +374,7 @@ function rebuild(dir, id, model) {
 // o: { dir, url, key, model, signal, fetch, log, onProgress({ done, total, usage }), onWait(sec, msg) }
 async function recognize(o) {
   const manifest = readJson(path.join(o.dir, 'manifest.json'));
-  if (!manifest || !Array.isArray(manifest.frames) || !manifest.frames.length) throw new Error('Немає manifest.json з кадрами: спершу підготуйте відео.');
+  if (!manifest || !(manifest.duration_ms || (manifest.frames || []).length)) throw new Error('Немає manifest.json: спершу підготуйте відео.');
   o = { ...o, url: o.url || DEFAULT_URL, model: o.model || DEFAULT_MODEL };
   o.system = prompt(manifest);
   if (!o.source || !fs.existsSync(o.source)) throw new Error('Не знайдено оригінальне відео: ' + (o.source || '') + '. Модель дивиться саме його (зі звуком).');
@@ -419,6 +426,50 @@ async function recognize(o) {
   return { events: res.events.length, usage: res.usage, failed: res.minutes_failed, total: all.length };
 }
 
+// Технічні моменти для журналу, де їх не шукали: передивляємось лише підозрілі хвилини - початок, кінець, місця без подій і ті,
+// на які вказав журнал. o - як у recognize, плюс events, unknown (номери хвилин без відповіді; решту вже оплачено), textAi (o для askJson: хто читає журнал), onProgress(done, total)
+async function scanTechnical(o) {
+  const manifest = readJson(path.join(o.dir, 'manifest.json'));
+  if (!manifest || !manifest.duration_ms) throw new Error('Немає manifest.json: спершу підготуйте відео.');
+  if (!o.source || !fs.existsSync(o.source)) throw new Error('Не знайдено оригінальне відео: ' + (o.source || ''));
+  o = { ...o, url: o.url || DEFAULT_URL, jsonMode: { on: true }, audioKw: { on: true } };
+  const all = chunks(manifest), last = all.length - 1, want = new Set([0, 1, last - 1, last].filter((k) => k >= 0 && k <= last)), ev = o.events || [];
+  for (const ch of all) if (!ev.some((e) => e.t_start_ms < ch.end - 5000 && (e.t_end_ms == null ? e.t_start_ms : e.t_end_ms) > ch.start + 5000)) want.add(ch.k);
+  if (ev.length) {
+    const j = await askJson(o.textAi, [{ role: 'system', content: 'You get the event log of a gameplay recording. Find the events during which, or right next to which, something technical may be on the screen: the game is launched or closed, the main menu or its settings, the desktop or another window, a crash or an error, a long loading after a restart or a death. Better one too many than one missed. Answer with JSON only: {"events":[3,17]}' },
+      { role: 'user', content: ev.map((e, i) => `#${i + 1} ${mmss(e.t_start_ms)} ${String(e.summary || '').slice(0, 300)}${e.text_seen ? ' | screen: ' + String(e.text_seen).slice(0, 160) : ''}`).join('\n') }],
+    { maxTokens: 8000, check: (x) => (Array.isArray(x.events) ? x : null) });
+    for (const n of j.events) { const e = ev[Math.round(Number(String(n).replace('#', ''))) - 1]; if (e) for (const ch of all) if (ch.end > e.t_start_ms - 3000 && ch.start < (e.t_end_ms == null ? e.t_start_ms : e.t_end_ms) + 3000) want.add(ch.k); }
+  }
+  const sd = path.join(o.dir, '.state', 'tech-' + logId(o.model)), found = new Map(); fs.mkdirSync(sd, { recursive: true });
+  const system = ['You watch one clip of a gameplay recording, with sound. Find only its technical parts.', 'All times are in seconds from the start of THIS clip.', 'Answer with JSON only: {"technical":[{"start_s":0,"end_s":0,"kind":"menu"}]}', tech.RULE].join('\n');
+  const look = async (ch) => {
+    const f = path.join(sd, ch.k + '.json'); let r = readJson(f);
+    if (!r) {
+      const clip = path.join(sd, ch.k + '.mp4');
+      try {
+        r = { technical: [] };
+        if (await cutClip(o, ch, clip)) r = { technical: await askJson(o, [{ role: 'system', content: system }, { role: 'user', content: [{ type: 'text', text: `The clip is ${Math.round((ch.end - ch.start) / 1000)} seconds long.` }, videoPart(clip)] }], { hasVideo: true, maxTokens: 6000, check: (x) => tech.clean(x, ch, secToMs) }) };
+        writeAtomic(f, JSON.stringify(r));
+      } finally { fs.rmSync(clip, { force: true }); }
+    }
+    found.set(ch.k, r.technical);
+  };
+  // хвилини, про які модель уже відповіла під час розпізнавання, вдруге не оплачуємо
+  const ask1 = o.unknown ? new Set(o.unknown) : null, may = (k) => !ask1 || ask1.has(k);
+  const queue = [...want].filter(may).sort((a, b) => a - b), seen = new Set(queue);
+  let done = 0; o.onProgress && o.onProgress(0, queue.length);
+  while (queue.length) {
+    await Promise.all(queue.splice(0, LANES).map(async (k) => {
+      await look(all[k]); done++;
+      // шматок впирається в край хвилини - дивимось і сусідню
+      for (const x of found.get(k)) for (const n of [x.s <= all[k].start ? k - 1 : -1, x.e >= all[k].end ? k + 1 : -1]) if (n >= 0 && n <= last && !seen.has(n) && may(n)) { seen.add(n); queue.push(n); }
+      o.onProgress && o.onProgress(done, seen.size);
+    }));
+  }
+  return tech.merge([...found.values()].flat());
+}
+
 // Перевірка ключа: OpenRouter має /key (без витрат); інші сервіси - список моделей
 async function checkKey(url, key, opts = {}) {
   const base = String(url || DEFAULT_URL).replace(/\/+$/, '');
@@ -440,4 +491,4 @@ async function balance(key, opts = {}) {
   return d && Number.isFinite(Number(d.total_credits)) ? Number(d.total_credits) - (Number(d.total_usage) || 0) : null;
 }
 
-module.exports = { recognize, logId, savedModels, rebuild, askJson, cutClip, videoPart, secToMs, sleep, checkKey, balance, chunks, clean, toAbs, parseJson, merge, Stop, ApiError, DEFAULT_URL, DEFAULT_MODEL, TAGS };
+module.exports = { recognize, scanTechnical, logId, savedModels, rebuild, askJson, cutClip, videoPart, secToMs, sleep, checkKey, balance, chunks, clean, toAbs, parseJson, merge, Stop, ApiError, DEFAULT_URL, DEFAULT_MODEL, TAGS };

@@ -160,8 +160,10 @@ async function audio(ctx, info, dir) {
 // other - файл відео справді інший: старі відповіді відкладаємо, щоб вони не змішались з новими
 function clear(dir, other) {
   const st = path.join(dir, '.state'), stamp = Date.now();
-  for (const f of fs.readdirSync(dir)) if (!['.state', 'logs', 'events.json'].includes(f) && !/\.bak\.json$/.test(f)) fs.rmSync(path.join(dir, f), { recursive: true, force: true });
+  if (other && fs.existsSync(path.join(dir, 'tech.json'))) fs.renameSync(path.join(dir, 'tech.json'), path.join(dir, `tech-${stamp}.bak.json`));   // час вирізів - від іншого відео
+  for (const f of fs.readdirSync(dir)) if (!['.state', 'logs', 'events.json', 'tech.json'].includes(f) && !/\.bak\.json$/.test(f)) fs.rmSync(path.join(dir, f), { recursive: true, force: true });
   for (const f of fs.existsSync(st) ? fs.readdirSync(st) : []) {
+    if (/^tech-/.test(f) && !other) continue;   // теж оплачено
     const m = /^ai-(.+)-v\d+$/.exec(f);
     if (!m && !/^old-/.test(f)) { fs.rmSync(path.join(st, f), { recursive: true, force: true }); continue; }
     if (!m || !other) continue;
@@ -191,6 +193,17 @@ async function prepare(ctx) {
     clear(dir, !!had && had.size !== want.size);
     fs.mkdirSync(path.join(dir, 'frames'), { recursive: true });
     fs.mkdirSync(path.join(dir, '.state'), { recursive: true });
+  }
+  // light: модель дивиться саме відео, тож кадри всього запису не потрібні. Готові (зі старих версій) лишаємо
+  if (ctx.light) {
+    const old = readJson(path.join(dir, 'manifest.json'));
+    if (same && old && old.duration_ms) return { manifest: old, info, bytes: folderBytes(dir) };
+    writeAtomic(cfg, JSON.stringify({ ...want, ...(same && had.q ? { q: had.q, sampleBytes: had.sampleBytes } : {}) }));
+    const manifest = { video_id: ctx.videoId, source_file: path.basename(ctx.input), game: ctx.game || null, language: ctx.language || null,
+      duration_ms: Math.round(info.duration * 1000), width: info.width, height: info.height, frame_interval_ms: ctx.intervalMs, light: true, frames: [], audio: null,
+      source: { container: info.container, video_codec: info.vcodec, audio_codec: info.acodec }, created_at: new Date().toISOString(), app_version: ctx.appVersion || null, ffmpeg_version: ctx.ffmpegVersion || null };
+    writeAtomic(path.join(dir, 'manifest.json'), JSON.stringify(manifest, null, 1));
+    return { manifest, info, bytes: folderBytes(dir) };
   }
   // якість JPEG вибираємо один раз на відео й пам'ятаємо: після переривання кадри будуть тієї самої якості
   if (same && had.q) { want.q = had.q; want.sampleBytes = had.sampleBytes; }
@@ -278,6 +291,28 @@ function makeVideoId(file, prefix, taken) {
   }
 }
 
+// картинки до подій: лише ті, яких ще немає на диску. frames - ['frames/000012000.jpg', …], час - у назві -> скільки не вдалось
+async function thumbs(ctx, frames) {
+  const todo = [...new Set(frames)].filter((f) => /^frames\/\d{9}\.jpg$/.test(f) && !fs.existsSync(path.join(ctx.dir, f)));
+  if (!todo.length) return 0;
+  fs.mkdirSync(path.join(ctx.dir, 'frames'), { recursive: true });
+  let done = 0, bad = 0; const queue = [...todo];
+  const lane = async () => {
+    for (let f; (f = queue.shift());) {
+      if (ctx.signal && ctx.signal.aborted) throw new Stop('stopped');
+      const out = path.join(ctx.dir, f), part = out + '.part.jpg';
+      const r = run(ctx.ffmpeg, ['-hide_banner', '-nostdin', '-y', '-threads', '1', '-ss', (Number(f.slice(7, 16)) / 1000).toFixed(3), '-i', ctx.input, '-map', '0:v:0', '-frames:v', '1', '-vf', "scale='min(960,iw)':-2", '-q:v', '4', part]);
+      lowPriority(r.child); ctx.register && ctx.register(r.child);
+      await r.done;
+      if (ctx.signal && ctx.signal.aborted) { fs.rmSync(part, { force: true }); throw new Stop('stopped'); }
+      try { fs.renameSync(part, out); } catch { bad++; }   // битий кадр чи самий кінець відео: подія лишиться без картинки
+      ctx.onProgress && ctx.onProgress(++done, todo.length);
+    }
+  };
+  await Promise.all([lane(), lane()]);
+  return bad;
+}
+
 const VIDEO_EXT = /\.(mp4|mkv|mov|webm|avi|flv|ts|m4v)$/i;
 
-module.exports = { prepare, probe, makeVideoId, folderBytes, Stop, VIDEO_EXT, SEG, pad };
+module.exports = { prepare, thumbs, probe, makeVideoId, folderBytes, Stop, VIDEO_EXT, SEG, pad };

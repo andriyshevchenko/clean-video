@@ -295,6 +295,10 @@ function renderBanners() {
   }
   if (st.running || (S.tools && !S.tools.core)) out.push(`<div class="banner"><span class="grow">${tr('Уже є тестова версія з папкою bin? Програма перенесе інструменти й вхід звідти замість завантаження.')}</span><button class="ghost" data-act="import">${tr('Вказати папку старої версії')}</button></div>`);
   if (S.update && S.update.state === 'ready') out.push(`<div class="banner upd"><span class="grow"><b>${tr('Доступна нова версія {v}.', { v: esc(S.update.version) })}</b> ${tr('Встановиться за кілька секунд, програма відкриється знову.')}</span><button class="primary" data-act="update">${tr('Перезапустити й оновити')}</button></div>`);
+  for (const o of S.offers || []) {
+    const c = o.mode === 'openrouter' ? evPrice(o.model, o.sec) : null, m = Math.max(1, Math.round(o.sec / 60));
+    out.push(`<div class="banner upd"><span class="grow"><b>${esc(tr('Сага «{n}»', { n: o.name }))}.</b> ${esc((o.n === 1 ? tr('Нове відео: {m} хв.', { m }) : tr('Нових відео: {n}, разом {m} хв.', { n: o.n, m })) + ' ' + (c ? tr('Розпізнати коштуватиме {c}.', { c }) : tr('Розпізнавання платне.')))}</span><button class="ghost" data-offer="later" data-id="${esc(o.id)}">${tr('Пізніше')}</button><button class="primary" data-offer="go" data-id="${esc(o.id)}">${tr('Обробити')}</button></div>`);
+  }
   const isGroq = /api\.groq\.com/.test(S.settings.asrUrl || 'api.groq.com');
   if (!S.settings.groqKey) out.push(`<div class="banner key"><span class="txt">${isGroq ? `<b>${tr('Ключ Groq')}</b> ${tr('потрібен, щоб очищати відео від матів. Створіть його на')} <button class="link" data-href="https://console.groq.com/keys">console.groq.com/keys</button> ${tr('і вставте сюди. Скачувати й дивитися можна і без нього.')}` : `<b>${tr('Ключ сервісу розпізнавання')}</b> ${tr('(вибраний у налаштуваннях) потрібен, щоб очищати відео від матів. Вставте його сюди.')}`}</span>
     <form class="key-row" id="keyForm"><input id="keyInput" type="password" placeholder="gsk_…" spellcheck="false" autocomplete="off"><button class="primary" type="submit">${tr('Зберегти ключ')}</button></form><small id="keyMsg"></small></div>`);
@@ -323,6 +327,15 @@ document.addEventListener('click', (e) => {
   if (a.dataset.act === 'update') installUpdate();
 });
 document.addEventListener('click', (e) => { const h = e.target.closest('[data-href]'); if (h) api.call('open-external', h.dataset.href); });
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-offer]'); if (!b) return;
+  b.disabled = true;
+  const r = await api.call('saga:offer', b.dataset.id, b.dataset.offer);
+  if (!r.ok) { b.disabled = false; return toast(r.message || tr('Помилка'), 'bad'); }
+  if (b.dataset.offer === 'go') { toast(tr('Додано: {n}.', { n: r.added }), 'ok'); sagaReload(); loadStCards(); }
+});
+api.on('saga-offers', (l) => { S.offers = l; renderBanners(); });
+api.call('saga:offers').then((l) => { if (l && l.length) { S.offers = l; renderBanners(); } });
 async function importOld() {
   const r = await api.call('tools:import');
   if (r && r.message) toast(r.message, r.ok ? '' : 'bad');
@@ -1300,7 +1313,7 @@ const evStatus = (e) => {
   if (e.status === 'queued') return tr('У черзі');
   if (e.status === 'extracting') {
     if (p && p.stage === 'audio') return tr('Витягую звук…');
-    if (!p) return tr('Готую…');
+    if (!p || !p.total) return tr('Готую…');
     return tr('Кадри: {a} з {b}', { a: fmtTime(p.done), b: fmtTime(p.total) }) + (p.eta != null ? ', ' + tr('лишилось ≈ {t}', { t: fmtTime(p.eta) }) : '');
   }
   if (e.status === 'uploading') {
@@ -1310,10 +1323,11 @@ const evStatus = (e) => {
   }
   if (e.status === 'recognizing') {
     if (e.wait) return tr('Сервіс розпізнавання не відповідає. Повторю за {s} с', { s: Math.max(0, Math.round((e.wait.until - Date.now()) / 1000)) });
+    if (p && p.stage === 'thumbs') return tr('Роблю картинки до подій: {a} з {b}', { a: p.done, b: p.total });
     return (p && p.total ? tr('Розпізнаю події: {a} хв з {b}', { a: p.done, b: p.total }) : tr('Розпізнаю події…')) + ((e.logs || []).length && e.recModel ? ' (' + e.recModel.split('/').pop() + ')' : '');
   }
   if (e.status === 'recognized') return tr('Журнал готовий') + (e.aiFailed ? ' ' + tr('(не розпізнано хвилин: {n}, натисніть «Дорозпізнати»)', { n: e.aiFailed }) : '') + (e.upload && e.upload.at && !(e.aiAt > e.upload.at) ? ', ' + tr('завантажено на Hugging Face') : '');
-  if (e.status === 'extracted') return tr('Кадри готові') + (e.upload ? ' ' + tr('(не завантажено: немає токена чи датасету)') : '');
+  if (e.status === 'extracted') return (e.frames ? tr('Кадри готові') : tr('Готово до розпізнавання')) + (e.upload ? ' ' + tr('(не завантажено: немає токена чи датасету)') : '');
   if (e.status === 'uploaded') return tr('Завантажено на Hugging Face');
   if (e.status === 'stopped') return tr('Зупинено. «Продовжити» доробить решту, готове не рахується вдруге.');
   if (e.status === 'error') return e.error || tr('Помилка');
@@ -1328,15 +1342,15 @@ function renderEvs() {
     const p = e.progress, u = e.upload || {};
     const pct = e.status === 'uploading' && u.total ? Math.round((u.sent || 0) / u.total * 100) : p && p.total ? Math.round(p.done / p.total * 100) : ['extracted', 'uploaded', 'recognized'].includes(e.status) ? 100 : 0;
     const meta = [e.source.split(/[\\/]/).pop(), e.duration ? fmtTime(e.duration) : null, e.frames ? tr('кадрів: {n}', { n: e.frames }) : null,
-      e.bytes ? fmtSize(e.bytes) + (e.duration ? ' (' + tr('{s} на годину', { s: fmtSize(e.bytes / e.duration * 3600) }) + ')' : '') : null,
+      e.bytes && e.frames ? fmtSize(e.bytes) + (e.duration ? ' (' + tr('{s} на годину', { s: fmtSize(e.bytes / e.duration * 3600) }) + ')' : '') : null,
       (e.logs || []).length > 1 ? tr('журнали: {l}', { l: e.logs.map((x) => logName(x) + (x.id === e.log ? ' (' + tr('основний') + ')' : '')).join(' + ') }) : null,
       e.nEvents ? tr('подій: {n}', { n: e.nEvents }) : null,
       e.aiUsage && e.aiUsage.cost ? tr('розпізнавання: ≈ ${c}', { c: e.aiUsage.cost < 0.01 ? e.aiUsage.cost.toFixed(4) : e.aiUsage.cost.toFixed(2) })
         : e.aiUsage && e.aiUsage.prompt ? tr('розпізнавання: {n} тис. токенів', { n: Math.round((e.aiUsage.prompt + e.aiUsage.completion) / 1000) }) : null].filter(Boolean).join(', ');
-    const done = ['extracted', 'uploaded', 'recognized'].includes(e.status);
+    const done = ['extracted', 'uploaded', 'recognized'].includes(e.status), tc = ((ST.d && ST.d.tech) || []).find((x) => x.id === e.id), ts = TC.state.get(e.id) || (tc && tc.state);
     // модель - та, що закріплена за сагою
     const tgt = (ST.d && ST.d.todo) || {}, logs = e.logs || [], mine = logs.find((x) => x.id === evSlug(tgt.model));
-    const canAi = !busy && e.frames > 0 && (!mine || mine.failed || (mine.total != null && mine.done < mine.total));
+    const canAi = !busy && (e.prepared || e.frames > 0) && (!mine || mine.failed || (mine.total != null && mine.done < mine.total));
     const aiLabel = mine ? tr('Дорозпізнати') : tr('Розпізнати події');
     return `<div class="chan-card ev-card" data-id="${esc(e.id)}" data-status="${esc(e.status)}">
       <div class="chan-top"><b>${esc(e.id)}</b><span class="chan-st">${esc(evStatus(e))}</span><span class="grow"></span>
@@ -1348,7 +1362,7 @@ function renderEvs() {
         <button class="link" data-ea="open">${tr('Відкрити папку')}</button>
         ${busy ? '' : `<button class="link" data-ea="remove" title="${esc(tr('Прибрати зі списку. Файли на диску лишаться.'))}">${tr('Прибрати')}</button>`}</div>
       <div class="bar"><i style="width:${pct}%"></i></div>
-      <div class="chan-meta">${esc(meta)}</div></div>`;
+      <div class="chan-meta">${esc(meta)}</div>${tc && !busy ? `<div class="chan-meta tc-line${ts && ts.error ? ' bad' : ''}">${esc(techText(tc, ts))}</div>` : ''}</div>`;
   }).join('') || `<p class="chan-note">${esc(tr('У цій сазі ще немає відео.'))}</p>`;
 }
 setInterval(() => { if (!$('#stView').hidden && [...EV.list.values()].some((e) => e.wait)) renderEvs(); }, 1000);
@@ -1435,12 +1449,14 @@ let sagaT = null;
 function sagaTools(e) {
   if (e) {   // запис змінив стан - оновимо лічильники трохи згодом, одним запитом
     if ($('#stView').hidden || sagaId(e.id) !== ST.g) return;
-    clearTimeout(sagaT); sagaT = setTimeout(async () => { const g = ST.g, d = await api.call('st:get', g); if (d && d.ok && ST.g === g && !$('#stView').hidden) { Object.assign(ST.d, { newFiles: d.newFiles, todo: d.todo, ready: d.ready, waiting: d.waiting, fresh: d.fresh, frames: d.frames }); sagaTools(); renderStory(); } }, 600);
+    clearTimeout(sagaT); sagaT = setTimeout(async () => { const g = ST.g, d = await api.call('st:get', g); if (d && d.ok && ST.g === g && !$('#stView').hidden) { Object.assign(ST.d, { tech: d.tech, newFiles: d.newFiles, todo: d.todo, ready: d.ready, waiting: d.waiting, fresh: d.fresh, frames: d.frames }); renderEvs(); sagaTools(); if (!$('#stStory').contains(document.activeElement)) renderStory(); } }, 600);
     return;
   }
   const d = ST.d, t = d.todo, m = String(t.model).split('/').pop(), c = t.mode === 'openrouter' ? evPrice(t.model, t.sec) : null;
   $('#sagaAddNew').hidden = !d.newFiles; $('#sagaAddNew').textContent = S.settings.evAiAuto ? tr('Додати й розпізнати нові з папки: {n} (платно)', { n: d.newFiles }) : tr('Додати нові з папки: {n}', { n: d.newFiles });
   $('#sagaRec').hidden = !t.n; $('#sagaRec').className = d.newFiles ? 'ghost' : 'primary'; $('#sagaRec').textContent = tr('Розпізнати ({m}): {n}', { m, n: t.n }) + (c ? ', ' + (t.unknown ? tr('від') + ' ' : '') + c : '');
+  const make = techTodo(d);
+  $('#sagaClean').hidden = !make.length; $('#sagaClean').textContent = tr('Чисті відео без технічного: {n}', { n: make.length });
   $('#sagaFolder').hidden = !d.saga.folder; $('#sagaFolder').textContent = d.saga.folder || ''; $('#sagaFolder').title = d.saga.folderOk ? tr('Відкрити папку') : tr('Папки зараз немає на місці');
 }
 $('#sagaAddNew').addEventListener('click', async () => {
@@ -1453,6 +1469,14 @@ $('#sagaRec').addEventListener('click', async () => {
   const r = await api.call('saga:recognize', ST.g, t.ids);
   if (!r.ok) return toast(r.message, 'bad');
   sagaReload();
+});
+// записи без свіжої чистої копії; де технічного немає - копія не потрібна
+const techTodo = (d) => (d.tech || []).filter((x) => !x.clean && (!x.known || x.n) && !(TC.state.get(x.id) || x.state || {}).busy);
+$('#sagaClean').addEventListener('click', async () => {
+  const d = ST.d, make = techTodo(d), blind = make.filter((x) => !x.known);
+  if (blind.length && !confirm(techAsk(blind, d.todo))) return;
+  const r = await api.call('tech:run', make.map((x) => x.id), { scan: true, build: true });
+  if (!r.ok) toast(r.message || tr('Помилка'), 'bad');
 });
 $('#evRoot').addEventListener('click', () => api.call('ev:open-root'));
 for (const [sel, key, fn] of [['#evInterval', 'evInterval', (el) => Number(el.value)], ['#evUpload', 'evUpload', (el) => el.checked], ['#evRepo', 'evRepo', (el) => el.value.trim()],
@@ -1534,7 +1558,84 @@ async function openEvPlayer(id, refresh, log) {
   $('#evPlayer').hidden = false;
   if (r.missing) toast(tr('У датасеті ще немає events.json для цього відео.'));
   renderEvLogs(); renderEvEvents();
+  if (TC.saveT) await techSave();
+  if (TC.id !== id) { TC.id = id; TC.items = []; TC.d = null; evTab('events'); }
+  techLoad(id);
 }
+// ---- технічні моменти: що вирізати з копії для YouTube
+const TC = { id: null, d: null, items: [], state: new Map(), saveT: null };
+const TC_KIND = { launch: 'запуск гри', menu: 'головне меню', loading: 'завантаження', desktop: 'робочий стіл', crash: 'виліт', exit: 'закриття гри', other: 'інше' };   // i18n-keys
+const tcKind = (k) => tr(TC_KIND[k] || TC_KIND.other);   // i18n-keys
+const tcMs = (ms) => { const d = Math.floor(ms / 100) % 10; return msTime(ms) + (d ? '.' + d : ''); };
+const tcDur = (ms) => { const s = Math.round(ms / 1000); return s < 60 ? tr('{n} с', { n: s }) : tr('{m} хв {s} с', { m: Math.floor(s / 60), s: s % 60 }); };
+const techBusyText = (s) => (s.wait && s.wait > Date.now() ? tr('Сервіс зайнятий, чекаю {n} с…', { n: Math.ceil((s.wait - Date.now()) / 1000) }) : { queued: tr('У черзі'), read: tr('Читаю журнал: де могло бути щось технічне…'), scan: tr('Модель передивляється підозрілі хвилини: {a} з {b}', { a: s.done, b: s.total }), build: tr('Збираю чисте відео: {p}%', { p: s.done }) }[s.stage] || tr('Обробляю…'));
+const techText = (t, s) => (s && s.busy ? techBusyText(s) : s && s.error ? tr('Чисте відео: {e}', { e: s.error }) : t.clean ? tr('Чисте відео готове, вирізано {d}', { d: tcDur(t.ms) }) : !t.known ? tr('Технічні моменти ще не шукали') : t.n ? tr('Технічних моментів: {n}, разом {d}', { n: t.n, d: tcDur(t.ms) }) : tr('Технічних моментів немає'));
+function techAsk(list, t) {
+  // модель дивиться не все: початок, кінець і підозрілі хвилини
+  const c = t.mode === 'openrouter' ? evPrice(t.model, list.reduce((a, x) => a + Math.min(x.sec, Math.max(240, x.sec * 0.2)), 0)) : null;
+  return tr('Записів, де технічні моменти ще не шукали: {n}. Модель передивиться лише початок, кінець і підозрілі хвилини.', { n: list.length }) + ' ' + (c ? tr('Це коштуватиме приблизно {c}.', { c }) : tr('Це платно.')) + ' ' + tr('Почати?');
+}
+function evTab(t) { for (const b of $$('#evTabs button')) b.setAttribute('aria-checked', String(b.dataset.v === t)); $('#evPaneEvents').hidden = t !== 'events'; $('#evPaneTech').hidden = t !== 'tech'; }
+$('#evTabs').addEventListener('click', (e) => { const b = e.target.closest('[data-v]'); if (b) evTab(b.dataset.v); });
+async function techLoad(id) {
+  const r = await api.call('tech:get', id);
+  if (!r.ok || EV.cur !== id || TC.id !== id || TC.saveT) return;   // за цей час відкрили інший запис або правлять список
+  TC.d = r; TC.items = r.items; if (r.state) TC.state.set(id, r.state); renderTech();
+}
+async function techSave() {
+  clearTimeout(TC.saveT); TC.saveT = null;
+  const id = TC.id, r = await api.call('tech:save', id, TC.items);
+  if (r.ok && TC.d && TC.id === id) { if (TC.d.clean) TC.d.clean.fresh = r.fresh; renderTechFoot(); }
+  if (r.ok) sagaTools({ id });
+}
+function techEdited() { TC.items.sort((a, b) => a.s - b.s); renderTech(); clearTimeout(TC.saveT); TC.saveT = setTimeout(techSave, 400); }
+function renderTech() {
+  const d = TC.d; if (!d) return;
+  $('#tcCount').textContent = TC.items.filter((x) => x.on !== false).length || '';
+  $('#tcList').innerHTML = TC.items.map((x, i) => `<div class="tc-it${x.on === false ? ' off' : ''}" data-i="${i}">
+      <label class="tc-top"><input type="checkbox" data-tc="on"${x.on === false ? '' : ' checked'}><b>${esc(tcKind(x.kind))}</b><span class="tm">${tcMs(x.s)}–${tcMs(x.e)}</span><span class="tc-d">${esc(tcDur(x.e - x.s))}</span></label>
+      <div class="tc-row"><button type="button" class="ghost" data-tc="play">${tr('Подивитись')}</button>
+        <span>${tr('початок')} <button type="button" data-tc="s-" aria-label="${esc(tr('Початок раніше на секунду'))}">−</button><button type="button" data-tc="s+" aria-label="${esc(tr('Початок пізніше на секунду'))}">+</button><button type="button" data-tc="s=" title="${esc(tr('Поставити початок там, де зараз відео'))}">${tr('тут')}</button></span>
+        <span>${tr('кінець')} <button type="button" data-tc="e-" aria-label="${esc(tr('Кінець раніше на секунду'))}">−</button><button type="button" data-tc="e+" aria-label="${esc(tr('Кінець пізніше на секунду'))}">+</button><button type="button" data-tc="e=" title="${esc(tr('Поставити кінець там, де зараз відео'))}">${tr('тут')}</button></span></div></div>`).join('')
+    || `<div class="ev-empty">${esc(d.partial ? tr('Запис ще не розпізнано до кінця, тож технічні моменти показано не всі.') : d.known ? tr('Технічних моментів немає. Якщо якийсь пропущено, відкрийте його у відео й натисніть «Додати тут».') : tr('Технічні моменти в цьому записі ще не шукали. Їх може знайти модель або додайте самі.'))}</div>`;
+  if (TC.items.length && !d.known) $('#tcList').insertAdjacentHTML('afterbegin', `<div class="tc-note">${esc(d.partial ? tr('Запис ще не розпізнано до кінця, тож технічні моменти показано не всі.') : tr('Модель перевірила ще не весь запис.'))}</div>`);
+  renderTechFoot();
+}
+function renderTechFoot() {
+  const d = TC.d, s = TC.state.get(TC.id) || {}, on = TC.items.filter((x) => x.on !== false), ms = on.reduce((a, x) => a + x.e - x.s, 0), c = d.clean;
+  $('#tcFind').hidden = d.known || d.partial || s.busy; $('#tcAdd').disabled = !!s.busy; $('#tcList').inert = !!s.busy;
+  $('#tcInfo').textContent = s.busy ? techBusyText(s) : s.error ? s.error : c && c.fresh ? tr('Готово: {f}', { f: c.name }) : on.length ? tr('Вирізати {d}. Оригінал не зміниться.', { d: tcDur(ms) }) : '';
+  $('#tcInfo').className = !s.busy && s.error ? 'bad' : '';
+  $('#tcBar').parentNode.hidden = !s.busy; $('#tcBar').style.width = (s.total ? Math.round(s.done / s.total * 100) : 3) + '%';
+  $('#tcStop').hidden = !s.busy; $('#tcBuild').hidden = !!s.busy || !on.length || !!(c && c.fresh); $('#tcBuild').textContent = c ? tr('Зібрати заново') : tr('Зібрати чисте відео');
+  $('#tcShow').hidden = !!s.busy || !(c && c.fresh);
+}
+$('#tcList').addEventListener('change', (e) => { if (e.target.dataset.tc === 'on') { TC.items[e.target.closest('.tc-it').dataset.i].on = e.target.checked; techEdited(); } });
+$('#tcList').addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-tc]'); if (!b) return;
+  const x = TC.items[b.closest('.tc-it').dataset.i], v = $('#evVideo'), a = b.dataset.tc, now = Math.round(v.currentTime * 1000), max = TC.d.duration || Infinity;
+  if (a === 'play') { v.currentTime = Math.max(0, x.s - 2000) / 1000; v.play().catch(() => {}); return; }
+  const k = a[0], to = a[1] === '=' ? now : x[k] + (a[1] === '+' ? 1000 : -1000), val = Math.max(0, Math.min(max, to));
+  if (k === 's' ? val > x.e - 200 : val < x.s + 200) return toast(tr('Кінець має бути пізніше за початок.'), 'bad');
+  x[k] = val; if (a[1] !== '=') { v.pause(); v.currentTime = val / 1000; }   // видно, куди потрапив край
+  techEdited();
+});
+$('#tcAdd').addEventListener('click', () => { if (!TC.d) return; const s = Math.round($('#evVideo').currentTime * 1000), e = Math.min(TC.d.duration || Infinity, s + 10e3); if (e - s < 200) return; TC.items.push({ s, e, kind: 'other', on: true }); techEdited(); });
+$('#tcFind').addEventListener('click', async () => { if (!TC.d || !confirm(techAsk([{ sec: TC.d.sec }], TC.d))) return; const r = await api.call('tech:run', [TC.id], { scan: true }); if (!r.ok) toast(r.message, 'bad'); });
+$('#tcBuild').addEventListener('click', async () => {
+  if (!TC.d.known && !confirm(tr('Модель перевірила ще не весь запис. Зібрати копію, вирізавши лише те, що є у списку?'))) return;
+  if (TC.saveT) await techSave(); const r = await api.call('tech:run', [TC.id], { build: true }); if (!r.ok) toast(r.message, 'bad'); });
+$('#tcStop').addEventListener('click', () => api.call('tech:stop', TC.id));
+$('#tcShow').addEventListener('click', () => api.call('tech:show', TC.id));
+api.on('tech', (s) => {
+  TC.state.set(s.id, s);
+  if (EV.cur === s.id && TC.id === s.id && TC.d) { if (s.busy) renderTechFoot(); else techLoad(s.id); }
+  if (!$('#stView').hidden && sagaId(s.id) === ST.g) { renderEvs(); if (!s.busy || s.stage === 'queued') sagaTools({ id: s.id }); }
+  if (!s.busy && s.result === 'none') toast(tr('Технічних моментів немає, вирізати нічого.'));
+  if (!s.busy && s.result === 'built') toast(tr('Чисте відео готове.'), 'ok');
+});
+// картинки ще немає на диску - порожнє місце замість зламаного значка
+document.addEventListener('error', (e) => { if (e.target.tagName === 'IMG' && e.target.closest('.ev-ev')) e.target.style.visibility = 'hidden'; }, true);
 function renderEvEvents() {
   const r = EV.data;
   const box = $('#evEvents');
@@ -1573,7 +1674,7 @@ $('#evTags').addEventListener('click', (e) => {
   renderEvEvents();
 });
 $('#evImp').addEventListener('change', renderEvEvents);
-$('#evBack').addEventListener('click', () => { const v = $('#evVideo'); v.pause(); v.removeAttribute('src'); v.dataset.src = ''; v.load(); $('#evPlayer').hidden = true; EV.cur = null; });
+$('#evBack').addEventListener('click', () => { if (TC.saveT) techSave(); const v = $('#evVideo'); v.pause(); v.removeAttribute('src'); v.dataset.src = ''; v.load(); $('#evPlayer').hidden = true; EV.cur = null; });
 $('#evRefresh').addEventListener('click', () => EV.cur && openEvPlayer(EV.cur, true));
 $('#evImport').addEventListener('click', async () => {
   if (!EV.cur) return;
@@ -1615,8 +1716,8 @@ $('#evExport').addEventListener('click', async () => {
   if (out.ok) toast(tr('Збережено: {f}', { f: out.path }), 'ok');
 });
 
-// ---------------------------------------------------------------- проходження: хроніка, ролик, розмова
-const ST = { g: null, d: null, tab: 'story', cards: [], items: [], dirty: false, asking: new Map(), playing: null, saveT: null, seq: 0, open: 0 };
+// ---------------------------------------------------------------- проходження: хроніка, Shorts, розмова
+const ST = { g: null, d: null, tab: 'story', cards: [], asking: new Map(), playing: null, seq: 0, open: 0 };
 async function loadStCards() {
   const r = await api.call('st:list');
   if (!r || !r.ok) return;
@@ -1629,12 +1730,10 @@ const stTaskText = (s) => {
   const usd = s.usage && s.usage.cost ? ', ≈ $' + s.usage.cost.toFixed(2) : '';
   if (s.stage === 'digest') return tr('Читаю журнали: {a} з {b}', { a: s.done + 1, b: s.total - 1 }) + usd;
   if (s.stage === 'overall') return tr('Складаю загальну історію…') + usd;
-  if (s.stage === 'plan') return tr('Пишу сценарій… Це 2-3 хвилини') + usd;
   if (s.stage === 'refine') return (s.total ? tr('Передивляюсь кліпи: {a} з {b}', { a: s.done, b: s.total }) : tr('Передивляюсь кліпи…')) + usd;
   if (s.stage === 'shorts') return tr('Вибираю моменти для Shorts…') + usd;
   if (s.stage === 'publish') return tr('Відправляю на YouTube: {a} з {b}', { a: Math.min(s.total / 100, Math.floor(s.done / 100) + 1), b: s.total / 100 });
   if (s.stage === 'short') return tr('Збираю Shorts: {a} з {b}', { a: Math.min(s.total / 100, Math.floor(s.done / 100) + 1), b: s.total / 100 });
-  if (s.stage === 'render') return tr('Збираю ролик: {p}%', { p: s.total ? Math.round(s.done / s.total * 100) : 0 }) + (s.eta != null ? ', ' + tr('лишилось ≈ {t}', { t: fmtTime(s.eta) }) : '');
   return tr('Готую…');
 };
 function renderStCards() {
@@ -1653,31 +1752,23 @@ const stJump = (video, ms, label) => `<button type="button" class="st-t" data-v=
 
 async function openSt(g, reload) {
   const same = ST.g === g && !$('#stView').hidden, n = ++ST.open;
-  if (ST.dirty) await stSave();
   if (SH.dirty) await shSave();
   const d = await api.call('st:get', g);
-  if (n !== ST.open || (reload && ($('#stView').hidden || ST.g !== g || ST.dirty || SH.dirty))) return;   // уже пішли звідси або правлять далі
+  if (n !== ST.open || (reload && ($('#stView').hidden || ST.g !== g || SH.dirty))) return;   // уже пішли звідси або правлять далі
   if (!d || !d.ok) return toast(tr('Не вдалося відкрити'), 'bad');
-  ST.g = g; ST.d = d; ST.dirty = false;
-  ST.items = d.film ? d.film.items.map((x) => ({ ...x })) : [];
+  ST.g = g; ST.d = d;
   SH.items = d.shorts.map((x) => ({ ...x })); SH.dirty = false;
   $('#stTitle').textContent = $('#stTitle').title = d.name;
   $('#stLang').value = d.lang;
-  if (!same) {
-    $('#stMinutes').value = (d.film && d.film.minutes) || S.settings.stMinutes || 10;
-    $('#stWish').value = (d.film && d.film.wish) || ''; $('#stQ').value = '';
-    $('#shCount').value = S.settings.stShortN || 5; $('#shWish').value = '';
-  }
-  $('#stRefine').checked = S.settings.stRefine !== false; $('#stQuality').value = S.settings.stQuality || '720';
-  $('#shRefine').checked = S.settings.stRefine !== false; $('#shLayout').value = S.settings.stShortLayout || 'mid';
+  if (!same) $('#stQ').value = '';
   $('#stView').hidden = false;
-  const top = $('#stFilm').scrollTop, shTop = $('#stShorts').scrollTop;
+  const top = $('#stStory').scrollTop;
   if (!same) stTab(d.story ? 'story' : 'videos');
   renderEvs(); sagaTools();
-  renderStTask(d.state); renderStory(); renderFilm(); renderShorts(); renderChat(); renderBy();
+  renderStTask(d.state); renderStory(); shTotal(); renderChat(); renderBy();
   if (!same) shBuf();
   if (!same && S.settings.stTextBy === 'claude') agentCheck();
-  if (same) { $('#stFilm').scrollTop = top; $('#stShorts').scrollTop = shTop; }
+  if (same) $('#stStory').scrollTop = top;
 }
 function stTab(t) {
   ST.tab = t;
@@ -1693,8 +1784,8 @@ function renderStTask(s) {
   $('#stTask').hidden = !busy;
   $('#stErr').hidden = busy || !(s && s.error); $('#stErr').textContent = (s && s.error) || '';
   if (busy) { $('#stTaskText').textContent = stTaskText(s); $('#stBar').style.width = (s.total ? Math.round(s.done / s.total * 100) : 3) + '%'; }
-  for (const b of ['#stBuild', '#stPlan', '#stRender', '#stMore', '#shMake', '#shAll', '#shPub']) $(b).disabled = busy || (['#stPlan', '#shMake'].includes(b) && !ST.d.story);
-  $('#stFilm').inert = $('#stShorts').inert = busy;
+  $('#stBuild').disabled = busy;
+  $('#stStory').classList.toggle('busy', busy);   // читати й дивитись можна, а кнопки Shorts чекають
 }
 api.on('story', (s) => {
   const c = ST.cards.find((x) => x.group === s.group); if (c) { c.state = s; if (!$('#evView').hidden) renderStCards(); }
@@ -1723,28 +1814,35 @@ $('#stVideo').addEventListener('timeupdate', () => { const v = $('#stVideo'); if
 $('#stVideo').addEventListener('seeking', () => { const v = $('#stVideo'); if (ST.playing && v.currentTime > ST.playing.end + 1) ST.playing = null; });
 $('#stView').addEventListener('click', (e) => { const b = e.target.closest('.st-t'); if (b) stPlay(b.dataset.v, Number(b.dataset.ms)); });
 $('#stBack').addEventListener('click', () => {
-  stSave(); shSave(); ST.seq++; ST.open++;
+  shSave(); ST.seq++; ST.open++;
   const v = $('#stVideo'); v.pause(); v.removeAttribute('src'); v.dataset.src = ''; v.load(); ST.playing = null;
   $('#stNow').hidden = true; $('#stHint').hidden = false; $('#stView').hidden = true; loadStCards();
 });
 $('#stStop').addEventListener('click', () => api.call('st:stop', ST.g));
 
+// хроніка відстала: є нові чи змінені журнали або вибрано іншу мову
+const stStale = (d) => !!d.fresh || d.story.lang !== $('#stLang').value;
+// наскільки Short збігається з моментом: точний час важливіший за будь-яке перекриття; 0 - інший момент
+const shMatch = (h, x) => { const [a, b] = x.at_ms || [x.start_ms, x.end_ms], c = Math.min(h.end_ms, b) - Math.max(h.start_ms, a); return h.video !== x.video || c <= 0 || c * 2 < Math.min(h.end_ms - h.start_ms, b - a) ? 0 : a === h.start_ms && b === h.end_ms ? Infinity : c / (Math.max(h.end_ms, b) - Math.min(h.start_ms, a)); };
 function renderStory() {
   const d = ST.d, st = d.story, box = $('#stStory');
-  $('#stBuild').textContent = !st ? tr('Скласти хроніку') : tr('Оновити хроніку');
-  $('#stBuild').className = !st || d.fresh ? 'primary' : 'ghost';
+  $('#stBuild').textContent = !st ? tr('Скласти хроніку') : stStale(d) ? tr('Оновити хроніку') : tr('Переписати хроніку');
+  $('#stBuild').className = !st || stStale(d) ? 'primary' : 'ghost';
   $('#stFresh').textContent = [st && d.fresh ? tr('нових або змінених відео: {n}', { n: d.fresh }) : null, d.waiting.length ? tr('ще не розпізнано: {n}', { n: d.waiting.length }) : null].filter(Boolean).join(', ');
   if (!st) {
-    box.innerHTML = `<div class="ev-empty">${esc(tr('Модель прочитає журнали всіх розпізнаних відео ({n}) і складе одну історію: розділи, як ріс персонаж, моменти на волосині, найкращі сцени для ролика.', { n: d.ready.length }) + ' ' + (S.settings.stTextBy === 'claude' ? tr('Пише Claude за вашою підпискою: окремо платити не треба, але це витрачає її ліміт.') : tr('Коштує ≈ $0.2 за відео; вже прочитані вдруге не оплачуються.')))}</div>`;
+    box.innerHTML = `<div class="ev-empty">${esc(tr('Модель прочитає журнали всіх розпізнаних відео ({n}) і складе одну історію: розділи, як ріс персонаж, моменти на волосині, найкращі сцени для Shorts.', { n: d.ready.length }) + ' ' + (S.settings.stTextBy === 'claude' ? tr('Пише Claude за вашою підпискою: окремо платити не треба, але це витрачає її ліміт.') : tr('Коштує ≈ $0.2 за відео; вже прочитані вдруге не оплачуються.')))}</div>`;
     return;
   }
   const o = st.overall, hl = new Map(st.digests.flatMap((x) => x.highlights.map((h) => [h.hid, h]))), close = st.digests.flatMap((x) => x.close_calls);
+  // Short належить тому моменту, з якого зроблений; після оновлення хроніки номери моментів інші, тож звіряємо за часом
+  const best = o.top.map((k) => hl.get(k)).filter(Boolean), own = new Map(SH.items.map((x) => { const h = best.map((y) => [shMatch(y, x), y]).filter(([k]) => k).sort((p, q) => q[0] - p[0])[0]; return [x.uid, h ? h[1].hid : null]; })), rest = SH.items.filter((x) => !own.get(x.uid));
   const moment = (h) => { const f = stFrame(h.video, h.frame); return `<button type="button" class="ev-ev st-t" data-v="${esc(h.video)}" data-ms="${h.start_ms}">${f ? `<img loading="lazy" src="${esc(f)}" alt="">` : '<span></span>'}<span><span class="tm">${stTime(h.start_ms)}</span> <span class="loc">${esc(h.video)}</span><div class="sum">${esc(h.title || h.text)}</div>${h.why ? `<div class="meta">${esc(h.why)}</div>` : ''}</span></button>`; };
   const paras = (s) => s.split(/\n+/).map((p) => `<p>${esc(p)}</p>`).join('');
   box.innerHTML = `<p class="st-log">${esc(o.logline)}</p>
     ${o.parts.map((p) => `<h3>${esc(p.title)}</h3>${paras(p.text)}`).join('')}
     ${o.now ? `<h3>${tr('Де ви зараз')}</h3>${paras(o.now)}` : ''}
-    ${o.top.length ? `<h3>${tr('Найкращі моменти')}</h3><div class="st-list">${o.top.map((k) => hl.get(k)).filter(Boolean).map(moment).join('')}</div>` : ''}
+    ${best.length ? `<h3>${tr('Найкращі моменти')}</h3><p class="st-tip">${esc(tr('Натисніть «Зробити Short»: програма виріже момент, зробить його вертикальним і напише назву, опис та хештеги.') + (d.todo.mode === 'openrouter' ? ' ' + tr('Один Short коштує ≈ $0.05.') : ''))}</p><div class="st-list">${best.map((h) => { const mine = SH.items.filter((x) => own.get(x.uid) === h.hid); return `<div class="st-mom">${moment(h)}${mine.length ? '' : `<button type="button" class="ghost" data-short="${esc(h.hid)}">${tr('Зробити Short')}</button>`}${mine.map(shCard).join('')}</div>`; }).join('')}</div>` : ''}
+    ${rest.length ? `<h3>${tr('Інші Shorts')}</h3>${rest.map(shCard).join('')}` : ''}
     ${close.length ? `<h3>${tr('На волосині')}</h3><div class="st-list">${close.map(moment).join('')}</div>` : ''}
     ${o.progress.length ? `<h3>${tr('Як ріс персонаж')}</h3><ul>${o.progress.map((p) => `<li>${stJump(p.video, 0, p.video)} ${esc(p.text)}</li>`).join('')}</ul>` : ''}
     <h3>${tr('Розділи')}</h3>${st.digests.map((x) => `<details${st.digests.length < 3 ? ' open' : ''}><summary>${esc(x.id)}: ${esc(x.title)}</summary>${x.chapters.map((c) => `<div class="st-ch">${stJump(c.video, c.start_ms)} <b>${esc(c.title)}</b>${c.location ? ` <span class="loc">${esc(c.location)}</span>` : ''}<p>${esc(c.summary)}</p></div>`).join('')}</details>`).join('')}`;
@@ -1791,121 +1889,22 @@ $('#stAgentGo').addEventListener('click', async () => {
   agentWatch();
 });
 $('#stBuild').addEventListener('click', async () => {
-  const g = ST.g, r = await api.call('st:build', g);
+  const g = ST.g, d = ST.d, again = !!d.story && !stStale(d);
+  if (again && !confirm(tr('Нових відео немає. Переписати хроніку заново? Модель ще раз прочитає всі журнали: {n}.', { n: d.ready.length }) + ' ' + (S.settings.stTextBy === 'claude' ? tr('Це витратить частину ліміту вашої підписки Claude.') : d.todo.mode === 'server' ? '' : tr('Це коштуватиме ≈ ${c}.', { c: (d.ready.length * 0.2).toFixed(1) })))) return;
+  await shSave();
+  const r = await api.call('st:build', g, again);
   if (!r.ok && r.message) toast(r.message, 'bad');
   if (r.ok) toast(tr('Хроніка готова.'), 'ok');
   await stReload(g); agentAuth(r);
 });
-$('#stLang').addEventListener('change', (e) => saveSetting({ stLang: e.target.value }));
+$('#stLang').addEventListener('change', async (e) => { await saveSetting({ stLang: e.target.value }); if (ST.d) renderStory(); });
 
-// сценарій: порядок, межі, підписи можна правити; вимкнений кліп лишається в списку
-const stMs = (x) => (x.off ? 0 : x.type === 'title' ? x.ms : x.end_ms - x.start_ms);
-function renderFilm() {
-  const f = ST.d.film, box = $('#stFilm');
-  $('#stFoot').hidden = !f;
-  $('#stPlan').textContent = f ? tr('Скласти заново') : tr('Скласти сценарій');
-  $('#stPlan').className = f ? 'ghost' : 'primary';
-  if (!f) {
-    box.innerHTML = `<div class="ev-empty">${esc(ST.d.story ? tr('Модель вибере найсильніші моменти з усіх відео і складе сценарій: які кліпи, в якому порядку, з підписами й текстом за кадром. Далі програма сама виріже їх з оригіналів і склеїть чорновий ролик.') : tr('Спершу складіть хроніку: сценарій пишеться за нею.'))}</div>`;
-    return;
-  }
-  const films = ST.d.films.slice(0, 5).map((x, i) => `<div class="st-film-row"><button type="button" class="${i ? 'link' : 'ghost'}" data-film="${esc(x.url)}">▶ ${tr('Ролик {n}', { n: x.n })}</button> <span class="loc">${fmtSize(x.size)}</span> <button type="button" class="link" data-show="${esc(x.file)}">${tr('Показати у папці')}</button></div>`).join('');
-  box.innerHTML = `${films ? `<div class="st-films">${films}</div>` : ''}<div class="st-fhead"><h3>${esc(f.title)}</h3><p>${esc(f.description)}</p>
-      <button type="button" class="link" data-exp="xml">${tr('Файл для DaVinci Resolve / Premiere')}</button> <button type="button" class="link" data-exp="md">${tr('Сценарій з текстом за кадром')}</button></div>
-    <div class="st-items">${ST.items.map((x, k) => {
-    const head = `<label class="st-on" title="${esc(tr('Брати в ролик'))}"><input type="checkbox" data-on${x.off ? '' : ' checked'}></label>`;
-    const move = `<span class="st-mv"><button type="button" data-up aria-label="${esc(tr('Вище'))}">▲</button><button type="button" data-down aria-label="${esc(tr('Нижче'))}">▼</button></span>`;
-    if (x.type === 'title') return `<div class="st-it st-title${x.off ? ' off' : ''}" data-k="${k}">${head}<div class="st-ib"><input data-f="text" value="${esc(x.text)}" maxlength="80" aria-label="${esc(tr('Заставка'))}"><input data-f="sub" value="${esc(x.sub)}" maxlength="120" aria-label="${esc(tr('Другий рядок заставки'))}"></div>${move}</div>`;
-    const fr = stFrame(x.video, x.frame);
-    return `<div class="st-it${x.off ? ' off' : ''}" data-k="${k}">${head}<button type="button" class="st-th" data-play title="${esc(tr('Переглянути кліп'))}">${fr ? `<img loading="lazy" src="${esc(fr)}" alt="">` : '▶'}<i>${Math.round((x.end_ms - x.start_ms) / 1000)} ${tr('с')}</i></button>
-      <div class="st-ib"><div class="st-nm">${esc(x.name)}${x.hook ? ` <em>${tr('тизер')}</em>` : ''}</div>
-        <div class="st-cut"><span class="loc">${esc(x.video)}</span> <button type="button" data-n="s-">−</button><span class="tm">${stTime(x.start_ms)}</span><button type="button" data-n="s+">+</button> – <button type="button" data-n="e-">−</button><span class="tm">${stTime(x.end_ms)}</span><button type="button" data-n="e+">+</button></div>
-        <input data-f="caption" value="${esc(x.caption)}" maxlength="90" placeholder="${esc(tr('Підпис на екрані (можна без нього)'))}">
-        ${x.note ? `<div class="meta">${esc(tr('Модель вимкнула: {t}', { t: x.note }))}</div>` : ''}${x.voice ? `<div class="st-voice">${esc(x.voice)}</div>` : ''}</div>${move}</div>`;
-  }).join('')}</div>`;
-  stTotal();
-}
-function stTotal() {
-  const n = ST.items.filter((x) => x.type === 'clip' && !x.off).length, ms = ST.items.reduce((s, x) => s + stMs(x), 0);
-  // уточнення меж перервали (зупинка, гроші, мережа) - можна доробити решту
-  const left = ST.items.filter((x) => x.type === 'clip' && !x.off && !x.refined).length, some = ST.items.some((x) => x.refined);
-  $('#stMore').hidden = !(left && (some || S.settings.stRefine !== false)); $('#stMore').textContent = tr('Доуточнити межі: {n}', { n: left });
-  $('#stTotal').textContent = tr('{n} кліпів, {t}', { n, t: fmtTime(Math.round(ms / 1000)) });
-}
-const stEdit = () => ({ items: ST.items.map((x) => (x.type === 'title' ? { uid: x.uid, text: x.text, sub: x.sub, off: !!x.off } : { uid: x.uid, start_ms: x.start_ms, end_ms: x.end_ms, caption: x.caption, off: !!x.off })) });
-// зберігаємо лише на диск: те, що на екрані, не перемальовуємо - користувач може правити далі
-async function stSave() {
-  clearTimeout(ST.saveT);
-  if (!ST.dirty || !ST.d.film) return;
-  ST.dirty = false;
-  const g = ST.g, r = await api.call('st:save-film', g, stEdit()).catch(() => null);
-  if ((r && r.ok) || ST.g !== g || $('#stView').hidden) return;
-  if (!ST.saveBad) { ST.saveBad = true; toast(tr('Не вдалося зберегти правки. Пробую ще раз…'), 'bad'); setTimeout(() => { ST.saveBad = false; }, 15000); }
-  ST.dirty = true; clearTimeout(ST.saveT); ST.saveT = setTimeout(stSave, 3000);
-}
-function stTouch() { ST.dirty = true; clearTimeout(ST.saveT); ST.saveT = setTimeout(stSave, 800); stTotal(); }
-$('#stFilm').addEventListener('click', async (e) => {
-  const film = e.target.closest('[data-film]'), show = e.target.closest('[data-show]'), exp = e.target.closest('[data-exp]');
-  if (film) return stPlayFilm(film.dataset.film);
-  if (show) return api.call('st:open', ST.g, show.dataset.show);
-  if (exp) { await stSave(); const r = await api.call('st:export', ST.g, exp.dataset.exp); if (r.ok) toast(tr('Збережено: {f}', { f: r.path }), 'ok'); else if (r.message) toast(r.message, 'bad'); return; }
-  const row = e.target.closest('.st-it'); if (!row) return;
-  const k = Number(row.dataset.k), x = ST.items[k];
-  if (e.target.closest('[data-play]')) return stPlay(x.video, x.start_ms, x.end_ms, x.name);
-  const nb = e.target.closest('[data-n]');
-  if (nb) {   // межі кліпу: по секунді; одразу показуємо, що вийшло
-    const [side, dir] = nb.dataset.n, dd = dir === '+' ? 1000 : -1000;
-    if (side === 's') x.start_ms = Math.max(0, Math.min(x.end_ms - 1000, x.start_ms + dd)); else x.end_ms = Math.max(x.start_ms + 1000, x.end_ms + dd);
-    const tm = row.querySelectorAll('.tm'); tm[0].textContent = stTime(x.start_ms); tm[1].textContent = stTime(x.end_ms);
-    row.querySelector('.st-th i').textContent = `${Math.round((x.end_ms - x.start_ms) / 1000)} ${tr('с')}`;
-    stTouch();
-    return side === 's' ? stPlay(x.video, x.start_ms, x.end_ms, x.name) : stPlay(x.video, Math.max(x.start_ms, x.end_ms - 2500), x.end_ms, x.name);
-  }
-  const up = e.target.closest('[data-up]'), down = e.target.closest('[data-down]');
-  if (up || down) {
-    const t = up ? k - 1 : k + 1;
-    if (t < 0 || t >= ST.items.length) return;
-    [ST.items[k], ST.items[t]] = [ST.items[t], ST.items[k]];
-    const box = $('#stFilm'), top = box.scrollTop; renderFilm(); box.scrollTop = top; stTouch();
-  }
-});
-$('#stFilm').addEventListener('input', (e) => {
-  const row = e.target.closest('.st-it'); if (!row) return;
-  const x = ST.items[Number(row.dataset.k)];
-  if (e.target.matches('[data-on]')) { x.off = !e.target.checked; row.classList.toggle('off', x.off); } else if (e.target.dataset.f) x[e.target.dataset.f] = e.target.value; else return;
-  stTouch();
-});
 function stPlayFilm(url) {
   const v = $('#stVideo'); ST.seq++;
   $('#stHint').hidden = true; ST.playing = null; $('#stNow').hidden = true;
   if (v.dataset.src !== url) { v.dataset.src = url; v.src = url; } else v.currentTime = 0;
   v.play().catch(() => {});
 }
-$('#stPlan').addEventListener('click', async () => {
-  if (ST.d.film && !confirm(tr('Скласти новий сценарій? Поточний, разом з вашими правками, буде замінено.'))) return;
-  clearTimeout(ST.saveT); ST.dirty = false;
-  const minutes = Math.max(1, Math.min(60, Math.round(Number($('#stMinutes').value)) || 10));
-  await saveSetting({ stMinutes: minutes });
-  const g = ST.g, r = await api.call('st:plan', g, { minutes, wish: $('#stWish').value });
-  if (!r.ok && r.message) toast(r.message, 'bad');
-  if (r.ok) toast(tr('Сценарій готовий.'), 'ok');
-  await stReload(g); agentAuth(r);
-});
-$('#stMore').addEventListener('click', async () => {
-  clearTimeout(ST.saveT); ST.dirty = false;
-  const g = ST.g, r = await api.call('st:refine', g, stEdit());
-  if (!r.ok && r.message) toast(r.message, 'bad');
-  stReload(g);
-});
-for (const b of ['#stRefine', '#shRefine']) $(b).addEventListener('change', (e) => { $('#stRefine').checked = $('#shRefine').checked = e.target.checked; saveSetting({ stRefine: e.target.checked }); });
-$('#stQuality').addEventListener('change', (e) => saveSetting({ stQuality: e.target.value }));
-$('#stRender').addEventListener('click', async () => {
-  clearTimeout(ST.saveT); ST.dirty = false;
-  const g = ST.g, r = await api.call('st:render', g, { edit: stEdit(), quality: $('#stQuality').value });
-  if (!r.ok && r.message) toast(r.message, 'bad');
-  await stReload(g);
-  if (r.ok) { toast(tr('Ролик готовий.'), 'ok'); if (ST.g === g && !$('#stView').hidden && ST.d.films[0]) { stTab('film'); $('#stFilm').scrollTop = 0; stPlayFilm(ST.d.films[0].url); } }
-});
 
 // ---------------- Shorts: картка на кожен - відео, текст на екрані, назва, опис, хештеги, залив
 const SH = { items: [], dirty: false, saveT: null, buf: null, chans: null };
@@ -1940,26 +1939,15 @@ function shCard(x) {
       ${shPost(x)}
     </div></div>`;
 }
-function renderShorts() {
-  const box = $('#stShorts');
-  $('#shMake').textContent = SH.items.length ? tr('Зробити ще') : tr('Зробити Shorts');
-  if (!SH.items.length) box.innerHTML = `<div class="ev-empty">${esc(ST.d.story ? tr('Модель вибере з хроніки моменти, які цікаві самі по собі, напише назву, опис і хештеги. Програма зробить з них вертикальні відео з текстом. Перегляньте, поправте що треба й опублікуйте на YouTube одним кліком.') : tr('Спершу складіть хроніку: Shorts робляться з її моментів.'))}</div>`;
-  else box.innerHTML = SH.items.map(shCard).join('');
-  shTotal();
-}
+// канал для публікації: видно, коли його підключено і є що публікувати
 function shTotal() {
-  const n = SH.items.filter((x) => !x.fresh && !x.off).length;
-  $('#shFoot').hidden = !SH.items.length;
-  $('#shTotal').textContent = tr('Shorts: {n}, опубліковано: {k}', { n: SH.items.length, k: SH.items.filter((x) => x.post && x.post.state === 'sent').length });
-  $('#shAll').hidden = !n; $('#shAll').textContent = tr('Зібрати всі: {n}', { n });
-  const on = !!(SH.buf && SH.buf.connected), out = SH.items.filter((x) => !shOut(x) && !x.off).length;
-  $('#shPub').hidden = !on || !out; $('#shPub').textContent = tr('Опублікувати всі: {n}', { n: out });
-  $('#shConn').hidden = !SH.buf || on || !SH.items.length; $('#shChanBox').hidden = !on;
-  if (on) {
-    const c = SH.buf.channel, list = SH.chans && SH.chans.length ? SH.chans : [c];
-    $('#shChan').innerHTML = list.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join(''); $('#shChan').value = c.id;
-    $('#shPriv').value = S.settings.stShortPrivacy || 'public';
-  }
+  const on = !!(SH.buf && SH.buf.connected);
+  if (on) $('#shConn').hidden = true;
+  $('#shFoot').hidden = !on || !SH.items.length;
+  if (!on) return;
+  const c = SH.buf.channel, list = SH.chans && SH.chans.length ? SH.chans : [c];
+  $('#shChan').innerHTML = list.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join(''); $('#shChan').value = c.id;
+  $('#shPriv').value = S.settings.stShortPrivacy || 'public';
 }
 async function shBuf() { SH.buf = await api.call('buf:state').catch(() => null); shTotal(); }
 $('#shConnect').addEventListener('click', async () => {
@@ -1979,15 +1967,11 @@ async function shPublish(uids) {
   if (r.warn) toast(r.warn, 'bad');
   if (r.ok && r.published) toast(tr('Відправлено на YouTube: {n}. Посилання зʼявиться тут за кілька хвилин.', { n: r.published }), 'ok');
 }
-$('#shPub').addEventListener('click', () => {
-  const list = SH.items.filter((x) => !shOut(x) && !x.off);
-  if (confirm(tr('Опублікувати на каналі «{c}» відео: {n}?', { c: SH.buf.channel.name, n: list.length }))) shPublish(list.map((x) => x.uid));
-});
 // Buffer відповів, чим скінчилось: міняємо лише рядок стану, щоб не збити правки
 api.on('short-post', ({ group, uid, post }) => {
   const x = ST.g === group && SH.items.find((y) => y.uid === uid); if (!x) return;
   x.post = post;
-  const row = $$('#stShorts .sh-it').find((r) => r.dataset.u === uid); if (!row) return;
+  const row = $$('#stStory .sh-it').find((r) => r.dataset.u === uid); if (!row) return;
   const old = row.querySelector('[data-post]'), b = row.querySelector('[data-pub]');
   if (old) old.outerHTML = shPost(x); else row.querySelector('.sh-act').insertAdjacentHTML('afterend', shPost(x));
   b.disabled = post.state === 'sending'; b.className = shOut(x) ? 'ghost' : 'primary'; b.textContent = shOut(x) ? tr('Опублікувати ще раз') : tr('Опублікувати');
@@ -2013,25 +1997,21 @@ async function shRun(ch, ...a) {   // завдання з правками: сп
   await stReload(g); agentAuth(r);
   return r;
 }
-$('#shMake').addEventListener('click', async () => {
-  const count = Math.max(1, Math.min(15, Math.round(Number($('#shCount').value)) || 5));
-  await saveSetting({ stShortN: count });
-  const r = await shRun('st:shorts', { count, wish: $('#shWish').value, edit: shEdit() });
-  if (!r.ok) return;
-  toast(tr('Shorts готові: {n}', { n: r.added }), 'ok');
+$('#stStory').addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-short]'); if (!b || (ST.d.state && ST.d.state.busy)) return;
+  b.disabled = true; b.textContent = tr('Роблю Short…');
+  const r = await shRun('st:short-make', b.dataset.short);
+  if (r.ok) toast(tr('Short готовий. Перегляньте його й натисніть «Опублікувати».'), 'ok'); else if (b.isConnected) { b.disabled = false; b.textContent = tr('Зробити Short'); }
   if (r.warn) toast(r.warn, 'bad');
-  $('#stShorts').scrollTop = 0;
 });
-$('#shAll').addEventListener('click', () => shRun('st:shorts-render', shEdit()));
-$('#shLayout').addEventListener('change', (e) => saveSetting({ stShortLayout: e.target.value }));
-$('#stShorts').addEventListener('input', (e) => {
+$('#stStory').addEventListener('input', (e) => {
   const [row, x] = shRow(e), f = e.target.dataset.f; if (!x || !f) return;
   x[f] = e.target.value;
   if (f === 'caption' || f === 'layout') shStale(row, x);
   shTouch();
 });
-$('#stShorts').addEventListener('click', async (e) => {
-  const [row, x] = shRow(e); if (!x) return;
+$('#stStory').addEventListener('click', async (e) => {
+  const [row, x] = shRow(e); if (!x || (ST.d.state && ST.d.state.busy)) return;
   const hit = (a) => e.target.closest(`[data-${a}]`);
   if (hit('play')) return x.url && x.fresh ? stPlayFilm(x.url) : stPlay(x.video, x.start_ms, x.end_ms, x.name);
   const nb = hit('n');
