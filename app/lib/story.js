@@ -307,7 +307,7 @@ async function refineItem(o, x, source, duration, dir) {
   let s = clamp(a + r.s, a, b - MIN_CLIP), e = clamp(a + r.e, s + MIN_CLIP, b);
   if (e - s > want * 1.8) e = s + Math.round(want * 1.8);
   // тизер на початку - короткий, навіть якщо сама сцена довга
-  return { ...x, start_ms: Math.round(s), end_ms: Math.round(e), refined: true, ...(r.caption != null ? { caption: r.caption } : {}), ...(r.good ? {} : { off: true, note: r.reason }) };
+  return { ...x, start_ms: Math.round(s), end_ms: Math.round(e), refined: true, ...(r.caption != null && (r.caption || !x.keepCaption) ? { caption: r.caption } : {}), ...(r.good ? {} : { off: true, note: r.reason }) };
 }
 // sources: Map(video -> шлях); durations: Map(video -> мс)
 async function refine(o, film, sources, durations, onItem) {
@@ -550,4 +550,5 @@ async function chat(o, story, events, history, question) {
 }
 
 module.exports = { build, plan, refine, render, fcpXml, scriptMd, chat, applyEdits, stdFps, groupOf, byOrder, eventsHash, journal, filmMs, itemMs, tc,
-  cleanDigest, cleanOverall, cleanFilm, cleanAnswer, index, windowOf, assFile, fileUrl, probeSource };
+  cleanDigest, cleanOverall, cleanFilm, cleanAnswer, index, windowOf, assFile, fileUrl, probeSource,
+  _: { str, text, clamp, sha, uid, langName, metered, zero, assText, assTime } };

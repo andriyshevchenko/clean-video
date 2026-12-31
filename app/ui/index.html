@@ -159,6 +159,12 @@
     <button class="ghost" id="evImport">Відкрити events.json…</button>
     <button class="ghost" id="evExport">Експорт у Markdown</button>
   </div>
+  <div class="ev-logs" id="evLogs" hidden>
+    <label>Журнал <select id="evLog"></select></label>
+    <button class="ghost" id="evMain" type="button" title="З основного журналу складаються хроніка, ролик і Shorts">Зробити основним</button>
+    <button class="link" id="evLogSave" type="button">Зберегти копію…</button>
+    <button class="link" id="evLogDel" type="button">Видалити журнал</button>
+  </div>
   <div class="ev-body">
     <div class="ev-video"><video id="evVideo" controls preload="metadata"></video></div>
     <div class="ev-side">
@@ -182,6 +188,7 @@
     <div class="seg" id="stTabs" role="radiogroup" aria-label="Проходження">
       <button type="button" role="radio" data-v="story">Хроніка</button>
       <button type="button" role="radio" data-v="film">Ролик</button>
+      <button type="button" role="radio" data-v="shorts" translate="no">Shorts</button>
       <button type="button" role="radio" data-v="chat">Розмова</button>
     </div>
   </div>
@@ -220,6 +227,26 @@
           <select id="stQuality" aria-label="Якість ролика"><option value="720">720p, чернетка</option><option value="1080">1080p</option></select>
           <button class="primary" id="stRender" type="button">Зібрати ролик</button>
         </div>
+      </div>
+      <div class="st-pane" data-p="shorts" hidden>
+        <div class="st-tools st-film-tools">
+          <label>Скільки <input id="shCount" type="number" min="1" max="15"></label>
+          <input id="shWish" type="text" spellcheck="false" placeholder="Побажання: бої, втечі, кумедні баги…" aria-label="Побажання до Shorts">
+          <button class="primary" id="shMake" type="button">Зробити Shorts</button>
+          <select id="shLayout" aria-label="Кадр для нових Shorts"><option value="mid">Крупно, фон розмитий</option><option value="fit">Весь кадр, фон розмитий</option><option value="fill">На весь екран, краї обрізано</option></select>
+          <label class="switch"><input type="checkbox" id="shRefine"><span></span>Точні межі: модель передивиться кожен (≈ $0.03 за кліп)</label>
+        </div>
+        <div class="sh-conn" id="shConn" hidden>
+          <b>Публікація на YouTube одним кліком: підключіть канал один раз</b>
+          <ol><li>Відкрийте <button class="link" data-href="https://publish.buffer.com/settings/channels">Buffer</button> (безплатно) і додайте там свій канал YouTube.</li>
+          <li>Створіть <button class="link" data-href="https://publish.buffer.com/settings/api">ключ API</button> з усіма дозволами і вставте його сюди:</li></ol>
+          <div class="row"><input id="shKey" type="password" spellcheck="false" aria-label="Ключ Buffer"><button class="primary" id="shConnect" type="button">Підключити</button></div>
+          <small id="shConnSt">Clean Video не отримує доступу до вашого акаунта Google: публікує Buffer.</small>
+        </div>
+        <div class="st-scroll" id="stShorts"></div>
+        <div class="st-foot sh-foot" id="shFoot" hidden><span id="shTotal"></span><span class="grow"></span>
+          <span id="shChanBox" hidden><select id="shChan" aria-label="Канал YouTube"></select> <select id="shPriv" aria-label="Хто бачить відео"><option value="public">Видно всім</option><option value="unlisted">За посиланням</option><option value="private">Лише мені</option></select> <button class="link" id="shOff" type="button">Відключити</button></span>
+          <button class="ghost" id="shAll" type="button"></button><button class="primary" id="shPub" type="button"></button></div>
       </div>
       <div class="st-pane" data-p="chat" hidden>
         <div class="st-scroll st-chat" id="stChat" aria-live="polite"></div>

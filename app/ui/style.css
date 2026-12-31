@@ -480,7 +480,7 @@ input[type="range"] { accent-color: var(--amber); width: 100%; }
 .ev-card .chan-top b { font-family: var(--display); }
 .ev-card small { color: var(--text-3); }
 .ev-body { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) 420px; min-height: 0; }
-.ev-video { display: grid; place-items: center; background: #000; min-height: 0; }
+.ev-video { display: grid; grid-template-rows: minmax(0, 1fr); place-items: center; background: #000; min-height: 0; }
 .ev-video video { width: 100%; height: 100%; max-height: calc(100vh - var(--tb) - 64px); object-fit: contain; }
 .ev-side { display: flex; flex-direction: column; min-height: 0; border-left: 1px solid rgba(255,255,255,.06); }
 .ev-filters { padding: 12px 14px; display: grid; gap: 8px; border-bottom: 1px solid rgba(255,255,255,.06); }
@@ -574,3 +574,19 @@ input[type="range"] { accent-color: var(--amber); width: 100%; }
 .st-agent { display: flex; align-items: center; gap: 12px; padding: 12px 24px; background: var(--amber-soft); font-size: 13.5px; line-height: 1.5; }
 .st-agent[hidden] { display: none; } .st-agent .primary { min-height: 34px; padding: 0 16px; font-size: 13px; flex: none; } .st-agent .ghost, .st-agent .link { flex: none; }
 #stView .detail-head h2 { max-width: 34vw; }
+
+.sh-it { display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: 14px; padding: 16px 0; border-top: 1px solid rgba(255,255,255,.06); align-items: start; }
+.sh-it:first-child { border-top: 0; padding-top: 0; }
+.sh-it.done .sh-th { opacity: .5; }
+.sh-th { height: 199px; border-radius: 10px; }
+.sh-it label { display: grid; gap: 4px; font-size: 12px; color: var(--text-3); }
+.sh-it input, .sh-it textarea, .sh-act select, #shLayout { background: var(--ink-2); border: 1px solid var(--line); border-radius: 8px; color: var(--text); padding: 7px 9px; font: inherit; font-size: 13px; width: 100%; }
+.sh-it textarea { resize: vertical; line-height: 1.45; } .sh-it [data-f=title] { font-weight: 600; }
+.sh-top, .sh-act { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 12.5px; }
+.sh-act { margin-top: 4px; } .sh-act select, #shLayout { width: auto; } .sh-act .primary, .sh-act .ghost { min-height: 32px; padding: 0 14px; font-size: 13px; }
+.sh-conn { background: var(--amber-soft); padding: 12px 18px; font-size: 13.5px; line-height: 1.5; } .sh-conn[hidden] { display: none; }
+.sh-conn ol { margin: 6px 0 10px; padding-left: 20px; } .sh-conn .row { display: flex; gap: 10px; } .sh-conn small { display: block; margin-top: 8px; color: var(--text-3); font-size: 12px; } .sh-conn small.bad { color: var(--red); }
+.sh-conn input { flex: 1; min-width: 0; background: var(--ink-2); border: 1px solid var(--line); border-radius: 8px; color: var(--text); padding: 7px 9px; font: inherit; font-size: 13px; } .sh-conn .primary { min-height: 34px; padding: 0 16px; font-size: 13px; }
+.sh-foot { flex-wrap: wrap; } .sh-post { font-size: 13px; color: var(--text-2); } .sh-post.ok { color: var(--green, #6fcf97); } .sh-post.bad { color: var(--red); } .sh-post:empty { display: none; }
+.ev-logs { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; padding: 10px 24px; border-bottom: 1px solid rgba(255,255,255,.06); font-size: 13px; color: var(--text-2); } .ev-logs[hidden] { display: none; }
+.ev-logs select { background: var(--ink-2); border: 1px solid var(--line); border-radius: 8px; color: var(--text); padding: 6px 8px; font: inherit; font-size: 13px; margin-left: 6px; max-width: 46vw; }

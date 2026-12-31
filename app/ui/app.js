@@ -1202,7 +1202,7 @@ const evStatus = (e) => {
   }
   if (e.status === 'recognizing') {
     if (e.wait) return tr('Сервіс розпізнавання не відповідає. Повторю за {s} с', { s: Math.max(0, Math.round((e.wait.until - Date.now()) / 1000)) });
-    return p && p.total ? tr('Розпізнаю події: {a} хв з {b}', { a: p.done, b: p.total }) : tr('Розпізнаю події…');
+    return (p && p.total ? tr('Розпізнаю події: {a} хв з {b}', { a: p.done, b: p.total }) : tr('Розпізнаю події…')) + ((e.logs || []).length && e.recModel ? ' (' + e.recModel.split('/').pop() + ')' : '');
   }
   if (e.status === 'recognized') return tr('Журнал готовий') + (e.aiFailed ? ' ' + tr('(не розпізнано хвилин: {n}, натисніть «Дорозпізнати»)', { n: e.aiFailed }) : '') + (e.upload && e.upload.at && !(e.aiAt > e.upload.at) ? ', ' + tr('завантажено на Hugging Face') : '');
   if (e.status === 'extracted') return tr('Кадри готові') + (e.upload ? ' ' + tr('(не завантажено: немає токена чи датасету)') : '');
@@ -1219,15 +1219,16 @@ function renderEvs() {
     const pct = e.status === 'uploading' && u.total ? Math.round((u.sent || 0) / u.total * 100) : p && p.total ? Math.round(p.done / p.total * 100) : ['extracted', 'uploaded', 'recognized'].includes(e.status) ? 100 : 0;
     const meta = [e.source.split(/[\\/]/).pop(), e.duration ? fmtTime(e.duration) : null, e.frames ? tr('кадрів: {n}', { n: e.frames }) : null,
       e.bytes ? fmtSize(e.bytes) + (e.duration ? ' (' + tr('{s} на годину', { s: fmtSize(e.bytes / e.duration * 3600) }) + ')' : '') : null,
+      (e.logs || []).length > 1 ? tr('журнали: {l}', { l: e.logs.map((x) => logName(x) + (x.id === e.log ? ' (' + tr('основний') + ')' : '')).join(' + ') }) : null,
       e.nEvents ? tr('подій: {n}', { n: e.nEvents }) : null,
       e.aiUsage && e.aiUsage.cost ? tr('розпізнавання: ≈ ${c}', { c: e.aiUsage.cost < 0.01 ? e.aiUsage.cost.toFixed(4) : e.aiUsage.cost.toFixed(2) })
         : e.aiUsage && e.aiUsage.prompt ? tr('розпізнавання: {n} тис. токенів', { n: Math.round((e.aiUsage.prompt + e.aiUsage.completion) / 1000) }) : null].filter(Boolean).join(', ');
     const done = ['extracted', 'uploaded', 'recognized'].includes(e.status);
-    // розпізнати: ще не було; «дорозпізнати» - лишились невдалі хвилини; «знову» - вибрали іншу модель
+    // журналу цієї моделі ще немає - розпізнати (старий лишається); є, але не весь - дорозпізнати
     const curModel = S.settings.evAiMode === 'server' ? (S.settings.evAiServerModel || 'Qwen/Qwen3-Omni-30B-A3B-Instruct') : S.settings.evAiModel;
-    const other = e.aiDone && e.aiModel && e.aiModel !== curModel;
-    const canAi = !busy && e.frames > 0 && (!e.aiDone || e.aiFailed || other);
-    const aiLabel = !e.aiDone ? tr('Розпізнати події') : other ? tr('Розпізнати знову') : tr('Дорозпізнати');
+    const logs = e.logs || [], mine = logs.find((x) => x.id === evSlug(curModel));
+    const canAi = !busy && e.frames > 0 && (!mine || mine.failed || (mine.total != null && mine.done < mine.total));
+    const aiLabel = mine ? tr('Дорозпізнати') : logs.length ? tr('Розпізнати ще й {m}', { m: String(curModel).split('/').pop() }) : tr('Розпізнати події');
     return `<div class="chan-card ev-card" data-id="${esc(e.id)}" data-status="${esc(e.status)}">
       <div class="chan-top"><b>${esc(e.id)}</b><span class="chan-st">${esc(evStatus(e))}</span><span class="grow"></span>
         ${busy ? `<button class="ghost" data-ea="stop">${tr('Зупинити')}</button>` : done ? '' : `<button class="ghost" data-ea="resume">${tr('Продовжити')}</button>`}
@@ -1318,16 +1319,26 @@ $('#evList').addEventListener('click', async (e) => {
 
 // перегляд журналу: відео зліва, події справа; клік - перемотка на початок події
 const msTime = (ms) => fmtTime(Math.floor(ms / 1000));
-async function openEvPlayer(id, refresh) {
-  const r = await api.call('ev:events', id, { refresh: !!refresh });
+// коротка назва журналу: модель без видавця
+const logName = (x) => (/^imported/.test(x.id) ? tr('З файлу') + (x.model ? ': ' + x.model.split('/').pop() : '') : /^hugging-face/.test(x.id) ? 'Hugging Face' : (x.model || x.id).split('/').pop());
+const evSlug = (m) => String(m || '').replace(/[^\w.-]+/g, '_').slice(0, 80);
+function renderEvLogs() {
+  const r = EV.data, list = (r && r.logs) || [];
+  $('#evLogs').hidden = !list.length;
+  $('#evLog').innerHTML = list.map((x) => `<option value="${esc(x.id)}">${esc([logName(x), tr('подій: {n}', { n: x.events }), x.total && x.done < x.total ? tr('{a} хв з {b}', { a: x.done, b: x.total }) : null, x.usage && x.usage.cost ? '≈ $' + x.usage.cost.toFixed(2) : null, x.id === r.main ? tr('основний') : null].filter(Boolean).join(', '))}</option>`).join('');
+  $('#evLog').value = r && r.log ? r.log : '';
+  $('#evMain').hidden = $('#evLogDel').hidden = !r || r.log === r.main;
+}
+async function openEvPlayer(id, refresh, log) {
+  const r = await api.call('ev:events', id, { refresh: !!refresh, log });
   if (!r || !r.ok) return toast(tr('Не вдалося відкрити'), 'bad');
   EV.cur = id; EV.data = r; EV.tags = new Set();
   $('#evTitle').textContent = id;
   const v = $('#evVideo');
   if (v.dataset.src !== r.video) { v.src = r.video; v.dataset.src = r.video; }
   $('#evPlayer').hidden = false;
-  if (refresh && !r.events) toast(tr('У датасеті ще немає events.json для цього відео.'));
-  renderEvEvents();
+  if (r.missing) toast(tr('У датасеті ще немає events.json для цього відео.'));
+  renderEvLogs(); renderEvEvents();
 }
 function renderEvEvents() {
   const r = EV.data;
@@ -1372,6 +1383,21 @@ $('#evRefresh').addEventListener('click', () => EV.cur && openEvPlayer(EV.cur, t
 $('#evImport').addEventListener('click', async () => {
   if (!EV.cur) return;
   const r = await api.call('ev:import-events', EV.cur);
+  if (r.ok) openEvPlayer(EV.cur, false, r.log); else if (r.message) toast(r.message, 'bad');
+});
+// інший журнал того самого запису: відео лишається на тому ж місці - зручно порівнювати моделі
+$('#evLog').addEventListener('change', (e) => openEvPlayer(EV.cur, false, e.target.value));
+$('#evMain').addEventListener('click', async () => {
+  const id = EV.cur, log = EV.data.log, name = logName(EV.data.logs.find((x) => x.id === log) || { id: log });
+  let r = await api.call('ev:log-main', id, log);
+  if (r.ok && r.rest && confirm(tr('Зробити «{m}» основним і в інших записах, де він є ({n})?', { m: name, n: r.rest }))) r = await api.call('ev:log-main', id, log, true);
+  if (r.ok) { toast(tr('Основний журнал: {m}. Хроніку можна оновити.', { m: name }), 'ok'); openEvPlayer(id, false, log); }
+});
+$('#evLogSave').addEventListener('click', async () => { const r = await api.call('ev:log-save', EV.cur, EV.data.log); if (r.ok) toast(tr('Збережено: {f}', { f: r.path }), 'ok'); });
+$('#evLogDel').addEventListener('click', async () => {
+  const x = EV.data.logs.find((y) => y.id === EV.data.log);
+  if (!x || !confirm(tr('Видалити журнал «{m}»?', { m: logName(x) }))) return;
+  const r = await api.call('ev:log-del', EV.cur, x.id);
   if (r.ok) openEvPlayer(EV.cur); else if (r.message) toast(r.message, 'bad');
 });
 // Markdown для роботи над сценарієм: ті події, що зараз видно (з урахуванням фільтрів)
@@ -1410,6 +1436,9 @@ const stTaskText = (s) => {
   if (s.stage === 'overall') return tr('Складаю загальну історію…') + usd;
   if (s.stage === 'plan') return tr('Пишу сценарій… Це 2-3 хвилини') + usd;
   if (s.stage === 'refine') return (s.total ? tr('Передивляюсь кліпи: {a} з {b}', { a: s.done, b: s.total }) : tr('Передивляюсь кліпи…')) + usd;
+  if (s.stage === 'shorts') return tr('Вибираю моменти для Shorts…') + usd;
+  if (s.stage === 'publish') return tr('Відправляю на YouTube: {a} з {b}', { a: Math.min(s.total / 100, Math.floor(s.done / 100) + 1), b: s.total / 100 });
+  if (s.stage === 'short') return tr('Збираю Shorts: {a} з {b}', { a: Math.min(s.total / 100, Math.floor(s.done / 100) + 1), b: s.total / 100 });
   if (s.stage === 'render') return tr('Збираю ролик: {p}%', { p: s.total ? Math.round(s.done / s.total * 100) : 0 }) + (s.eta != null ? ', ' + tr('лишилось ≈ {t}', { t: fmtTime(s.eta) }) : '');
   return tr('Готую…');
 };
@@ -1430,24 +1459,29 @@ const stJump = (video, ms, label) => `<button type="button" class="st-t" data-v=
 async function openSt(g, reload) {
   const same = ST.g === g && !$('#stView').hidden, n = ++ST.open;
   if (ST.dirty) await stSave();
+  if (SH.dirty) await shSave();
   const d = await api.call('st:get', g);
-  if (n !== ST.open || (reload && ($('#stView').hidden || ST.g !== g || ST.dirty))) return;   // уже пішли звідси або правлять далі
+  if (n !== ST.open || (reload && ($('#stView').hidden || ST.g !== g || ST.dirty || SH.dirty))) return;   // уже пішли звідси або правлять далі
   if (!d || !d.ok) return toast(tr('Не вдалося відкрити'), 'bad');
   ST.g = g; ST.d = d; ST.dirty = false;
   ST.items = d.film ? d.film.items.map((x) => ({ ...x })) : [];
+  SH.items = d.shorts.map((x) => ({ ...x })); SH.dirty = false;
   $('#stTitle').textContent = d.story ? d.story.overall.title : tr('Проходження «{g}»', { g });
   $('#stLang').value = d.lang;
   if (!same) {
     $('#stMinutes').value = (d.film && d.film.minutes) || S.settings.stMinutes || 10;
     $('#stWish').value = (d.film && d.film.wish) || ''; $('#stQ').value = '';
+    $('#shCount').value = S.settings.stShortN || 5; $('#shWish').value = '';
   }
   $('#stRefine').checked = S.settings.stRefine !== false; $('#stQuality').value = S.settings.stQuality || '720';
+  $('#shRefine').checked = S.settings.stRefine !== false; $('#shLayout').value = S.settings.stShortLayout || 'mid';
   $('#stView').hidden = false;
-  const top = $('#stFilm').scrollTop;
+  const top = $('#stFilm').scrollTop, shTop = $('#stShorts').scrollTop;
   if (!same) stTab('story');
-  renderStTask(d.state); renderStory(); renderFilm(); renderChat(); renderBy();
+  renderStTask(d.state); renderStory(); renderFilm(); renderShorts(); renderChat(); renderBy();
+  if (!same) shBuf();
   if (!same && S.settings.stTextBy === 'claude') agentCheck();
-  if (same) $('#stFilm').scrollTop = top;
+  if (same) { $('#stFilm').scrollTop = top; $('#stShorts').scrollTop = shTop; }
 }
 function stTab(t) {
   ST.tab = t;
@@ -1461,8 +1495,8 @@ function renderStTask(s) {
   $('#stTask').hidden = !busy;
   $('#stErr').hidden = busy || !(s && s.error); $('#stErr').textContent = (s && s.error) || '';
   if (busy) { $('#stTaskText').textContent = stTaskText(s); $('#stBar').style.width = (s.total ? Math.round(s.done / s.total * 100) : 3) + '%'; }
-  for (const b of ['#stBuild', '#stPlan', '#stRender', '#stMore']) $(b).disabled = busy || (b === '#stPlan' && !ST.d.story);
-  $('#stFilm').inert = busy;
+  for (const b of ['#stBuild', '#stPlan', '#stRender', '#stMore', '#shMake', '#shAll', '#shPub']) $(b).disabled = busy || (['#stPlan', '#shMake'].includes(b) && !ST.d.story);
+  $('#stFilm').inert = $('#stShorts').inert = busy;
 }
 api.on('story', (s) => {
   const c = ST.cards.find((x) => x.group === s.group); if (c) { c.state = s; if (!$('#evView').hidden) renderStCards(); }
@@ -1491,7 +1525,7 @@ $('#stVideo').addEventListener('timeupdate', () => { const v = $('#stVideo'); if
 $('#stVideo').addEventListener('seeking', () => { const v = $('#stVideo'); if (ST.playing && v.currentTime > ST.playing.end + 1) ST.playing = null; });
 $('#stView').addEventListener('click', (e) => { const b = e.target.closest('.st-t'); if (b) stPlay(b.dataset.v, Number(b.dataset.ms)); });
 $('#stBack').addEventListener('click', () => {
-  stSave(); ST.seq++; ST.open++;
+  stSave(); shSave(); ST.seq++; ST.open++;
   const v = $('#stVideo'); v.pause(); v.removeAttribute('src'); v.dataset.src = ''; v.load(); ST.playing = null;
   $('#stNow').hidden = true; $('#stHint').hidden = false; $('#stView').hidden = true; loadStCards();
 });
@@ -1665,7 +1699,7 @@ $('#stMore').addEventListener('click', async () => {
   if (!r.ok && r.message) toast(r.message, 'bad');
   stReload(g);
 });
-$('#stRefine').addEventListener('change', (e) => saveSetting({ stRefine: e.target.checked }));
+for (const b of ['#stRefine', '#shRefine']) $(b).addEventListener('change', (e) => { $('#stRefine').checked = $('#shRefine').checked = e.target.checked; saveSetting({ stRefine: e.target.checked }); });
 $('#stQuality').addEventListener('change', (e) => saveSetting({ stQuality: e.target.value }));
 $('#stRender').addEventListener('click', async () => {
   clearTimeout(ST.saveT); ST.dirty = false;
@@ -1673,6 +1707,152 @@ $('#stRender').addEventListener('click', async () => {
   if (!r.ok && r.message) toast(r.message, 'bad');
   await stReload(g);
   if (r.ok) { toast(tr('Ролик готовий.'), 'ok'); if (ST.g === g && !$('#stView').hidden && ST.d.films[0]) { stTab('film'); $('#stFilm').scrollTop = 0; stPlayFilm(ST.d.films[0].url); } }
+});
+
+// ---------------- Shorts: картка на кожен - відео, текст на екрані, назва, опис, хештеги, залив
+const SH = { items: [], dirty: false, saveT: null, buf: null, chans: null };
+const shEdit = () => SH.items.map((x) => ({ uid: x.uid, start_ms: x.start_ms, end_ms: x.end_ms, caption: x.caption, title: x.title, description: x.description, tags: x.tags, layout: x.layout }));
+// уже пішло на YouTube (або могло піти)
+const shOut = (x) => !!(x.post && ['sending', 'sent', 'unknown'].includes(x.post.state));
+function shPost(x) {
+  const p = x.post;
+  const [cls, html] = !p ? ['', ''] : p.state === 'sent' ? ['ok', esc(tr('Опубліковано.')) + (p.url ? ` <button type="button" class="link" data-href="${esc(p.url)}">${tr('Відкрити на YouTube')}</button>` : '')]
+    : p.state === 'error' ? ['bad', esc(tr('Не опубліковано: {e}', { e: p.error || '?' }))]
+      : p.state === 'unknown' ? ['bad', esc(tr('Невідомо, чи вийшло відео. Перевірте канал, перш ніж публікувати ще раз.'))]
+        : ['', esc(tr('Публікується… Зазвичай це кілька хвилин.'))];
+  return `<div class="sh-post ${cls}" data-post>${html}</div>`;
+}
+function shCard(x) {
+  const fr = stFrame(x.video, x.frame), sec = Math.round((x.end_ms - x.start_ms) / 1000);
+  const opt = [['mid', tr('Крупно, фон розмитий')], ['fit', tr('Весь кадр, фон розмитий')], ['fill', tr('На весь екран, краї обрізано')]].map(([v, t]) => `<option value="${v}"${x.layout === v ? ' selected' : ''}>${esc(t)}</option>`).join('');
+  return `<div class="sh-it" data-u="${esc(x.uid)}">
+    <button type="button" class="st-th sh-th" data-play title="${esc(tr('Переглянути'))}">${fr ? `<img loading="lazy" src="${esc(fr)}" alt="">` : '▶'}<i>${sec} ${tr('с')}</i></button>
+    <div class="st-ib">
+      <div class="sh-top"><span class="loc">${esc(x.video)}</span><span class="st-cut"><button type="button" data-n="s-">−</button><span class="tm">${stTime(x.start_ms)}</span><button type="button" data-n="s+">+</button> – <button type="button" data-n="e-">−</button><span class="tm">${stTime(x.end_ms)}</span><button type="button" data-n="e+">+</button></span><span class="grow"></span><button type="button" class="link" data-del>${tr('Видалити')}</button></div>
+      ${x.note && x.off ? `<div class="meta">${esc(tr('Модель радить пропустити: {t}', { t: x.note }))}</div>` : ''}
+      <label>${tr('Текст на відео')}<input data-f="caption" value="${esc(x.caption)}" maxlength="60"></label>
+      <label>${tr('Назва')}<input data-f="title" value="${esc(x.title)}" maxlength="100"></label>
+      <label>${tr('Опис')}<textarea data-f="description" rows="3" maxlength="4000">${esc(x.description)}</textarea></label>
+      <label>${tr('Хештеги')}<input data-f="tags" value="${esc(x.tags)}" maxlength="300"></label>
+      <div class="sh-act"><select data-f="layout" aria-label="${esc(tr('Кадр'))}">${opt}</select>
+        <button type="button" class="ghost" data-make${x.fresh ? ' hidden' : ''}>${x.url ? tr('Перезібрати') : tr('Зібрати')}</button>
+        <button type="button" class="link" data-show${x.url ? '' : ' hidden'}>${tr('Показати у папці')}</button><span class="grow"></span>
+        <button type="button" class="link" data-copy>${tr('Скопіювати опис')}</button>
+        <button type="button" class="${shOut(x) ? 'ghost' : 'primary'}" data-pub${x.post && x.post.state === 'sending' ? ' disabled' : ''}>${shOut(x) ? tr('Опублікувати ще раз') : tr('Опублікувати')}</button></div>
+      ${shPost(x)}
+    </div></div>`;
+}
+function renderShorts() {
+  const box = $('#stShorts');
+  $('#shMake').textContent = SH.items.length ? tr('Зробити ще') : tr('Зробити Shorts');
+  if (!SH.items.length) box.innerHTML = `<div class="ev-empty">${esc(ST.d.story ? tr('Модель вибере з хроніки моменти, які цікаві самі по собі, напише назву, опис і хештеги. Програма зробить з них вертикальні відео з текстом. Перегляньте, поправте що треба й опублікуйте на YouTube одним кліком.') : tr('Спершу складіть хроніку: Shorts робляться з її моментів.'))}</div>`;
+  else box.innerHTML = SH.items.map(shCard).join('');
+  shTotal();
+}
+function shTotal() {
+  const n = SH.items.filter((x) => !x.fresh && !x.off).length;
+  $('#shFoot').hidden = !SH.items.length;
+  $('#shTotal').textContent = tr('Shorts: {n}, опубліковано: {k}', { n: SH.items.length, k: SH.items.filter((x) => x.post && x.post.state === 'sent').length });
+  $('#shAll').hidden = !n; $('#shAll').textContent = tr('Зібрати всі: {n}', { n });
+  const on = !!(SH.buf && SH.buf.connected), out = SH.items.filter((x) => !shOut(x) && !x.off).length;
+  $('#shPub').hidden = !on || !out; $('#shPub').textContent = tr('Опублікувати всі: {n}', { n: out });
+  $('#shConn').hidden = !SH.buf || on || !SH.items.length; $('#shChanBox').hidden = !on;
+  if (on) {
+    const c = SH.buf.channel, list = SH.chans && SH.chans.length ? SH.chans : [c];
+    $('#shChan').innerHTML = list.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join(''); $('#shChan').value = c.id;
+    $('#shPriv').value = S.settings.stShortPrivacy || 'public';
+  }
+}
+async function shBuf() { SH.buf = await api.call('buf:state').catch(() => null); shTotal(); }
+$('#shConnect').addEventListener('click', async () => {
+  const st = $('#shConnSt'); st.className = ''; st.textContent = tr('Перевіряю…'); $('#shConnect').disabled = true;
+  const r = await api.call('buf:connect', $('#shKey').value).catch((e) => ({ message: String(e.message || e) }));
+  $('#shConnect').disabled = false;
+  if (!r.ok) { st.className = 'bad'; st.textContent = r.message; return; }
+  $('#shKey').value = ''; st.textContent = ''; SH.chans = r.channels; SH.buf = { connected: true, channel: r.channel };
+  toast(tr('YouTube підключено: {n}', { n: r.channel.name }), 'ok'); shTotal();
+});
+$('#shChan').addEventListener('change', async (e) => { const c = (SH.chans || []).find((x) => x.id === e.target.value); if (c && (await api.call('buf:channel', c)).ok) SH.buf.channel = c; });
+$('#shPriv').addEventListener('change', (e) => saveSetting({ stShortPrivacy: e.target.value }));
+$('#shOff').addEventListener('click', async () => { await api.call('buf:off'); SH.chans = null; shBuf(); });
+async function shPublish(uids) {
+  if (!SH.buf || !SH.buf.connected) { $('#shConn').hidden = false; $('#shKey').focus(); return toast(tr('Спершу підключіть YouTube: два кроки вгорі.')); }
+  const r = await shRun('st:shorts-publish', uids, shEdit());
+  if (r.warn) toast(r.warn, 'bad');
+  if (r.ok && r.published) toast(tr('Відправлено на YouTube: {n}. Посилання зʼявиться тут за кілька хвилин.', { n: r.published }), 'ok');
+}
+$('#shPub').addEventListener('click', () => {
+  const list = SH.items.filter((x) => !shOut(x) && !x.off);
+  if (confirm(tr('Опублікувати на каналі «{c}» відео: {n}?', { c: SH.buf.channel.name, n: list.length }))) shPublish(list.map((x) => x.uid));
+});
+// Buffer відповів, чим скінчилось: міняємо лише рядок стану, щоб не збити правки
+api.on('short-post', ({ group, uid, post }) => {
+  const x = ST.g === group && SH.items.find((y) => y.uid === uid); if (!x) return;
+  x.post = post;
+  const row = $$('#stShorts .sh-it').find((r) => r.dataset.u === uid); if (!row) return;
+  const old = row.querySelector('[data-post]'), b = row.querySelector('[data-pub]');
+  if (old) old.outerHTML = shPost(x); else row.querySelector('.sh-act').insertAdjacentHTML('afterend', shPost(x));
+  b.disabled = post.state === 'sending'; b.className = shOut(x) ? 'ghost' : 'primary'; b.textContent = shOut(x) ? tr('Опублікувати ще раз') : tr('Опублікувати');
+  shTotal();
+});
+async function shSave() {
+  clearTimeout(SH.saveT);
+  if (!SH.dirty) return;
+  SH.dirty = false;
+  const g = ST.g, r = await api.call('st:shorts-save', g, shEdit()).catch(() => null);
+  if ((r && r.ok) || ST.g !== g || $('#stView').hidden) return;
+  SH.dirty = true; SH.saveT = setTimeout(shSave, 3000);   // триває інше завдання - збережемо, щойно закінчиться
+}
+const shTouch = () => { SH.dirty = true; clearTimeout(SH.saveT); SH.saveT = setTimeout(shSave, 800); shTotal(); };
+const shRow = (e) => { const row = e.target.closest('.sh-it'); return row ? [row, SH.items.find((x) => x.uid === row.dataset.u)] : []; };
+// змінили те, що видно у відео, - файл треба зібрати знову
+function shStale(row, x) { x.fresh = false; const b = row.querySelector('[data-make]'); b.hidden = false; b.textContent = x.url ? tr('Перезібрати') : tr('Зібрати'); }
+async function shRun(ch, ...a) {   // завдання з правками: спершу забираємо незбережене
+  const v = $('#stVideo'); if (SH.items.some((x) => x.url && x.url === v.dataset.src)) { v.pause(); v.removeAttribute('src'); v.dataset.src = ''; v.load(); }   // відпускаємо файл: його можуть замінити
+  await shSave();
+  const g = ST.g, r = await api.call(ch, g, ...a);
+  if (!r.ok && r.message) toast(r.message, 'bad');
+  await stReload(g); agentAuth(r);
+  return r;
+}
+$('#shMake').addEventListener('click', async () => {
+  const count = Math.max(1, Math.min(15, Math.round(Number($('#shCount').value)) || 5));
+  await saveSetting({ stShortN: count });
+  const r = await shRun('st:shorts', { count, wish: $('#shWish').value, edit: shEdit() });
+  if (!r.ok) return;
+  toast(tr('Shorts готові: {n}', { n: r.added }), 'ok');
+  if (r.warn) toast(r.warn, 'bad');
+  $('#stShorts').scrollTop = 0;
+});
+$('#shAll').addEventListener('click', () => shRun('st:shorts-render', shEdit()));
+$('#shLayout').addEventListener('change', (e) => saveSetting({ stShortLayout: e.target.value }));
+$('#stShorts').addEventListener('input', (e) => {
+  const [row, x] = shRow(e), f = e.target.dataset.f; if (!x || !f) return;
+  x[f] = e.target.value;
+  if (f === 'caption' || f === 'layout') shStale(row, x);
+  shTouch();
+});
+$('#stShorts').addEventListener('click', async (e) => {
+  const [row, x] = shRow(e); if (!x) return;
+  const hit = (a) => e.target.closest(`[data-${a}]`);
+  if (hit('play')) return x.url && x.fresh ? stPlayFilm(x.url) : stPlay(x.video, x.start_ms, x.end_ms, x.name);
+  const nb = hit('n');
+  if (nb) {
+    const [side, dir] = nb.dataset.n, dd = dir === '+' ? 1000 : -1000;
+    if (side === 's') x.start_ms = Math.max(0, x.end_ms - 180000, Math.min(x.end_ms - 3000, x.start_ms + dd)); else x.end_ms = Math.min(x.start_ms + 180000, Math.max(x.start_ms + 3000, x.end_ms + dd));
+    const tm = row.querySelectorAll('.tm'); tm[0].textContent = stTime(x.start_ms); tm[1].textContent = stTime(x.end_ms);
+    row.querySelector('.st-th i').textContent = `${Math.round((x.end_ms - x.start_ms) / 1000)} ${tr('с')}`;
+    shStale(row, x); shTouch();
+    return stPlay(x.video, side === 's' ? x.start_ms : Math.max(x.start_ms, x.end_ms - 2500), x.end_ms, x.name);
+  }
+  if (hit('make')) return shRun('st:shorts-render', shEdit(), x.uid);
+  if (hit('show')) return api.call('st:short-show', ST.g, x.uid);
+  if (hit('del')) { if (!confirm(tr('Видалити цей Short разом із файлом?'))) return; await shSave(); return shRun('st:short-del', x.uid); }
+  if (hit('copy')) { await api.call('st:copy', [x.description, x.tags].filter(Boolean).join('\n\n')); return toast(tr('Скопійовано'), 'ok'); }
+  if (hit('pub')) {
+    if (shOut(x) && !confirm(tr('Цей Short уже відправлено на YouTube. Опублікувати ще один такий самий?'))) return;
+    return shPublish([x.uid]);
+  }
 });
 
 function renderChat() {

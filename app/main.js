@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, dialog, shell, net, session, nativeTheme, protocol, safeStorage } = require('electron');
+const { app, BrowserWindow, clipboard, ipcMain, dialog, shell, net, session, nativeTheme, protocol, safeStorage } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const { pathToFileURL } = require('url');
@@ -18,6 +18,9 @@ const prep = require('./lib/prep');
 const hf = require('./lib/hf');
 const ai = require('./lib/ai');
 const story = require('./lib/story');
+const clips = require('./lib/clips');
+const evlogs = require('./lib/evlogs');
+const buffer = require('./lib/buffer');
 const agent = require('./lib/agent');
 const speakers = require('./lib/speakers');
 
@@ -31,6 +34,7 @@ const P = {
   settings: path.join(HOME, 'settings.json'),
   jobs: path.join(HOME, 'work', 'jobs.json'),
   chans: path.join(HOME, 'work', 'channels.json'),   // «Транскрипти каналу»
+  bufferKey: path.join(HOME, 'buffer-key.bin'),   // ключ Buffer, зашифрований
   evlog: path.join(HOME, 'work', 'evlog.json'),   // «Журнал подій»: підготовлені відео
   hfToken: path.join(HOME, 'hf-token.bin'),
   aiKey: path.join(HOME, 'ai-key.bin'),   // ключ сервісу розпізнавання подій (OpenRouter тощо), зашифрований   // токен Hugging Face, зашифрований засобами Windows
@@ -84,7 +88,7 @@ const DEFAULTS = {
   // розпізнавання подій: OpenRouter (хмара, оплата за кадри) або свій сервер (vLLM на RunPod: оплата погодинна)
   evAiMode: 'openrouter', evAiModel: 'google/gemini-4-carbon', evAiServerUrl: '', evAiServerModel: '', evAiAuto: true, evModelMigrated: true,
   // «Проходження»: мова хроніки й підписів ('' - мова програми), довжина ролика (хв), якість
-  stLang: '', stMinutes: 10, stQuality: '720', stRefine: true,
+  stLang: '', stMinutes: 10, stQuality: '720', stRefine: true, stShortN: 5, stShortLayout: 'mid', stShortPrivacy: 'public', bufferChannel: null,
   stTextBy: 'service', stClaudeModel: '',   // хто пише хроніку, сценарій і відповіді: сервіс (OpenRouter) чи Claude Code за підпискою
   evInterval: 2000, evPrefix: 'da', evUpload: true, evRepo: '',   // датасет: «користувач/назва», вводить користувач
   evGame: 'S.T.A.L.K.E.R.: Call of Pripyat — Dead Air', evLanguage: 'ru',   // «Транскрипти каналу»: останній вибір у формі
@@ -125,7 +129,11 @@ groq.setBase(settings.asrUrl);
 // мова потрібна вже тут (повідомлення при завантаженні списку); мову Windows уточнимо, коли програма буде готова
 I18N.setLang(settings.uiLang || 'uk');
 // запис через тимчасовий файл: збій посеред запису не зітре ключ чи список
-function writeAtomic(f, data) { const tmp = f + '.tmp'; fs.writeFileSync(tmp, data); fs.renameSync(tmp, f); }
+// антивірус чи індексація Windows на мить тримають файл - пробуємо ще кілька разів
+function writeAtomic(f, data) {
+  const tmp = f + '.tmp'; fs.writeFileSync(tmp, data);
+  for (let i = 0; ; i++) try { return fs.renameSync(tmp, f); } catch (e) { if (i > 7 || !['EPERM', 'EBUSY', 'EACCES'].includes(e.code)) throw e; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25 * (i + 1)); }
+}
 const saveSettings = () => writeAtomic(P.settings, JSON.stringify(settings, null, 2));
 
 function log(...a) {
@@ -750,6 +758,8 @@ H('settings:set', (patch) => {
   if (!String(settings.evAiModel || '').trim()) settings.evAiModel = DEFAULTS.evAiModel;
   if (!['service', 'claude'].includes(settings.stTextBy)) settings.stTextBy = 'service';
   if (!agent.MODELS.includes(settings.stClaudeModel)) settings.stClaudeModel = '';
+  if (!clips.LAYOUTS.includes(settings.stShortLayout)) settings.stShortLayout = DEFAULTS.stShortLayout;
+  if (!buffer.PRIVACY.includes(settings.stShortPrivacy)) settings.stShortPrivacy = 'public';
   // свій ключ для кожного сервісу: ключ Groq не має піти в DeepInfra, коли перемкнули сервіс
   if (before.asrUrl !== settings.asrUrl && !('groqKey' in (patch || {}))) {
     settings.asrKeys = { ...(settings.asrKeys || {}), [before.asrUrl]: before.groqKey };
@@ -1391,7 +1401,7 @@ async function evRun(e) {
   } catch (err) {
     if (r.stopped || err instanceof prep.Stop || err instanceof hf.Stop || err instanceof ai.Stop) evUpdate(e, { status: 'stopped', wait: null });
     else { log('ev', e.id, 'error', err.stack || err); evUpdate(e, { status: 'error', error: String(err.message || err), wait: null }); }
-  } finally { e.only = null; untrack('ev:' + e.id, r); saveEvs(); }
+  } finally { e.only = null; untrack('ev:' + e.id, r); if (evs.includes(e)) evUpdate(evSync(e), {}); saveEvs(); }
 }
 async function evUpload(e, r, token) {
   evUpdate(e, { status: 'uploading', wait: null, upload: { sent: 0, total: null, repo: settings.evRepo } });
@@ -1402,22 +1412,41 @@ async function evUpload(e, r, token) {
   });
   evUpdate(e, { status: e.aiDone ? 'recognized' : 'uploaded', wait: null, upload: { ...e.upload, url: out.url, at: Date.now() } });
 }
+// журнали запису: у кожної моделі свій (evlogs.js); e.log - основний
+function evSync(e) {
+  const none = !evlogs.list(e.dir).length;
+  if (e.logsV ? none && fs.existsSync(evlogs.main(e.dir)) : fs.existsSync(e.dir)) {
+    try { e.log = evlogs.migrate(e.dir); e.logsV = 1; clearTimeout(evSaveT); evSaveT = setTimeout(saveEvs, 500); } catch (err) { log('ev', e.id, 'logs migrate', err.stack || err); }
+  }
+  e.logs = evlogs.list(e.dir);
+  let a = e.logs.find((x) => x.id === e.log);
+  if (!a && e.logs.length && !running.has('ev:' + e.id)) { a = evlogs.best(e.logs); e.log = a.id; evlogs.activate(e.dir, a.id); }
+  if (a) Object.assign(e, { nEvents: a.events, aiFailed: a.failed, aiModel: a.model }, e.status !== 'recognizing' ? { aiUsage: a.usage } : {});
+  e.aiDone = e.logs.some(evlogs.complete);
+  return e;
+}
 async function evRecognize(e, r) {
   if (!aiReady()) throw new Error(aiNotReady());
   const { url, model } = aiTarget();
-  evUpdate(e, { status: 'recognizing', wait: null, progress: null, aiModel: model });
+  evSync(e);
+  if (!e.logsV) throw new Error(tr('Не вдалося зберегти попередній журнал окремо, тому розпізнавання не почато. Перевірте місце на диску й доступ до папки.'));
+  const id = ai.logId(model);
+  if (!e.logs.some((x) => x.id === e.log)) e.log = id;   // перший журнал запису - одразу основний; наступні основним робить користувач
+  evUpdate(e, { status: 'recognizing', wait: null, progress: null, recLog: id, recModel: model });
   const out = await ai.recognize({
     dir: e.dir, url, key: aiKey.get(), model, signal: r.abort.signal, fetch: fetcher, log: (...a) => log('ev', e.id, ...a),
     // кожна відповідь моделі - у загальний облік витрат (вкладка «Витрати»)
     onUsage: (u) => usageLog.record({ s: 'events', mode: aiTarget().mode, job: e.id, model, tin: u.prompt, tout: u.completion, usd: u.cost }),
+    outs: () => { fs.mkdirSync(path.join(e.dir, 'logs'), { recursive: true }); return [evlogs.file(e.dir, id), ...(e.log === id ? [evlogs.main(e.dir)] : [])]; },
     source: e.source, ffmpeg: tp().ffmpeg,   // модель дивиться шматки самого відео, зі звуком
     onProgress: (p) => evUpdate(e, { wait: null, progress: { done: p.done, total: p.total, stage: 'ai' }, aiUsage: p.usage }),
     onWait: (sec, msg) => { if (sec) log('ev', e.id, 'ai retry in', sec, 's:', String(msg).slice(0, 200)); evUpdate(e, { wait: sec ? { until: Date.now() + sec * 1000 } : null }); },
   });
   log('ev', e.id, 'recognized', out.events, 'events', JSON.stringify(out.usage), 'failed minutes', out.failed);
-  evUpdate(e, { status: 'recognized', ai: false, aiDone: true, aiAt: Date.now(), nEvents: out.events, aiUsage: out.usage, aiFailed: out.failed, progress: null, wait: null });
+  e.status = 'recognized'; evSync(e);
+  evUpdate(e, { ai: false, aiAt: Date.now(), progress: null, wait: null });
 }
-H('ev:list', () => ({ ok: true, list: evs, root: evRoot(), tokenSet: !!hfToken.get(), aiKeySet: !!aiKey.get('openrouter'), aiServerKeySet: !!aiKey.get('server'), encrypted: safeStorage.isEncryptionAvailable() }));
+H('ev:list', () => ({ ok: true, list: evs.map(evSync), root: evRoot(), tokenSet: !!hfToken.get(), aiKeySet: !!aiKey.get('openrouter'), aiServerKeySet: !!aiKey.get('server'), encrypted: safeStorage.isEncryptionAvailable() }));
 // залишок на рахунку OpenRouter - для вкладки «Витрати»
 // вкладка «Витрати» оновлюється кожні 5 с - баланс питаємо в OpenRouter не частіше раза на 2 хв
 let aiBalCache = null;
@@ -1576,24 +1605,37 @@ function evPlayable(e) {
   evPreviews.set(e.id, p);
   return p;
 }
-H('ev:events', async (id, { refresh } = {}) => {
+const evKeep = (e, j, base) => { const id = evlogs.add(e.dir, j, base); if (!e.log) { e.log = id; evlogs.activate(e.dir, id); } evUpdate(evSync(e), {}); return id; };
+H('ev:events', async (id, { refresh, log: want } = {}) => {
   const e = evs.find((x) => x.id === id);
   if (!e) return { ok: false };
-  const local = path.join(e.dir, 'events.json');
-  let j = null, from = 'local';
-  if (!refresh) { try { j = JSON.parse(fs.readFileSync(local, 'utf8')); } catch { } }
+  evSync(e);
+  let cur = e.logs.some((x) => x.id === want) ? want : e.log, j = refresh || !cur ? null : evlogs.read(e.dir, cur), got = false;
   if (!j) {
     const token = hfToken.get();
     if (token && hf.validRepo(settings.evRepo)) {
-      try { j = await hf.fetchEvents(token, settings.evRepo, e.id, { fetch: fetcher }); from = 'hf'; } catch (err) { log('ev events fetch', e.id, err.message || err); }
-      if (j) { fs.mkdirSync(e.dir, { recursive: true }); writeAtomic(local, JSON.stringify(j, null, 1)); }
+      try { j = await hf.fetchEvents(token, settings.evRepo, e.id, { fetch: fetcher }); } catch (err) { log('ev events fetch', e.id, err.message || err); }
+      if (evValid(j)) { cur = evKeep(e, j, 'hugging-face'); got = true; }   // новий журнал, а не замість того, що є
     }
+    if (!got && cur) j = evlogs.read(e.dir, cur);
   }
-  const v = evValid(j);
-  const video = pathToFileURL(await evPlayable(e)).href;
-  if (!v) return { ok: true, events: null, video, frameBase: pathToFileURL(e.dir + path.sep).href };
-  evUpdate(e, { nEvents: v.events.length });
-  return { ok: true, ...v, from, video, frameBase: pathToFileURL(e.dir + path.sep).href };
+  const v = evValid(j), base = { video: pathToFileURL(await evPlayable(e)).href, frameBase: pathToFileURL(e.dir + path.sep).href, logs: e.logs, main: e.log, log: cur || null, missing: !!refresh && !got };
+  return v ? { ok: true, ...v, ...base } : { ok: true, events: null, ...base };
+});
+// зробити основним: з нього складаються хроніка, ролик і Shorts. all - і в інших записах, де цей журнал теж є
+H('ev:log-main', (id, logId, all) => {
+  const list = evs.filter((e) => (e.id === id || (all && story.groupOf(e.id) === story.groupOf(id))) && evSync(e).logs.some((x) => x.id === logId && (e.id === id || evlogs.complete(x))) && e.log !== logId);
+  for (const e of list) if (evlogs.activate(e.dir, logId)) { e.log = logId; evUpdate(evSync(e), {}); }
+  saveEvs();
+  const rest = evs.filter((e) => e.id !== id && story.groupOf(e.id) === story.groupOf(id) && e.log !== logId && (e.logs || []).some((x) => x.id === logId && evlogs.complete(x))).length;
+  return { ok: true, rest };
+});
+H('ev:log-del', (id, logId) => {
+  const e = evs.find((x) => x.id === id);
+  if (!e || e.log === logId) return { ok: false };
+  if (running.has('ev:' + id) && e.recLog === logId) return { ok: false, message: tr('Цей журнал саме пишеться. Спершу зупиніть розпізнавання.') };
+  evlogs.remove(e.dir, logId); evUpdate(evSync(e), {});
+  return { ok: true };
 });
 H('ev:import-events', async (id) => {
   const e = evs.find((x) => x.id === id);
@@ -1603,9 +1645,17 @@ H('ev:import-events', async (id) => {
   let j;
   try { j = JSON.parse(fs.readFileSync(r.filePaths[0], 'utf8')); } catch (err) { return { ok: false, message: tr('Це не JSON: {e}', { e: err.message }) }; }
   if (!evValid(j)) return { ok: false, message: tr('У файлі немає списку events.') };
-  fs.mkdirSync(e.dir, { recursive: true });
-  writeAtomic(path.join(e.dir, 'events.json'), JSON.stringify(j, null, 1));
-  return { ok: true };
+  evSync(e);
+  return { ok: true, log: evKeep(e, j, 'imported') };
+});
+// копія журналу у файл: повернути її можна кнопкою «Відкрити events.json…»
+H('ev:log-save', async (id, logId) => {
+  const e = evs.find((x) => x.id === id), j = e && evlogs.read(e.dir, logId);
+  if (!j) return { ok: false };
+  const r = await dialog.showSaveDialog(win, { defaultPath: path.join(settings.outDir, `${e.id}-${logId}.json`), filters: [{ name: 'JSON', extensions: ['json'] }] });
+  if (r.canceled || !r.filePath) return { ok: false, cancelled: true };
+  fs.writeFileSync(r.filePath, JSON.stringify(j, null, 1));
+  return { ok: true, path: r.filePath };
 });
 H('ev:export-md', async (id, md) => {
   const e = evs.find((x) => x.id === id);
@@ -1656,7 +1706,7 @@ function stVideos(g) {
   const ready = [], waiting = [];
   for (const e of evs.filter((x) => story.groupOf(x.id) === g).sort(story.byOrder)) {
     const c = stLog(e);
-    if (c && c.events && c.events.length && !c.partial && e.status !== 'recognizing') ready.push({ id: e.id, events: c.events, hash: c.hash, duration_ms: Math.round((e.duration || 0) * 1000), source: e.source, dir: e.dir });
+    if (c && c.events && c.events.length && !c.partial && !(e.status === 'recognizing' && e.recLog === e.log)) ready.push({ id: e.id, events: c.events, hash: c.hash, duration_ms: Math.round((e.duration || 0) * 1000), source: e.source, dir: e.dir });
     else waiting.push(e.id);
   }
   return { ready, waiting };
@@ -1729,8 +1779,9 @@ function stFilms(g) {
 }
 H('st:get', (g) => {
   if (!okGroup(g)) return { ok: false };
+  stPollPosts(g);   // минулого разу могли закрити програму раніше, ніж YouTube прийняв відео
   const { ready, waiting } = stVideos(g), st = readJsonFile(stFile(g, 'story.json')), film = readJsonFile(stFile(g, 'film.json'));
-  return { ok: true, group: g, ready: ready.map((v) => v.id), waiting, story: st && st.overall ? st : null, fresh: stFresh(st, ready), film, films: stFilms(g), chat: readJsonFile(stFile(g, 'chat.json')) || [],
+  return { ok: true, group: g, ready: ready.map((v) => v.id), waiting, story: st && st.overall ? st : null, fresh: stFresh(st, ready), film, films: stFilms(g), shorts: stShortsView(g), chat: readJsonFile(stFile(g, 'chat.json')) || [],
     frames: Object.fromEntries(evs.filter((e) => story.groupOf(e.id) === g).map((e) => [e.id, pathToFileURL(e.dir + path.sep).href])), dir: stDir(g), lang: stLang(), state: stState.get(g) || null };
 });
 H('st:build', (g) => {
@@ -1847,6 +1898,170 @@ H('st:open', (g, file) => {
   else { fs.mkdirSync(stDir(g), { recursive: true }); shell.openPath(stDir(g)); }
   return { ok: true };
 });
+// ---------------- Shorts: shorts.json поруч з хронікою, готові mp4 - у підпапці Shorts
+const stShortsDir = (g) => path.join(stDir(g), 'Shorts');
+const stShorts = (g) => { const j = readJsonFile(stFile(g, 'shorts.json')); return j && Array.isArray(j.items) ? j : { v: 1, items: [] }; };
+const stSaveShorts = (g, j) => writeAtomic(stFile(g, 'shorts.json'), JSON.stringify(j, null, 1));
+function stShortsView(g) {
+  const src = stSources(g), dir = stShortsDir(g);
+  return stShorts(g).items.map((x) => {
+    const have = !!(x.file && fs.existsSync(path.join(dir, x.file)));
+    return { ...x, fresh: clips.isFresh(x, src.get(x.video), dir), url: have ? pathToFileURL(path.join(dir, x.file)).href + '?v=' + x.key : null };
+  });
+}
+function stEditShorts(g, edit) {
+  const j = stShorts(g);
+  if (Array.isArray(edit) && edit.length) { j.items = clips.applyEdits(j.items, edit, stDurations(g)); stSaveShorts(g, j); }
+  return j;
+}
+// збирає ті, що ще не зібрані або змінені; одна невдача не зупиняє решту
+async function stRenderShorts(g, r, uids, quiet) {
+  const src = stSources(g), dir = stShortsDir(g), fonts = path.join(__dirname, 'ui', 'fonts');
+  const todo = stShorts(g).items.filter((x) => (uids ? uids.includes(x.uid) : !x.off && !clips.isFresh(x, src.get(x.video), dir)));
+  const files = ['Manrope.ttf', 'Unbounded.ttf'].map((f) => [f, fs.readFileSync(path.join(fonts, f))]);
+  let last = 0, failed = null;
+  for (const [i, x] of todo.entries()) {
+    stUpdate(g, { stage: 'short', done: i * 100, total: todo.length * 100, wait: null });
+    try {
+      const out = await clips.render({ dir: stDir(g), out: dir, ffmpeg: tp().ffmpeg, ffprobe: tp().ffprobe, fonts: files, signal: r.abort.signal, register: (k) => r.children.add(k),
+        onProgress: (p) => { if (Date.now() - last < 400) return; last = Date.now(); stUpdate(g, { stage: 'short', done: Math.round((i + p) * 100), total: todo.length * 100 }); } },
+      x, src.get(x.video), stShorts(g).items.filter((y) => y.uid !== x.uid));
+      const j = stShorts(g), y = j.items.find((z) => z.uid === x.uid);
+      if (y) { Object.assign(y, out); delete y.off; delete y.note; stSaveShorts(g, j); }
+    } catch (err) {
+      if (r.stopped || err instanceof ai.Stop) throw err;
+      log('story', g, 'short failed', x.hid, err.stack || err);
+      failed = failed || err;
+    }
+  }
+  if (failed && !quiet) throw failed;
+  return failed;
+}
+H('st:shorts', (g, { count, wish, edit } = {}) => {
+  if (!okGroup(g)) return { ok: false };
+  if (!stTextReady()) return { ok: false, message: stTextNotReady() };
+  const st = readJsonFile(stFile(g, 'story.json'));
+  if (!st || !st.overall) return { ok: false, message: tr('Спершу складіть хроніку.') };
+  if (running.has('st:' + g)) return { ok: false, message: tr('Зачекайте: ще триває попереднє завдання.') };
+  stEditShorts(g, edit);
+  count = Math.max(1, Math.min(15, Math.round(Number(count)) || 5));
+  return stTask(g, 'shorts', async (r) => {
+    stUpdate(g, { stage: 'shorts' });
+    const { items, usage } = await clips.pick(stTextAi(g, r), st, stShorts(g).items, { count, wish, layout: settings.stShortLayout });
+    const save = (list) => { const j = stShorts(g), by = new Map(list.map((x) => [x.uid, x])); j.items = [...list.filter((x) => !j.items.some((y) => y.uid === x.uid)), ...j.items.map((y) => by.get(y.uid) || y)]; stSaveShorts(g, j); };
+    save(items);
+    let warn = null;
+    if (settings.stRefine && aiReady()) {   // та сама перевірка, що й для ролика: модель дивиться кліп і ставить точні межі
+      const src = new Map([...stSources(g)].filter(([, f]) => fs.existsSync(f)));
+      stUpdate(g, { stage: 'refine', done: 0, total: 0, usage: { ...usage } });
+      try {
+        const f = await story.refine(stAi(g, r), { items, usage }, src, stDurations(g), (done, total, p) => { save(p.items); stUpdate(g, { stage: 'refine', done, total, wait: null, usage: { ...p.usage } }); });
+        save(f.items); Object.assign(usage, f.usage);
+      } catch (err) {   // закінчились гроші чи немає доступу: межі з журналу теж придатні
+        if (r.stopped || err instanceof ai.Stop) throw err;
+        log('story', g, 'shorts refine error', err.stack || err);
+        warn = tr('Точні межі не перевірено: {e}', { e: String(err.message || err) });
+      }
+    }
+    await stRenderShorts(g, r);
+    log('story', g, 'shorts', items.length, JSON.stringify(usage));
+    return { warn, added: items.length };
+  });
+});
+const stIdle = (g) => (!okGroup(g) ? { ok: false } : running.has('st:' + g) ? { ok: false, message: tr('Зачекайте: ще триває попереднє завдання.') } : null);
+H('st:shorts-save', (g, edit) => { const no = stIdle(g); if (no) return no; stEditShorts(g, edit); return { ok: true, shorts: stShortsView(g) }; });
+H('st:shorts-render', (g, edit, uid) => {
+  const no = stIdle(g); if (no) return no;
+  stEditShorts(g, edit);
+  return stTask(g, 'shorts', (r) => stRenderShorts(g, r, uid ? [String(uid)] : null));
+});
+H('st:short-del', (g, uid) => {
+  const no = stIdle(g); if (no) return no;
+  const j = stShorts(g), x = j.items.find((y) => y.uid === uid);
+  if (!x) return { ok: false };
+  if (x.file) { try { fs.rmSync(path.join(stShortsDir(g), x.file), { force: true }); } catch { } }
+  j.items = j.items.filter((y) => y !== x); stSaveShorts(g, j);
+  return { ok: true };
+});
+H('st:short-show', (g, uid) => {
+  const x = okGroup(g) && stShorts(g).items.find((y) => y.uid === uid), f = x && x.file && path.join(stShortsDir(g), x.file);
+  if (!f || !fs.existsSync(f)) return { ok: false };
+  shell.showItemInFolder(f);
+  return { ok: true };
+});
+// ---------------- публікація на YouTube через Buffer (buffer.js)
+const bufKey = secret(P.bufferKey);
+const bufOpts = (signal) => ({ key: bufKey.get(), fetch: fetcher, signal });
+H('buf:state', () => ({ ok: true, connected: !!(bufKey.get() && settings.bufferChannel), channel: settings.bufferChannel }));
+H('buf:connect', async (key) => {
+  key = String(key || '').trim() || bufKey.get();
+  if (!key || key.length > 500 || /\s/.test(key)) return { ok: false, message: tr('Це не схоже на ключ.') };
+  try {
+    const list = await buffer.channels({ key, fetch: fetcher });
+    if (!list.length) return { ok: false, message: tr('Ключ працює, але каналу YouTube в Buffer ще немає. Додайте його там і натисніть ще раз.') };
+    bufKey.set(key);
+    const c = list.find((x) => settings.bufferChannel && x.id === settings.bufferChannel.id) || list[0];
+    settings.bufferChannel = c; saveSettings();
+    return { ok: true, channel: c, channels: list };
+  } catch (err) { return { ok: false, message: String(err.message || err) }; }
+});
+H('buf:channel', (c) => { if (!c || !c.id || !c.org) return { ok: false }; settings.bufferChannel = { id: String(c.id), org: String(c.org), name: String(c.name || 'YouTube') }; saveSettings(); return { ok: true }; });
+H('buf:off', () => { bufKey.set(''); settings.bufferChannel = null; saveSettings(); return { ok: true }; });
+const stSetPost = (g, uid, post) => {
+  const j = stShorts(g), y = j.items.find((z) => z.uid === uid);
+  if (!y) return;
+  y.post = { ...(y.post || {}), ...post }; stSaveShorts(g, j);
+  send('short-post', { group: g, uid, post: y.post });
+};
+H('st:shorts-publish', (g, uids, edit) => {
+  const no = stIdle(g); if (no) return no;
+  const ch = settings.bufferChannel;
+  if (!bufKey.get() || !ch) return { ok: false, message: tr('Спершу підключіть YouTube.') };
+  stEditShorts(g, edit);
+  uids = (Array.isArray(uids) ? uids : []).map(String);
+  return stTask(g, 'shorts', async (r) => {
+    const failed = await stRenderShorts(g, r, uids, true);   // один не зібрався - решта все одно піде
+    const dir = stShortsDir(g), src = stSources(g), privacy = settings.stShortPrivacy, todo = stShorts(g).items.filter((x) => uids.includes(x.uid) && !(x.post && x.post.state === 'sending') && clips.isFresh(x, src.get(x.video), dir));
+    if (failed && !todo.length) throw failed;
+    let n = 0;
+    for (const [i, x] of todo.entries()) {
+      stUpdate(g, { stage: 'publish', done: i * 100 + 5, total: todo.length * 100 });
+      const o = bufOpts(r.abort.signal);
+      const asset = await buffer.upload(o, path.join(dir, x.file), ch.org);
+      if (r.stopped) throw new ai.Stop('stopped');
+      stUpdate(g, { stage: 'publish', done: i * 100 + 80, total: todo.length * 100 });
+      // спершу записуємо «могло вийти»: якщо програму закриють посеред запиту, вона не запропонує опублікувати те саме вдруге
+      stSetPost(g, x.uid, { id: null, state: 'unknown', at: Date.now(), privacy, url: null, error: null });
+      let p;
+      try { p = await buffer.publish(bufOpts(), { channelId: ch.id, assetId: asset, title: x.title, text: clips.fullDescription(x), privacy }); }   // цей запит не перериваємо
+      catch (err) { if (!err.sent) stSetPost(g, x.uid, { state: 'error', error: String(err.message || err) }); throw err; }
+      log('story', g, 'short published', x.hid, p.id, p.status);
+      stSetPost(g, x.uid, { id: p.id, state: 'sending' });
+      n++;
+    }
+    stPollPosts(g);
+    return { published: n, warn: failed ? String(failed.message || failed) : null };
+  });
+});
+// Buffer публікує сам, ще хвилину-другу: питаємо, чим скінчилось, і показуємо посилання
+const stPolls = new Set();
+async function stPollPosts(g) {
+  if (stPolls.has(g)) return;
+  stPolls.add(g);
+  try {
+    for (let i = 0, wait = 5; i < 40; i++, wait = Math.min(60, wait * 1.5)) {
+      const list = stShorts(g).items.filter((x) => x.post && x.post.state === 'sending' && x.post.id);
+      for (const x of list) if (Date.now() - x.post.at > 3600e3) stSetPost(g, x.uid, { state: 'unknown' });   // година без відповіді - хай перевірить сам користувач
+      if (!list.length || !bufKey.get()) return;
+      await new Promise((res) => setTimeout(res, (process.env.CV_BUFFER_API ? 0.3 : wait) * 1000));
+      for (const x of list) {
+        try { const s = await buffer.status(bufOpts(), x.post.id); if (s.state !== 'sending') { log('story', g, 'short post', x.post.id, JSON.stringify(s)); stSetPost(g, x.uid, s); } }
+        catch (err) { log('story', g, 'short post status', String(err.message || err)); if (err.code === 'NOT_FOUND') stSetPost(g, x.uid, { state: 'unknown' }); if (err.kind === 'key') return; }
+      }
+    }
+  } finally { stPolls.delete(g); }
+}
+H('st:copy', (s) => { clipboard.writeText(String(s || '').slice(0, 6000)); return { ok: true }; });
 // xml - для DaVinci Resolve / Premiere, md - сценарій з текстом за кадром
 H('st:export', async (g, kind) => {
   const film = okGroup(g) && readJsonFile(stFile(g, 'film.json'));

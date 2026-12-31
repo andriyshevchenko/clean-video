@@ -156,6 +156,21 @@ async function audio(ctx, info, dir) {
   return true;
 }
 
+// Прибираємо кадри, звук, manifest. Журнали подій і відповіді моделей - оплачені, їх не видаляємо ніколи.
+// other - файл відео справді інший: старі відповіді відкладаємо, щоб вони не змішались з новими
+function clear(dir, other) {
+  const st = path.join(dir, '.state'), stamp = Date.now();
+  for (const f of fs.readdirSync(dir)) if (!['.state', 'logs', 'events.json'].includes(f) && !/\.bak\.json$/.test(f)) fs.rmSync(path.join(dir, f), { recursive: true, force: true });
+  for (const f of fs.existsSync(st) ? fs.readdirSync(st) : []) {
+    const m = /^ai-(.+)-v\d+$/.exec(f);
+    if (!m && !/^old-/.test(f)) { fs.rmSync(path.join(st, f), { recursive: true, force: true }); continue; }
+    if (!m || !other) continue;
+    fs.renameSync(path.join(st, f), path.join(st, `old-${stamp}-${f}`));
+    const log = path.join(dir, 'logs', m[1] + '.json');
+    if (fs.existsSync(log)) fs.renameSync(log, path.join(dir, 'logs', `${m[1].slice(0, 80)}-${stamp}.json`));
+  }
+}
+
 // ctx: { ffmpeg, ffprobe, input, dir, videoId, intervalMs, appVersion, ffmpegVersion, game, language, signal, register,
 //        onProgress({ done, total, stage, eta }) }
 async function prepare(ctx) {
@@ -173,7 +188,7 @@ async function prepare(ctx) {
   // інші налаштування чи інше відео в тій самій папці: прибираємо все (кадри, звук, manifest, events, превʼю)
   const hasAny = fs.readdirSync(dir).some((f) => f !== '.state' && f !== 'frames') || fs.readdirSync(path.join(dir, 'frames')).length > 0 || fs.readdirSync(path.join(dir, '.state')).length > 0;
   if (!same && hasAny) {
-    for (const f of fs.readdirSync(dir)) fs.rmSync(path.join(dir, f), { recursive: true, force: true });
+    clear(dir, !!had && had.size !== want.size);
     fs.mkdirSync(path.join(dir, 'frames'), { recursive: true });
     fs.mkdirSync(path.join(dir, '.state'), { recursive: true });
   }

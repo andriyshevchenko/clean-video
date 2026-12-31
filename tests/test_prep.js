@@ -96,10 +96,14 @@ const base = { ffmpeg: 'ffmpeg', ffprobe: 'ffprobe', input: SRC, videoId: 'da_20
     assert(d <= 2, `ntsc frame ${t}: ${a} vs ${ref}`);
   }
 
-  // ---- 8. у ту саму папку - інше відео: старий звук і події не лишаються
-  fs.writeFileSync(path.join(TMP, 'ntsc', 'events.json'), '{"events":[]}');
-  await P.prepare({ ...base, dir: path.join(TMP, 'ntsc') });
-  assert(!fs.existsSync(path.join(TMP, 'ntsc', 'events.json')), 'old events removed when the folder gets another video');
+  // ---- 8. файл відео змінився: кадри й звук нові, а оплачені журнали й відповіді моделей не видаляються
+  const D = path.join(TMP, 'ntsc'), ai = (x) => path.join(D, '.state', x), put = (f, t) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, t); };
+  const lay = () => { put(path.join(D, 'events.json'), '{"events":[]}'); put(path.join(D, 'logs', 'g_m.json'), '{"events":[1]}'); put(ai('ai-g_m-v2/0.json'), '{}'); };
+  lay(); fs.utimesSync(NTSC, new Date(), new Date(Date.now() - 86400e3));
+  await P.prepare({ ...base, input: NTSC, dir: D });   // той самий файл, лише інша дата
+  assert(fs.existsSync(path.join(D, 'events.json')) && fs.existsSync(path.join(D, 'logs', 'g_m.json')) && fs.existsSync(ai('ai-g_m-v2/0.json')), 'copied file with a new date: paid logs stay');
+  await P.prepare({ ...base, dir: D });   // справді інший файл: старе відкладено, щоб не змішати
+  assert(fs.existsSync(path.join(D, 'events.json')) && !fs.existsSync(ai('ai-g_m-v2')) && fs.readdirSync(path.join(D, '.state')).some((f) => /^old-\d+-ai-g_m-v2$/.test(f)) && /^g_m-\d+\.json$/.test(fs.readdirSync(path.join(D, 'logs'))[0]), 'another file: old answers put aside, not deleted');
   assert(fs.existsSync(path.join(TMP, 'ntsc', 'audio.opus')), 'new video audio extracted');
 
   // ---- 9. відео без жодної зміни сцени: нові збірки ffmpeg вважали порожній вихід помилкою

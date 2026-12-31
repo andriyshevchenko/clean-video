@@ -36,7 +36,8 @@ const DEFAULT_MODEL = 'google/gemini-4-carbon';
 
 function readJson(f) { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } }
 function writeAtomic(f, data) { const t = f + '.tmp'; fs.writeFileSync(t, data); fs.renameSync(t, f); }
-const stateDir = (dir, model) => path.join(dir, '.state', 'ai-' + String(model).replace(/[^\w.-]+/g, '_').slice(0, 80) + '-v' + PROMPT_V);
+const logId = (model) => String(model).replace(/[^\w.-]+/g, '_').slice(0, 80);
+const stateDir = (dir, model) => path.join(dir, '.state', 'ai-' + logId(model) + '-v' + PROMPT_V);
 
 // хвилини відео (за тривалістю) і кадри кожної - для мініатюр подій
 function chunks(manifest) {
@@ -338,13 +339,29 @@ function merge(results) {
   return all;
 }
 
-function writeEvents(o, manifest, results, total) {
+function eventsOf(model, manifest, results, total) {
   const usage = results.reduce((a, r) => ({ prompt: a.prompt + r.usage.prompt, completion: a.completion + r.usage.completion, cost: a.cost + (r.usage.cost || 0) }), { prompt: 0, completion: 0, cost: 0 });
   const failed = results.filter((r) => r.failed).length;
-  const out = { video_id: manifest.video_id, model: o.model, created_at: new Date().toISOString(), chunk_ms: CHUNK_MS,
+  return { video_id: manifest.video_id, model, created_at: new Date().toISOString(), chunk_ms: CHUNK_MS,
     minutes_done: results.length, minutes_total: total, minutes_failed: failed, usage, events: merge(results) };
-  writeAtomic(path.join(o.dir, 'events.json'), JSON.stringify(out, null, 1));
+}
+// o.outs() - куди писати журнал: файл цієї моделі, а якщо він основний - ще й events.json
+function writeEvents(o, manifest, results, total) {
+  const out = eventsOf(o.model, manifest, results, total), data = JSON.stringify(out, null, 1);
+  for (const f of o.outs ? o.outs() : [path.join(o.dir, 'events.json')]) writeAtomic(f, data);
   return out;
+}
+// моделі, чиї відповіді вже є на диску, і журнал з цих відповідей - без нових запитів
+function savedModels(dir) {
+  let list = []; try { list = fs.readdirSync(path.join(dir, '.state')); } catch { }
+  return list.map((d) => new RegExp('^ai-(.+)-v' + PROMPT_V + '$').exec(d)).filter(Boolean).map((m) => ({ id: m[1], model: m[1].replace('_', '/') }));
+}
+function rebuild(dir, id, model) {
+  const manifest = readJson(path.join(dir, 'manifest.json')), sd = path.join(dir, '.state', 'ai-' + id + '-v' + PROMPT_V);
+  if (!manifest || !Array.isArray(manifest.frames) || !manifest.frames.length) return null;
+  let at = 0;
+  const all = chunks(manifest), got = all.map((ch) => { const f = path.join(sd, ch.k + '.json'), r = readJson(f); if (!r || !Array.isArray(r.events)) return null; at = Math.max(at, fs.statSync(f).mtimeMs); return { ...r, usage: r.usage || { prompt: 0, completion: 0, cost: 0 } }; }).filter(Boolean);
+  return got.length ? { ...eventsOf(model, manifest, got, all.length), created_at: new Date(at).toISOString() } : null;
 }
 
 // o: { dir, url, key, model, signal, fetch, log, onProgress({ done, total, usage }), onWait(sec, msg) }
@@ -362,7 +379,7 @@ async function recognize(o) {
   // журнал, що прийшов не від нас (з Hugging Face, з файлу): не затираємо, а відкладаємо поруч
   const evFile = path.join(o.dir, 'events.json');
   const old = fs.existsSync(evFile) ? readJson(evFile) : null;
-  if (fs.existsSync(evFile) && !(old && old.minutes_total != null)) fs.renameSync(evFile, path.join(o.dir, `events.${new Date().toISOString().replace(/[:.]/g, '-')}.bak.json`));
+  if (!o.outs && fs.existsSync(evFile) && !(old && old.minutes_total != null)) fs.renameSync(evFile, path.join(o.dir, `events.${new Date().toISOString().replace(/[:.]/g, '-')}.bak.json`));
   const all = chunks(manifest);
   const done = new Map(), prior = new Map();
   for (const ch of all) {
@@ -423,4 +440,4 @@ async function balance(key, opts = {}) {
   return d && Number.isFinite(Number(d.total_credits)) ? Number(d.total_credits) - (Number(d.total_usage) || 0) : null;
 }
 
-module.exports = { recognize, askJson, cutClip, videoPart, secToMs, sleep, checkKey, balance, chunks, clean, toAbs, parseJson, merge, Stop, ApiError, DEFAULT_URL, DEFAULT_MODEL, TAGS };
+module.exports = { recognize, logId, savedModels, rebuild, askJson, cutClip, videoPart, secToMs, sleep, checkKey, balance, chunks, clean, toAbs, parseJson, merge, Stop, ApiError, DEFAULT_URL, DEFAULT_MODEL, TAGS };
