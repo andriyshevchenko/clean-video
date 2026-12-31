@@ -1272,7 +1272,6 @@ async function loadEvs() {
     EV.loaded = true;
     const s = S.settings;
     $('#evInterval').value = String(s.evInterval || 2000);
-    $('#evPrefix').value = s.evPrefix || ''; $('#evGame').value = s.evGame || ''; $('#evLanguage').value = s.evLanguage || '';
     $('#evUpload').checked = !!s.evUpload; $('#evRepo').value = s.evRepo || '';
     $('#evAiModel').value = s.evAiModel || ''; $('#evAiAuto').checked = !!s.evAiAuto;
     $('#evAiServerUrl').value = s.evAiServerUrl || ''; $('#evAiServerModel').value = s.evAiServerModel || '';
@@ -1311,8 +1310,10 @@ const evStatus = (e) => {
   if (e.status === 'error') return e.error || tr('Помилка');
   return '';
 };
+// сага запису - префікс його назви (story.groupOf)
+const sagaId = (id) => { const m = /^(.+)_\d{4}-\d{2}-\d{2}_\d+$/.exec(String(id)); return m ? m[1] : 'video'; };
 function renderEvs() {
-  const list = [...EV.list.values()].sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+  const list = [...EV.list.values()].filter((e) => sagaId(e.id) === ST.g).sort((a, b) => a.id.localeCompare(b.id, 'en', { numeric: true }));
   $('#evList').innerHTML = list.map((e) => {
     const busy = ['queued', 'extracting', 'uploading', 'recognizing'].includes(e.status);
     const p = e.progress, u = e.upload || {};
@@ -1324,45 +1325,128 @@ function renderEvs() {
       e.aiUsage && e.aiUsage.cost ? tr('розпізнавання: ≈ ${c}', { c: e.aiUsage.cost < 0.01 ? e.aiUsage.cost.toFixed(4) : e.aiUsage.cost.toFixed(2) })
         : e.aiUsage && e.aiUsage.prompt ? tr('розпізнавання: {n} тис. токенів', { n: Math.round((e.aiUsage.prompt + e.aiUsage.completion) / 1000) }) : null].filter(Boolean).join(', ');
     const done = ['extracted', 'uploaded', 'recognized'].includes(e.status);
-    // журналу цієї моделі ще немає - розпізнати (старий лишається); є, але не весь - дорозпізнати
-    const curModel = S.settings.evAiMode === 'server' ? (S.settings.evAiServerModel || 'Qwen/Qwen3-Omni-30B-A3B-Instruct') : S.settings.evAiModel;
-    const logs = e.logs || [], mine = logs.find((x) => x.id === evSlug(curModel));
+    // модель - та, що закріплена за сагою
+    const tgt = (ST.d && ST.d.todo) || {}, logs = e.logs || [], mine = logs.find((x) => x.id === evSlug(tgt.model));
     const canAi = !busy && e.frames > 0 && (!mine || mine.failed || (mine.total != null && mine.done < mine.total));
-    const aiLabel = mine ? tr('Дорозпізнати') : logs.length ? tr('Розпізнати ще й {m}', { m: String(curModel).split('/').pop() }) : tr('Розпізнати події');
+    const aiLabel = mine ? tr('Дорозпізнати') : tr('Розпізнати події');
     return `<div class="chan-card ev-card" data-id="${esc(e.id)}" data-status="${esc(e.status)}">
       <div class="chan-top"><b>${esc(e.id)}</b><span class="chan-st">${esc(evStatus(e))}</span><span class="grow"></span>
         ${busy ? `<button class="ghost" data-ea="stop">${tr('Зупинити')}</button>` : done ? '' : `<button class="ghost" data-ea="resume">${tr('Продовжити')}</button>`}
         ${canAi ? `<button class="${e.aiDone ? 'ghost' : 'primary'}" data-ea="recognize">${aiLabel}</button>` : ''}
         ${done || e.nEvents ? `<button class="${e.status === 'recognized' ? 'primary' : 'ghost'}" data-ea="view">${tr('Журнал')}</button>` : ''}
-        ${done && S.settings.evAiMode === 'server' && (!u.at || (e.aiAt && e.aiAt > u.at)) ? `<button class="ghost" data-ea="upload">${tr('Завантажити на HF')}</button>` : ''}
+        ${done && tgt.mode === 'server' && (!u.at || (e.aiAt && e.aiAt > u.at)) ? `<button class="ghost" data-ea="upload">${tr('Завантажити на HF')}</button>` : ''}
         ${u.url && u.at ? `<button class="link" data-href="${esc(u.url)}">${tr('Папка в датасеті')}</button>` : ''}
         <button class="link" data-ea="open">${tr('Відкрити папку')}</button>
         ${busy ? '' : `<button class="link" data-ea="remove" title="${esc(tr('Прибрати зі списку. Файли на диску лишаться.'))}">${tr('Прибрати')}</button>`}</div>
       <div class="bar"><i style="width:${pct}%"></i></div>
       <div class="chan-meta">${esc(meta)}</div></div>`;
-  }).join('') || `<p class="chan-note">${esc(tr('Тут з\'являться відео, підготовлені для журналу подій.'))}</p>`;
+  }).join('') || `<p class="chan-note">${esc(tr('У цій сазі ще немає відео.'))}</p>`;
 }
-setInterval(() => { if (!$('#evView').hidden && [...EV.list.values()].some((e) => e.wait)) renderEvs(); }, 1000);
+setInterval(() => { if (!$('#stView').hidden && [...EV.list.values()].some((e) => e.wait)) renderEvs(); }, 1000);
 api.on('ev', (e) => {
   const was = EV.list.get(e.id);
   EV.list.set(e.id, e);
   if ($('#evView').hidden) return;
-  renderEvs();
-  if (!was || was.status !== e.status) loadStCards();   // нове розпізнане відео - можна доповнити хроніку
+  if (!$('#stView').hidden && sagaId(e.id) === ST.g) renderEvs();
+  if (!was || was.status !== e.status) { loadStCards(); sagaTools(e); }   // нове розпізнане відео - можна доповнити хроніку
 });
-const evAdd = async (kind) => {
-  const paths = await api.call('ev:pick', kind);
-  if (!paths || !paths.length) return;
-  const r = await api.call('ev:add', paths);
+const evAdded = (r) => { if (!r.ok) return toast(r.message || tr('Помилка'), 'bad'); toast(r.skipped ? tr('Додано: {n}. Уже були в списку: {m}.', { n: r.added, m: r.skipped }) : tr('Додано: {n}.', { n: r.added }), 'ok'); sagaReload(); };
+$('#evPickFiles').addEventListener('click', async () => {
+  const g = ST.g, paths = await api.call('ev:pick', 'files');
+  if (paths && paths.length) evAdded(await api.call('ev:add', paths, g));
+});
+// ---- нова сага і зміна назви
+const EV_PRICE = { 'google/gemini-4-carbon': 2.5, 'google/gemini-3.5-flash-lite': 0.15 };   // $ за годину відео, перевірено
+const evPrice = (model, sec) => (EV_PRICE[model] && sec ? '≈ $' + (EV_PRICE[model] * sec / 3600).toFixed(EV_PRICE[model] * sec / 3600 < 1 ? 2 : 0) : null);
+const SG = { p: null, id: null };
+function sagaDialog(p, id) {
+  Object.assign(SG, { p, id: id || null, named: !!id, ai: !!p.ai });
+  $('#sagaTitle').textContent = id ? tr('Змінити сагу') : tr('Нова сага');
+  $('#sagaSub').textContent = id ? p.folder || '' : `${p.folder} · ${tr('відео: {n}', { n: p.count })}, ${fmtSize(p.bytes)}`;
+  $('#sagaName').value = p.name || ''; $('#sagaGame').value = p.game || ''; $('#sagaLang').value = p.language || '';
+  for (const x of [$('#sagaAiRow'), $('#sagaModelRow')]) x.hidden = !!id;
+  for (const x of $$('#sagaAsk .sg-new')) x.hidden = false; $('#sagaAi').checked = !!p.ai;
+  if (id) $('#sagaModelNote').textContent = tr('Модель: {m}. Змінити її в сазі не можна: для іншої моделі створіть ще одну сагу з тієї самої папки.', { m: p.model }) + ' ' + tr('Гра й мова діють для наступних розпізнавань.');
+  else {   // цю папку вже мали й прибрали - пропонуємо повернути саме ту сагу
+    const h = p.same.find((x) => x.hidden);
+    $('#sagaMode').value = h ? h.mode : p.mode; $('#sagaModel').value = h ? h.model : p.models[p.mode]; sagaModelNote();
+  }
+  $('#sagaHide').hidden = !id; if (id) $('#sagaOk').textContent = tr('Зберегти'); $('#sagaErr').hidden = true;
+  $('#sagaAsk').hidden = false; $('#sagaName').focus(); $('#sagaName').select();
+}
+// що вийде з вибраною моделлю: ціна, чи є ключ, чи немає вже такої саги
+function sagaModelNote() {
+  const p = SG.p, mode = $('#sagaMode').value, m = $('#sagaModel').value.trim(), same = p.same, twins = same.filter((x) => x.model === m && x.mode === mode), twin = twins.find((x) => x.hidden) || twins[0], price = mode === 'openrouter' && EV_PRICE[m];
+  $('#sagaModelNote').textContent = twin ? (twin.hidden ? tr('Ви прибрали сагу «{n}» зі списку. Вона повернеться з усіма журналами, платити вдруге не треба.', { n: twin.name }) : tr('Така сага вже є: «{n}». Відкрию її.', { n: twin.name })) : [tr('Модель закріплюється за сагою назавжди.'), same.length ? tr('Для цієї папки вже є: {l}.', { l: same.map((x) => `«${x.name}» (${x.model.split('/').pop()})`).join(', ') }) : null].filter(Boolean).join(' ');
+  $('#sagaAi').disabled = !p.ready[mode]; $('#sagaAi').checked = p.ready[mode] && SG.ai; $('#sagaAiRow').hidden = !!twin;
+  for (const x of $$('#sagaAsk .sg-new')) x.hidden = !!twin;
+  $('#sagaAiText').textContent = !p.ready[mode] ? tr('Розпізнавання подій можна запустити пізніше: спершу додайте ключ у налаштуваннях.') : price ? tr('Одразу розпізнавати події (платно: {m}, ≈ ${c} за годину відео)', { m: m.split('/').pop(), c: price }) : tr('Одразу розпізнавати події (платно: {m})', { m: m.split('/').pop() });
+  $('#sagaOk').textContent = !twin ? tr('Створити') : twin.hidden ? tr('Повернути') : tr('Відкрити');
+  // друга сага з тієї ж папки: щоб назви не збіглись, додаємо модель
+  if (!SG.named) $('#sagaName').value = twin ? twin.name : p.name + (same.length && m ? ` (${m.split('/').pop()})` : '');
+}
+$('#sagaModel').addEventListener('input', sagaModelNote);
+$('#sagaMode').addEventListener('change', () => { $('#sagaModel').value = SG.p.models[$('#sagaMode').value]; sagaModelNote(); });
+$('#sagaAi').addEventListener('change', (e) => { SG.ai = e.target.checked; });
+$('#sagaName').addEventListener('input', () => { SG.named = true; });
+const sagaClose = () => { $('#sagaAsk').hidden = true; };
+$('#sagaNew').addEventListener('click', async () => {
+  const p = await api.call('saga:folder');
+  if (!p.ok) { if (p.message) toast(p.message, 'bad'); return; }
+  sagaDialog(p);
+});
+$('#sagaCancel').addEventListener('click', sagaClose);
+$('#sagaAsk').addEventListener('mousedown', (e) => { if (e.target === $('#sagaAsk')) sagaClose(); });
+document.addEventListener('keydown', (e) => { if ($('#sagaAsk').hidden) return; e.stopPropagation(); if (e.key === 'Escape') { e.preventDefault(); sagaClose(); } }, true);
+$('#sagaForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (!$('#sagaName').value.trim()) return $('#sagaName').focus();
+  const v = { name: $('#sagaName').value, game: $('#sagaGame').value, language: $('#sagaLang').value };
+  $('#sagaOk').disabled = true;
+  const r = await (SG.id ? api.call('saga:edit', SG.id, v) : api.call('saga:create', { ...v, folder: SG.p.folder, mode: $('#sagaMode').value, model: $('#sagaModel').value.trim(), ai: $('#sagaAi').checked && !$('#sagaAi').disabled })).catch((x) => ({ message: String(x.message || x) }));
+  $('#sagaOk').disabled = false;
+  if (!r.ok) { $('#sagaErr').hidden = false; $('#sagaErr').textContent = r.message || tr('Помилка'); return; }
+  sagaClose(); await loadEvs();
+  if (SG.id) return sagaReload();
+  openSt(r.id);
+  if (r.writing) toast(tr('Відео в папці ще записуються. Коли запис закінчиться, додайте їх кнопкою «Додати нові з папки».'));
+  if (r.existing) toast(r.restored ? tr('Сагу повернуто з усіма журналами.') : tr('Сага для цієї папки вже є.'));
+});
+$('#sagaHide').addEventListener('click', async () => {
+  if (!confirm(tr('Прибрати сагу зі списку? Файли, журнали й хроніка лишаться на диску. Щоб повернути, створіть сагу для тієї самої папки.'))) return;
+  const r = await api.call('saga:hide', SG.id);
+  if (!r.ok) { $('#sagaErr').hidden = false; $('#sagaErr').textContent = r.message || tr('Помилка'); return; }
+  sagaClose(); $('#stBack').click();
+});
+$('#sagaEdit').addEventListener('click', () => sagaDialog({ ...ST.d.saga, name: ST.d.name, model: ST.d.todo.model }, ST.g));
+$('#sagaFolder').addEventListener('click', () => api.call('saga:open-folder', ST.g));
+async function sagaReload() { await loadEvs(); if (ST.g && !$('#stView').hidden) await openSt(ST.g, true); }
+// кнопки над списком відео: нове з папки і те, чого вибрана модель ще не дивилась
+let sagaT = null;
+function sagaTools(e) {
+  if (e) {   // запис змінив стан - оновимо лічильники трохи згодом, одним запитом
+    if ($('#stView').hidden || sagaId(e.id) !== ST.g) return;
+    clearTimeout(sagaT); sagaT = setTimeout(async () => { const g = ST.g, d = await api.call('st:get', g); if (d && d.ok && ST.g === g && !$('#stView').hidden) { Object.assign(ST.d, { newFiles: d.newFiles, todo: d.todo, ready: d.ready, waiting: d.waiting, fresh: d.fresh, frames: d.frames }); sagaTools(); renderStory(); } }, 600);
+    return;
+  }
+  const d = ST.d, t = d.todo, m = String(t.model).split('/').pop(), c = t.mode === 'openrouter' ? evPrice(t.model, t.sec) : null;
+  $('#sagaAddNew').hidden = !d.newFiles; $('#sagaAddNew').textContent = S.settings.evAiAuto ? tr('Додати й розпізнати нові з папки: {n} (платно)', { n: d.newFiles }) : tr('Додати нові з папки: {n}', { n: d.newFiles });
+  $('#sagaRec').hidden = !t.n; $('#sagaRec').className = d.newFiles ? 'ghost' : 'primary'; $('#sagaRec').textContent = tr('Розпізнати ({m}): {n}', { m, n: t.n }) + (c ? ', ' + (t.unknown ? tr('від') + ' ' : '') + c : '');
+  $('#sagaFolder').hidden = !d.saga.folder; $('#sagaFolder').textContent = d.saga.folder || ''; $('#sagaFolder').title = d.saga.folderOk ? tr('Відкрити папку') : tr('Папки зараз немає на місці');
+}
+$('#sagaAddNew').addEventListener('click', async () => {
+  const paid = !!S.settings.evAiAuto;
+  evAdded(await api.call('saga:add-new', ST.g, { ai: paid }));
+});
+$('#sagaRec').addEventListener('click', async () => {
+  const t = ST.d.todo, c = t.mode === 'openrouter' ? evPrice(t.model, t.sec) : null;
+  if (!confirm(tr('Розпізнати відео: {n}, моделлю {m}?', { n: t.n, m: String(t.model).split('/').pop() }) + (c ? ' ' + tr('Це коштуватиме {c}.', { c }) : '') + (t.unknown ? ' ' + tr('Довжина ще невідома для {n} відео, тож вийде більше.', { n: t.unknown }) : ''))) return;
+  const r = await api.call('saga:recognize', ST.g, t.ids);
   if (!r.ok) return toast(r.message, 'bad');
-  toast(r.skipped ? tr('Додано: {n}. Уже були в списку: {m}.', { n: r.added, m: r.skipped }) : tr('Додано: {n}.', { n: r.added }), 'ok');
-  loadEvs();
-};
-$('#evPickFiles').addEventListener('click', () => evAdd('files'));
-$('#evPickFolder').addEventListener('click', () => evAdd('folder'));
+  sagaReload();
+});
 $('#evRoot').addEventListener('click', () => api.call('ev:open-root'));
-for (const [sel, key, fn] of [['#evInterval', 'evInterval', (el) => Number(el.value)], ['#evPrefix', 'evPrefix', (el) => el.value.trim()], ['#evGame', 'evGame', (el) => el.value.trim()],
-  ['#evLanguage', 'evLanguage', (el) => el.value.trim()], ['#evUpload', 'evUpload', (el) => el.checked], ['#evRepo', 'evRepo', (el) => el.value.trim()],
+for (const [sel, key, fn] of [['#evInterval', 'evInterval', (el) => Number(el.value)], ['#evUpload', 'evUpload', (el) => el.checked], ['#evRepo', 'evRepo', (el) => el.value.trim()],
   ['#evAiModel', 'evAiModel', (el) => el.value.trim()], ['#evAiAuto', 'evAiAuto', (el) => el.checked],
   ['#evAiServerUrl', 'evAiServerUrl', (el) => el.value.trim()], ['#evAiServerModel', 'evAiServerModel', (el) => el.value.trim()]]) {
   $(sel).addEventListener('change', async (e) => {
@@ -1427,7 +1511,9 @@ function renderEvLogs() {
   $('#evLogs').hidden = !list.length;
   $('#evLog').innerHTML = list.map((x) => `<option value="${esc(x.id)}">${esc([logName(x), tr('подій: {n}', { n: x.events }), x.total && x.done < x.total ? tr('{a} хв з {b}', { a: x.done, b: x.total }) : null, x.usage && x.usage.cost ? '≈ $' + x.usage.cost.toFixed(2) : null, x.id === r.main ? tr('основний') : null].filter(Boolean).join(', '))}</option>`).join('');
   $('#evLog').value = r && r.log ? r.log : '';
-  $('#evMain').hidden = $('#evLogDel').hidden = !r || r.log === r.main;
+  // журнал іншої моделі основним не робимо: у саги модель одна. Можна - журнали з файлу чи Hugging Face і повернути свій
+  const own = r && (r.log === evSlug(((ST.d || {}).todo || {}).model) || /^(imported|hugging-face)/.test(r.log || ''));
+  $('#evLogDel').hidden = !r || r.log === r.main; $('#evMain').hidden = $('#evLogDel').hidden || !own;
 }
 async function openEvPlayer(id, refresh, log) {
   const r = await api.call('ev:events', id, { refresh: !!refresh, log });
@@ -1545,11 +1631,11 @@ const stTaskText = (s) => {
 function renderStCards() {
   $('#stCards').innerHTML = ST.cards.map((c) => {
     const s = c.state && c.state.busy ? c.state : null;
-    const sub = [tr('відео: {n}', { n: c.ready }), c.minutes ? tr('{n} хв', { n: c.minutes }) : null, c.waiting ? tr('ще не розпізнано: {n}', { n: c.waiting }) : null,
-      s ? stTaskText(s) : c.title && c.fresh ? tr('є нові відео - оновіть хроніку') : null].filter(Boolean).join(', ');
-    return `<div class="chan-card st-card" data-g="${esc(c.group)}"><div class="chan-top"><b>${esc(c.title || tr('Проходження «{g}»', { g: c.group }))}</b><span class="grow"></span>
-      <button class="primary" data-g-open>${c.title ? tr('Відкрити') : tr('Хроніка, ролик, розмова')}</button></div><div class="chan-meta">${esc(sub)}</div></div>`;
-  }).join('');
+    const sub = [String(c.model).split('/').pop(), tr('відео: {n}', { n: c.total }), c.minutes ? tr('{h} год {m} хв', { h: Math.floor(c.minutes / 60), m: c.minutes % 60 }) : null, c.busy ? tr('в роботі: {n}', { n: c.busy }) : null, c.failed ? tr('з помилкою: {n}', { n: c.failed }) : null,
+      c.waiting && !c.busy ? tr('ще не розпізнано: {n}', { n: c.waiting }) : null, c.newFiles ? tr('нових у папці: {n}', { n: c.newFiles }) : null, s ? stTaskText(s) : c.title && c.fresh ? tr('є нові відео - оновіть хроніку') : null].filter(Boolean).join(', ');
+    return `<div class="chan-card st-card" data-g="${esc(c.group)}"><div class="chan-top"><b>${esc(c.name)}</b><span class="grow"></span>
+      <button class="primary" data-g-open>${tr('Відкрити')}</button></div><div class="chan-meta">${esc(sub)}</div>${c.folder ? `<div class="chan-meta">${esc(c.folder)}</div>` : ''}</div>`;
+  }).join('') || `<div class="ev-empty">${esc(tr('Тут будуть ваші саги. Натисніть «Нова сага…» і виберіть папку із записами гри.'))}</div>`;
 }
 $('#stCards').addEventListener('click', (e) => { const c = e.target.closest('[data-g-open]'); if (c) openSt(c.closest('.st-card').dataset.g); });
 const stFrame = (video, frame) => (frame && ST.d.frames[video] ? ST.d.frames[video] + frame : null);
@@ -1566,7 +1652,7 @@ async function openSt(g, reload) {
   ST.g = g; ST.d = d; ST.dirty = false;
   ST.items = d.film ? d.film.items.map((x) => ({ ...x })) : [];
   SH.items = d.shorts.map((x) => ({ ...x })); SH.dirty = false;
-  $('#stTitle').textContent = d.story ? d.story.overall.title : tr('Проходження «{g}»', { g });
+  $('#stTitle').textContent = $('#stTitle').title = d.name;
   $('#stLang').value = d.lang;
   if (!same) {
     $('#stMinutes').value = (d.film && d.film.minutes) || S.settings.stMinutes || 10;
@@ -1577,7 +1663,8 @@ async function openSt(g, reload) {
   $('#shRefine').checked = S.settings.stRefine !== false; $('#shLayout').value = S.settings.stShortLayout || 'mid';
   $('#stView').hidden = false;
   const top = $('#stFilm').scrollTop, shTop = $('#stShorts').scrollTop;
-  if (!same) stTab('story');
+  if (!same) stTab(d.story ? 'story' : 'videos');
+  renderEvs(); sagaTools();
   renderStTask(d.state); renderStory(); renderFilm(); renderShorts(); renderChat(); renderBy();
   if (!same) shBuf();
   if (!same && S.settings.stTextBy === 'claude') agentCheck();
@@ -1587,6 +1674,8 @@ function stTab(t) {
   ST.tab = t;
   $$('#stTabs button').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.v === t)));
   $$('.st-pane').forEach((p) => { p.hidden = p.dataset.p !== t; });
+  $('#stBody').classList.toggle('wide', t === 'videos'); $('#stWho').hidden = t === 'videos';
+  if (t === 'videos') $('#stVideo').pause();
   if (t === 'chat') { const c = $('#stChat'); c.scrollTop = c.scrollHeight; }
 }
 $('#stTabs').addEventListener('click', (e) => { const b = e.target.closest('[data-v]'); if (b) stTab(b.dataset.v); });
@@ -1656,7 +1745,7 @@ const AG = { st: null, seq: 0 };
 function renderBy() {
   const cl = S.settings.stTextBy === 'claude';
   $('#stBy').value = cl ? 'claude' : 'service';
-  $('#stBy').options[0].textContent = S.settings.evAiMode === 'server' ? tr('Свій сервер (RunPod)') : 'OpenRouter';
+  $('#stBy').options[0].textContent = ST.d && ST.d.todo.mode === 'server' ? tr('Свій сервер (RunPod)') : 'OpenRouter';
   $('#stCModel').hidden = !cl; $('#stCModel').value = S.settings.stClaudeModel || '';
   const a = AG.st, box = $('#stAgent');
   box.hidden = !cl || !!(a && a.ready);

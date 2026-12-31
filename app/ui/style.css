@@ -595,3 +595,9 @@ input[type="range"] { accent-color: var(--amber); width: 100%; }
 .ph-ed { white-space: nowrap; } .ph-ed button { background: none; border: 1px solid var(--line); color: var(--text-2); border-radius: 5px; width: 20px; height: 18px; padding: 0; font-size: 11px; line-height: 1; } .ph-ed button:hover { background: var(--ink-3); color: var(--text); }
 .ytm-f { display: grid; gap: 10px; margin-bottom: 14px; } .ytm-f label { display: grid; gap: 4px; font-size: 12px; color: var(--text-3); }
 .ytm-f input { background: var(--ink); border: 1px solid var(--line); border-radius: 8px; color: var(--text); padding: 9px 11px; font: inherit; font-size: 14px; user-select: text; } .ask-note.bad { color: var(--red); }
+.st-body.wide { grid-template-columns: minmax(0, 1fr); } .st-body.wide .st-stage { display: none; } .st-body.wide .st-side { border-left: 0; }
+.st-who { display: flex; align-items: center; gap: 10px; padding: 10px 18px; border-bottom: 1px solid rgba(255,255,255,.06); } .st-who[hidden] { display: none; }
+#evPlayer { z-index: 21; } #evList .chan-card { max-width: 1040px; width: 100%; justify-self: center; } #evList.st-scroll { display: grid; gap: 14px; align-content: start; }
+.saga-lead { margin: 0; flex: 1; } .ask-btns .grow { flex: 1; } .sw-t { font-style: normal; } #sagaFolder { overflow-wrap: anywhere; text-align: right; }
+#sagaModelRow { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: end; } #sagaModelRow[hidden] { display: none; } #sagaModelRow select { background: var(--ink); border: 1px solid var(--line); border-radius: 8px; color: var(--text); padding: 9px; font: inherit; font-size: 13px; } #sagaModelNote { margin: 0; }
+#sagaAsk [hidden] { display: none !important; }

@@ -20,6 +20,7 @@ const ai = require('./lib/ai');
 const story = require('./lib/story');
 const clips = require('./lib/clips');
 const evlogs = require('./lib/evlogs');
+const sagaLib = require('./lib/sagas');
 const buffer = require('./lib/buffer');
 const ytmusic = require('./lib/ytmusic');
 const agent = require('./lib/agent');
@@ -36,7 +37,8 @@ const P = {
   jobs: path.join(HOME, 'work', 'jobs.json'),
   chans: path.join(HOME, 'work', 'channels.json'),   // «Транскрипти каналу»
   bufferKey: path.join(HOME, 'buffer-key.bin'),   // ключ Buffer, зашифрований
-  evlog: path.join(HOME, 'work', 'evlog.json'),   // «Журнал подій»: підготовлені відео
+  evlog: path.join(HOME, 'work', 'evlog.json'),   // відео всіх саг
+  sagas: path.join(HOME, 'work', 'sagas.json'),
   hfToken: path.join(HOME, 'hf-token.bin'),
   aiKey: path.join(HOME, 'ai-key.bin'),   // ключ сервісу розпізнавання подій (OpenRouter тощо), зашифрований   // токен Hugging Face, зашифрований засобами Windows
   work: path.join(HOME, 'work'),
@@ -1454,12 +1456,49 @@ const aiKey = {
   set(k, mode) { const o = originOf(aiTarget(mode).url); if (!o) return; const keys = aiKey.all(); if (k) keys[o] = k; else delete keys[o]; aiStore.set(Object.keys(keys).length ? JSON.stringify({ keys }) : ''); },
 };
 // чи можна розпізнавати: OpenRouter - потрібен ключ; свій сервер - потрібна адреса (ключ - якщо сервер його просить)
-const aiReady = () => settings.evAiMode === 'server' ? !!aiTarget().url : !!aiKey.get();
-const aiNotReady = () => settings.evAiMode === 'server' ? tr('Вкажіть адресу свого сервера (налаштування вгорі).') : tr('Спершу збережіть ключ сервісу розпізнавання (налаштування вгорі).');
+const aiReady = (mode = settings.evAiMode) => mode === 'server' ? !!aiTarget('server').url : !!aiKey.get('openrouter');
+const aiNotReady = (mode = settings.evAiMode) => mode === 'server' ? tr('Вкажіть адресу свого сервера (налаштування вгорі).') : tr('Спершу збережіть ключ сервісу розпізнавання (налаштування вгорі).');
 let evs = [];
 try { evs = JSON.parse(fs.readFileSync(P.evlog, 'utf8')); } catch { }
 for (const e of evs) { e.only = null; if (['extracting', 'uploading', 'recognizing', 'queued'].includes(e.status)) { e.status = 'stopped'; e.wait = null; } }
 const evRoot = () => path.join(settings.outDir, tr('Журнал подій'));
+// ---- саги (sagas.js): { id, name ('' - з хроніки), folder, game, language, hidden }
+let sagas = sagaLib.load(P.sagas, (...a) => log('sagas', ...a));
+const saveSagas = () => { try { JSON.parse(fs.readFileSync(P.sagas, 'utf8')); fs.copyFileSync(P.sagas, P.sagas + '.bak'); } catch { }   // зіпсованим файлом добру копію не затираємо
+  writeAtomic(P.sagas, JSON.stringify(sagas, null, 1)); };
+// гра й мова - властивості саги. Старим записуємо ті, з якими їхні відео вже готували: гра входить у ключ прочитаних журналів,
+// і нова сага з іншою грою не має на них впливати
+// диск із файлами саги зараз недоступний (зовнішній чи мережевий): нічого про сагу не вирішуємо й нічого платного не запускаємо
+const sagaOffline = (g) => { const made = evs.filter((e) => story.groupOf(e.id) === g && (e.frames || e.nEvents || e.aiDone)); return made.length > 0 && !made.some((e) => fs.existsSync(e.dir)); };
+const offlineText = () => tr('Файли цієї саги зараз недоступні. Підключіть диск, на якому вони лежать.');
+const syncSagas = () => {
+  let changed = sagaLib.sync(sagas, evs);
+  for (const s of sagas) {
+    if ((s.game != null && s.language != null) || sagaOffline(s.id)) continue;
+    let m = null; for (const e of evs) if (story.groupOf(e.id) === s.id && (m = readJsonFile(path.join(e.dir, 'manifest.json')))) break;
+    if (s.game == null) s.game = (m ? m.game : settings.evGame) || '';
+    if (s.language == null) s.language = (m && m.language) || settings.evLanguage || '';
+    changed = true;
+  }
+  if (changed) try { saveSagas(); } catch (e) { log('sagas', e.message); }
+};
+const sagaBy = (id) => sagas.find((s) => s.id === id && !s.hidden);
+const sagaOf = (e) => sagas.find((s) => s.id === story.groupOf(e.id));
+// Модель саги вибирають під час створення і потім не міняють. Сагам зі старих версій закріплюємо ту, якою зроблено основні журнали
+function sagaTarget(g) {
+  const s = sagas.find((x) => x.id === g);
+  if (s && !s.model && sagaOffline(g)) return { ...aiTarget(), offline: true };
+  if (s && !s.model) {
+    const n = new Map();
+    for (const e of evs) if (story.groupOf(e.id) === g) { const a = (evSync(e).logs || []).find((x) => x.id === e.log); if (a && a.model && a.id === ai.logId(a.model)) { const x = n.get(a.model) || { k: 0, cost: 0 }; x.k++; x.cost += (a.usage && a.usage.cost) || 0; n.set(a.model, x); } }
+    const top = [...n].sort((a, b) => b[1].k - a[1].k)[0];   // лише журнали, які програма зробила сама: у файлі ззовні може бути будь-яка назва
+    if (top) { s.model = top[0]; s.mode = !top[1].cost && (settings.evAiMode === 'server' || top[0] === aiTarget('server').model) ? 'server' : 'openrouter'; } else { const t = aiTarget(); s.model = t.model; s.mode = t.mode; }
+    try { saveSagas(); } catch (e) { log('sagas', e.message); }
+  }
+  const mode = s && s.mode === 'server' ? 'server' : 'openrouter';
+  return { mode, url: aiTarget(mode).url, model: s ? s.model : aiTarget().model };
+}
+const modeOf = (e) => sagaTarget(story.groupOf(e.id)).mode;
 let evSaveT = null;
 const saveEvs = () => { try { writeAtomic(P.evlog, JSON.stringify(evs, null, 1)); } catch { } };
 function evUpdate(e, patch) { Object.assign(e, patch); send('ev', e); clearTimeout(evSaveT); evSaveT = setTimeout(saveEvs, 500); }
@@ -1490,9 +1529,13 @@ async function evRun(e) {
   try {
     if (!fs.existsSync(e.source)) throw new Error(tr('Файл відео не знайдено: {f}', { f: path.basename(e.source) }));
     evUpdate(e, { status: 'extracting', error: null, wait: null });
+    if (e.from) {   // не скопіювалось - зупиняємось: інакше довелося б платити за журнал, який уже є
+      try { await sagaLib.copyTwin(e.from, e.dir, ai.logId(sagaTarget(story.groupOf(e.id)).model)); } catch (err) { throw new Error(tr('Не вдалося взяти готові кадри й журнал з іншої саги: {e}', { e: err.message })); }
+      delete e.from;
+    }
     const res = await prep.prepare({
       ffmpeg: t.ffmpeg, ffprobe: t.ffprobe, input: e.source, dir: e.dir, videoId: e.id, intervalMs: e.intervalMs,
-      game: settings.evGame || null, language: settings.evLanguage || null, appVersion: app.getVersion(), ffmpegVersion: await ffmpegVersion(),
+      game: (sagaOf(e) || {}).game || null, language: (sagaOf(e) || {}).language || null, appVersion: app.getVersion(), ffmpegVersion: await ffmpegVersion(),
       signal: r.abort.signal, register: (k) => r.children.add(k),
       onProgress: (p) => {
         const now = Date.now();
@@ -1507,8 +1550,8 @@ async function evRun(e) {
     // only: кнопка «Розпізнати» не чекає на Hugging Face, кнопка «Завантажити» не запускає платне розпізнавання
     if (e.ai && e.only !== 'upload') await evRecognize(e, r);
     const token = hfToken.get();
-    if (e.upload && token && hf.validRepo(settings.evRepo) && e.only !== 'ai' && (settings.evAiMode === 'server' || e.only === 'upload')) await evUpload(e, r, token);
-    else if (e.aiDone && e.status !== 'recognized') evUpdate(e, { status: 'recognized' });
+    if (e.upload && token && hf.validRepo(settings.evRepo) && e.only !== 'ai' && (modeOf(e) === 'server' || e.only === 'upload')) await evUpload(e, r, token);
+    else if (evSync(e).aiDone && e.status !== 'recognized') evUpdate(e, { status: 'recognized' });
   } catch (err) {
     if (r.stopped || err instanceof prep.Stop || err instanceof hf.Stop || err instanceof ai.Stop) evUpdate(e, { status: 'stopped', wait: null });
     else { log('ev', e.id, 'error', err.stack || err); evUpdate(e, { status: 'error', error: String(err.message || err), wait: null }); }
@@ -1537,17 +1580,18 @@ function evSync(e) {
   return e;
 }
 async function evRecognize(e, r) {
-  if (!aiReady()) throw new Error(aiNotReady());
-  const { url, model } = aiTarget();
+  if (sagaOffline(story.groupOf(e.id))) throw new Error(offlineText());
+  const { url, model, mode } = sagaTarget(story.groupOf(e.id));
+  if (!aiReady(mode)) throw new Error(aiNotReady(mode));
   evSync(e);
   if (!e.logsV) throw new Error(tr('Не вдалося зберегти попередній журнал окремо, тому розпізнавання не почато. Перевірте місце на диску й доступ до папки.'));
   const id = ai.logId(model);
   if (!e.logs.some((x) => x.id === e.log)) e.log = id;   // перший журнал запису - одразу основний; наступні основним робить користувач
   evUpdate(e, { status: 'recognizing', wait: null, progress: null, recLog: id, recModel: model });
   const out = await ai.recognize({
-    dir: e.dir, url, key: aiKey.get(), model, signal: r.abort.signal, fetch: fetcher, log: (...a) => log('ev', e.id, ...a),
+    dir: e.dir, url, key: aiKey.get(mode), model, signal: r.abort.signal, fetch: fetcher, log: (...a) => log('ev', e.id, ...a),
     // кожна відповідь моделі - у загальний облік витрат (вкладка «Витрати»)
-    onUsage: (u) => usageLog.record({ s: 'events', mode: aiTarget().mode, job: e.id, model, tin: u.prompt, tout: u.completion, usd: u.cost }),
+    onUsage: (u) => usageLog.record({ s: 'events', mode, job: e.id, model, tin: u.prompt, tout: u.completion, usd: u.cost }),
     outs: () => { fs.mkdirSync(path.join(e.dir, 'logs'), { recursive: true }); return [evlogs.file(e.dir, id), ...(e.log === id ? [evlogs.main(e.dir)] : [])]; },
     source: e.source, ffmpeg: tp().ffmpeg,   // модель дивиться шматки самого відео, зі звуком
     onProgress: (p) => evUpdate(e, { wait: null, progress: { done: p.done, total: p.total, stage: 'ai' }, aiUsage: p.usage }),
@@ -1557,7 +1601,7 @@ async function evRecognize(e, r) {
   e.status = 'recognized'; evSync(e);
   evUpdate(e, { ai: false, aiAt: Date.now(), progress: null, wait: null });
 }
-H('ev:list', () => ({ ok: true, list: evs.map(evSync), root: evRoot(), tokenSet: !!hfToken.get(), aiKeySet: !!aiKey.get('openrouter'), aiServerKeySet: !!aiKey.get('server'), encrypted: safeStorage.isEncryptionAvailable() }));
+H('ev:list', () => ({ ok: true, list: evs.filter((e) => !(sagaOf(e) || {}).hidden).map(evSync), root: evRoot(), tokenSet: !!hfToken.get(), aiKeySet: !!aiKey.get('openrouter'), aiServerKeySet: !!aiKey.get('server'), encrypted: safeStorage.isEncryptionAvailable() }));
 // залишок на рахунку OpenRouter - для вкладки «Витрати»
 // вкладка «Витрати» оновлюється кожні 5 с - баланс питаємо в OpenRouter не частіше раза на 2 хв
 let aiBalCache = null;
@@ -1573,7 +1617,7 @@ H('ai:balance', async () => {
 H('ev:recognize', (id) => {
   const e = evs.find((x) => x.id === id);
   if (!e) return { ok: false };
-  if (!aiReady()) return { ok: false, message: aiNotReady() };
+  if (!aiReady(modeOf(e))) return { ok: false, message: aiNotReady(modeOf(e)) };
   const busy = running.has('ev:' + id) || evQueue.includes(id);
   e.ai = true; if (!busy) e.only = 'ai';   // уже йде - розпізнавання просто додається до поточного запуску
   return ipcResume(id);
@@ -1598,33 +1642,126 @@ H('ev:pick', async (kind) => {
     filters: kind === 'folder' ? undefined : [{ name: tr('Відео'), extensions: ['mp4', 'mkv', 'mov', 'webm', 'avi', 'flv', 'ts', 'm4v'] }] });
   return r.canceled ? null : r.filePaths;
 });
-H('ev:add', (paths) => {
+function evAdd(paths, { saga, ai: recognize } = {}) {
   if (!tools.status(HOME).core) return { ok: false, message: tr('Інструменти ще завантажуються.') };
   const files = [];
   for (const p of Array.isArray(paths) ? paths : []) {
-    try {
-      const st = fs.statSync(p);
-      if (st.isDirectory()) {   // папка: усі відео в ній (без підпапок), за назвою - тоді номери за день ідуть по порядку
-        for (const f of fs.readdirSync(p).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))) if (prep.VIDEO_EXT.test(f)) files.push(path.join(p, f));
-      } else if (prep.VIDEO_EXT.test(p)) files.push(p);
-    } catch { }
+    try { if (fs.statSync(p).isDirectory()) files.push(...(sagaLib.videosIn(p) || [])); else if (prep.VIDEO_EXT.test(p)) files.push(p); } catch { }
   }
   if (!files.length) return { ok: false, message: tr('Відео не знайдено.') };
   // зайняті й ті назви, папки яких уже є на диску (запис прибрали зі списку, а файли лишились)
   const taken = new Set(evs.map((x) => x.id));
   try { for (const d of fs.readdirSync(evRoot())) taken.add(d); } catch { }
+  // те саме відео може бути в кількох сагах: у кожної своя модель
+  const have = new Set(evs.filter((x) => !saga || story.groupOf(x.id) === saga.id).map((x) => sagaLib.norm(x.source))), mode = saga ? sagaTarget(saga.id).mode : settings.evAiMode, model = saga ? sagaTarget(saga.id).model : null;
+  const wantAi = !!((recognize == null ? settings.evAiAuto : recognize) && aiReady(mode));
   let added = 0, skipped = 0;
   for (const f of files) {
-    if (evs.some((x) => x.source === f)) { skipped++; continue; }
-    const id = prep.makeVideoId(f, settings.evPrefix, taken);
+    if (have.has(sagaLib.norm(f))) { skipped++; continue; }
+    have.add(sagaLib.norm(f));
+    const home = sagas.find((s) => (s.gone || []).some((x) => sagaLib.norm(x.source) === sagaLib.norm(f)) && (!saga || s === saga));
+    if (home) {
+      const old = home.gone.find((x) => sagaLib.norm(x.source) === sagaLib.norm(f));
+      home.gone = home.gone.filter((x) => x !== old); saveSagas();
+      if (fs.existsSync(old.dir) && !evs.some((x) => x.id === old.id)) { evs.push({ ...old, ai: wantAi && !old.aiDone, status: 'queued', createdAt: Date.now() }); added++; continue; }
+    }
+    const id = prep.makeVideoId(f, saga ? saga.id : settings.evPrefix, taken);
     taken.add(id);
     const e = { id, source: f, dir: path.join(evRoot(), id), intervalMs: [500, 1000, 2000].includes(Number(settings.evInterval)) ? Number(settings.evInterval) : 2000,
       // копія на Hugging Face потрібна лише для свого сервера (RunPod забирає кадри звідти)
-      upload: settings.evAiMode === 'server' && !!settings.evUpload, ai: !!(settings.evAiAuto && aiReady()), status: 'queued', createdAt: Date.now() };
-    evs.push(e); send('ev', e); evEnqueue(id); added++;
+      upload: mode === 'server' && !!settings.evUpload, ai: wantAi, status: 'queued', createdAt: Date.now() };
+    // це відео вже є в іншій сазі: кадри беремо звідти, а якщо там є журнал нашої моделі - і його, вдруге не платимо
+    const twin = saga && [...evs, ...sagas.flatMap((x) => x.gone || [])].filter((x) => sagaLib.norm(x.source) === sagaLib.norm(f)).sort((x, y) => sagaLib.hasModel(y.dir, ai.logId(model)) - sagaLib.hasModel(x.dir, ai.logId(model)))[0];
+    if (twin) e.from = twin.dir;
+    evs.push(e); added++;
   }
+  syncSagas();
+  for (const e of evs.slice(evs.length - added)) { send('ev', e); evEnqueue(e.id); }
   saveEvs();
   return { ok: true, added, skipped };
+}
+H('ev:add', (paths, g, opts) => { const s = g ? sagaBy(g) : null; return g && !s ? { ok: false } : evAdd(paths, { ...(opts || {}), saga: s }); });
+// папка для нової саги: скільки там відео, як назвати, чи немає вже такої саги
+H('saga:folder', async () => {
+  const r = await dialog.showOpenDialog(win, { title: tr('Папка з відео'), properties: ['openDirectory'] });
+  return r.canceled || !r.filePaths[0] ? { ok: false } : sagaPreview(r.filePaths[0]);
+});
+function sagaPreview(folder) {
+  const list = sagaLib.videosIn(folder);
+  if (!list || !list.length) return { ok: false, message: tr('У цій папці немає відео.') };
+  let bytes = 0; for (const f of list) try { bytes += fs.statSync(f).size; } catch { }
+  const same = sagas.filter((s) => s.folder && sagaLib.norm(s.folder) === sagaLib.norm(folder)).map((s) => ({ id: s.id, name: sagaTitle(s), hidden: !!s.hidden, model: sagaTarget(s.id).model, mode: sagaTarget(s.id).mode }));
+  return { ok: true, folder, count: list.length, bytes, name: path.basename(folder) || folder, game: settings.evGame || '', language: settings.evLanguage || '', ai: !!settings.evAiAuto,
+    mode: aiTarget().mode, models: { openrouter: aiTarget('openrouter').model, server: aiTarget('server').model }, ready: { openrouter: aiReady('openrouter'), server: aiReady('server') }, same };
+}
+const sagaTitle = (s) => { const st = readJsonFile(stFile(s.id, 'story.json')); return sagaName(s, st && st.overall && st.overall.title); };
+H('saga:preview', (folder) => sagaPreview(String(folder || '')));
+H('saga:create', ({ folder, name, game, language, mode, model, ai: recognize } = {}) => {
+  const p = sagaPreview(String(folder || ''));
+  if (!p.ok) return p;
+  const str = (x, n) => String(x || '').replace(/\s+/g, ' ').trim().slice(0, n);
+  mode = mode === 'server' ? 'server' : 'openrouter'; model = str(model, 120).replace(/\s/g, '') || p.models[mode];
+  const twins = p.same.filter((x) => x.model === model && x.mode === mode), same = twins.find((x) => x.hidden) || twins[0];
+  if (same) {   // папка й модель ті самі - це та сама сага; прибрану повертаємо з усім, що в ній було
+    const s = sagas.find((x) => x.id === same.id); delete s.hidden; saveSagas();
+    return { ok: true, id: s.id, existing: true, restored: same.hidden };
+  }
+  if (!tools.status(HOME).core) return { ok: false, message: tr('Інструменти ще завантажуються.') };
+  const taken = new Set([...sagas.map((s) => s.id), ...evs.map((e) => story.groupOf(e.id))]);
+  try { for (const d of fs.readdirSync(evRoot())) taken.add(d.replace(/_story$/, '').replace(/_\d{4}-\d{2}-\d{2}_\d+$/, '')); } catch { }
+  const s = { id: sagaLib.newId(name || p.name, taken), name: str(name, 120) || p.name, folder, mode, model, game: str(game, 200), language: str(language, 8), createdAt: Date.now() };
+  sagas.push(s);
+  // підставимо їх і наступного разу
+  settings.evGame = s.game || settings.evGame; settings.evLanguage = s.language || settings.evLanguage; settings.evAiMode = mode;
+  settings[mode === 'server' ? 'evAiServerModel' : 'evAiModel'] = model; saveSettings(); saveSagas();
+  const done = sagaLib.fresh(folder, []);   // запис, що саме пишеться, додамо пізніше кнопкою «нові з папки»: за недописаний платили б двічі
+  if (!done.length) return { ok: true, id: s.id, added: 0, writing: true };
+  const r = evAdd(done, { saga: s, ai: !!recognize });
+  if (!r.ok) { sagas = sagas.filter((x) => x !== s); saveSagas(); return r; }
+  return { ok: true, id: s.id, added: r.added };
+});
+H('saga:edit', (id, { name, game, language } = {}) => {
+  const s = sagaBy(id); if (!s) return { ok: false };
+  const str = (x, k) => String(x || '').replace(/\s+/g, ' ').trim().slice(0, k);
+  // гра й мова - підказки моделі для наступних розпізнавань
+  if (typeof game === 'string' && s.game != null && str(game, 200) !== s.game) { if (s.digestGame == null && fs.existsSync(stFile(id, 'story.json'))) s.digestGame = s.game; s.game = str(game, 200); saveSagas(); }
+  if (typeof language === 'string' && s.language != null && str(language, 8) !== s.language) { s.language = str(language, 8); saveSagas(); }
+  const n = String(name || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+  if (n && n !== sagaTitle(s)) { s.name = n; saveSagas(); }   // не міняли - назва й далі береться з хроніки
+  return { ok: true };
+});
+H('saga:hide', (id) => {
+  const s = sagaBy(id); if (!s) return { ok: false };
+  if (evs.some((e) => story.groupOf(e.id) === id && (running.has('ev:' + e.id) || evQueue.includes(e.id))) || running.has('st:' + id) || running.has('stc:' + id)) return { ok: false, message: tr('Спершу зупиніть завдання цієї саги.') };
+  s.hidden = true; saveSagas();
+  return { ok: true };
+});
+// список папки памʼятаємо кілька секунд: його питають на кожну зміну стану, а папка буває мережева
+const sagaScans = new Map();
+function sagaScan(folder) {
+  const c = sagaScans.get(folder);
+  if (c && Date.now() - c.at < c.ttl) return c.list;
+  const t = Date.now(), list = sagaLib.fresh(folder, []);
+  sagaScans.set(folder, { at: Date.now(), ttl: Math.min(60e3, Math.max(3000, (Date.now() - t) * 20)), list });
+  return list;
+}
+function sagaFresh(s) {
+  if (!s || !s.folder) return [];
+  // відео іншої саги з тією ж моделлю - не нове: OBS пише всі ігри в одну папку
+  const t = sagaTarget(s.id), other = new Set(sagas.filter((x) => x !== s && sagaTarget(x.id).model === t.model && sagaTarget(x.id).mode === t.mode).map((x) => x.id));
+  const known = new Set([...evs.filter((e) => { const g = story.groupOf(e.id); return g === s.id || other.has(g); }), ...sagas.flatMap((x) => (x === s || other.has(x.id) ? x.gone || [] : []))].map((e) => sagaLib.norm(e.source)));
+  return sagaScan(s.folder).filter((f) => !known.has(sagaLib.norm(f)));
+}
+H('saga:add-new', (id, opts) => { const s = sagaBy(id), list = sagaFresh(s); return !s ? { ok: false } : list.length ? evAdd(list, { saga: s, ai: !!(opts && opts.ai) }) : { ok: true, added: 0 }; });
+// усі відео саги, яких її модель ще не дивилась
+const evTodo = (g) => { const id = ai.logId(sagaTarget(g).model); return evs.filter((e) => story.groupOf(e.id) === g && !running.has('ev:' + e.id) && !evQueue.includes(e.id)).filter((e) => { const l = (evSync(e).logs || []).find((x) => x.id === id); return !l || l.failed || !evlogs.complete(l); }); };
+H('saga:recognize', (g, ids) => {
+  if (!sagaBy(g)) return { ok: false };
+  if (sagaOffline(g)) return { ok: false, message: offlineText() };
+  if (!aiReady(sagaTarget(g).mode)) return { ok: false, message: aiNotReady(sagaTarget(g).mode) };
+  const list = evTodo(g).filter((e) => !Array.isArray(ids) || ids.includes(e.id)).sort(story.byOrder);   // рівно ті, на які погодились
+  for (const e of list) { e.ai = true; e.only = 'ai'; ipcResume(e.id); }
+  return { ok: true, n: list.length };
 });
 H('ev:resume', (id) => {
   const e = evs.find((x) => x.id === id);
@@ -1645,9 +1782,13 @@ H('ev:remove', (id) => {   // лише зі списку: кадри на дис
   const r = running.get('ev:' + id);
   if (r) { r.stopped = true; r.abort.abort(); for (const k of r.children) killTree(k); }
   const i = evQueue.indexOf(id); if (i >= 0) evQueue.splice(i, 1);
+  const e = evs.find((x) => x.id === id), s = e && sagaOf(e);
+  // памʼятаємо прибране: у «нових з папки» його не показуємо, а додане знову повертається зі своїм журналом
+  if (s) { s.gone = [...(s.gone || []).filter((x) => x.id !== id), { ...e, only: null, status: 'stopped', progress: null, wait: null }]; saveSagas(); }
   evs = evs.filter((x) => x.id !== id); saveEvs();
   return { ok: true };
 });
+H('saga:open-folder', (g) => { const s = sagaBy(g); if (s && s.folder && fs.existsSync(s.folder)) shell.openPath(s.folder); return { ok: !!s }; });
 H('ev:open-root', () => { fs.mkdirSync(evRoot(), { recursive: true }); shell.openPath(evRoot()); return { ok: true }; });
 H('ev:open', (id) => { const e = evs.find((x) => x.id === id); if (e) { fs.mkdirSync(e.dir, { recursive: true }); shell.openPath(e.dir); } return { ok: !!e }; });
 // «Завантажити»: розмір перед завантаженням, потім саме завантаження в черзі
@@ -1791,7 +1932,8 @@ function stDir(g) {
 }
 const stFile = (g, f) => path.join(stDir(g), f);
 const readJsonFile = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } };
-const stGroups = () => [...new Set(evs.map((e) => story.groupOf(e.id)))];
+syncSagas();   // до першого запуску будь-чого
+const stGroups = () => sagas.filter((s) => !s.hidden).map((s) => s.id);
 const okGroup = (g) => typeof g === 'string' && stGroups().includes(g);
 // журнали читаємо з диска лише коли вони змінились: записів буває й 50
 const stCache = new Map();
@@ -1809,6 +1951,9 @@ const stEvents = (id) => { const e = evs.find((x) => x.id === id), c = e && stLo
 // назва гри - та, з якою записи готувались (у налаштуваннях уже може бути інша гра)
 const stGames = new Map();
 function stGame(g) {
+  const s = sagas.find((x) => x.id === g);
+  // назву гри виправили вже після хроніки - прочитані журнали лишаються зі старою, щоб не платити за них удруге
+  if (s && s.game != null) return (s.digestGame != null ? s.digestGame : s.game) || null;
   if (!stGames.has(g)) for (const e of evs.filter((x) => story.groupOf(x.id) === g)) { const m = readJsonFile(path.join(e.dir, 'manifest.json')); if (m) { stGames.set(g, m.game || null); break; } }
   return stGames.has(g) ? stGames.get(g) : settings.evGame || null;
 }
@@ -1829,9 +1974,9 @@ const stFresh = (st, ready) => { const have = new Map(((st && st.videos) || []).
 const stSources = (g) => new Map(evs.filter((e) => story.groupOf(e.id) === g).map((e) => [e.id, e.source]));
 const stDurations = (g) => new Map(evs.filter((e) => story.groupOf(e.id) === g && e.duration).map((e) => [e.id, Math.round(e.duration * 1000)]));
 function stAi(g, r, extra = {}) {
-  const { url, model, mode } = aiTarget();
+  const { url, model, mode } = sagaTarget(g);
   return {
-    dir: stDir(g), url, model, key: aiKey.get(), lang: stLang(), game: stGame(g), fetch: fetcher, signal: r.abort.signal, ffmpeg: tp().ffmpeg, ffprobe: tp().ffprobe,
+    dir: stDir(g), url, model, key: aiKey.get(mode), lang: stLang(), game: stGame(g), fetch: fetcher, signal: r.abort.signal, ffmpeg: tp().ffmpeg, ffprobe: tp().ffprobe,
     log: (...a) => log('story', g, ...a), register: (k) => r.children.add(k),
     onUsage: (u) => usageLog.record({ s: 'events', mode, job: 'story:' + g, model, tin: u.prompt, tout: u.completion, usd: u.cost }),
     onWait: (sec) => stUpdate(g, { wait: sec ? Date.now() + sec * 1000 : null }), ...extra,
@@ -1846,8 +1991,8 @@ function stTextAi(g, r, extra = {}) {
     onUsage: (u) => usageLog.record({ s: 'events', mode: 'claude', job: 'story:' + g, model, tin: u.prompt, tout: u.completion, usd: 0 }), ...extra };
 }
 let agentApiKey = false;   // у Claude Code увійшли ключем API - тоді платили б за кожен запит, а не підпискою
-const stTextReady = () => (stByClaude() ? !!agent.find() && !agentApiKey : aiReady());
-const stTextNotReady = () => (stByClaude() ? agentApiKey ? tr('У Claude Code вхід виконано з ключем API: запити оплачуватимуться окремо, а не підпискою. Увійдіть з обліковим записом Claude.') : tr('Claude Code не знайдено. Встановіть його або виберіть інший спосіб.') : aiNotReady());
+const stTextReady = (g) => (stByClaude() ? !!agent.find() && !agentApiKey : aiReady(sagaTarget(g).mode));
+const stTextNotReady = (g) => (stByClaude() ? agentApiKey ? tr('У Claude Code вхід виконано з ключем API: запити оплачуватимуться окремо, а не підпискою. Увійдіть з обліковим записом Claude.') : tr('Claude Code не знайдено. Встановіть його або виберіть інший спосіб.') : aiNotReady(sagaTarget(g).mode));
 // вікно терміналу з офіційною командою: і встановлення, і вхід користувач бачить і підтверджує сам
 async function agentWindow(name, lines) {
   if (process.platform !== 'win32') return { ok: false, message: tr('Доступно лише у Windows.') };
@@ -1864,6 +2009,7 @@ H('agent:login', () => {
 });
 // одне завдання на проходження за раз: хроніка, сценарій або склейка
 async function stTask(g, task, fn) {
+  if (sagaOffline(g)) return { ok: false, message: offlineText() };
   if (running.has('st:' + g)) return { ok: false, message: tr('Зачекайте: ще триває попереднє завдання.') };
   const r = track('st:' + g);
   fs.mkdirSync(stDir(g), { recursive: true });
@@ -1879,10 +2025,13 @@ async function stTask(g, task, fn) {
     return stopped ? { ok: false, stopped: true } : { ok: false, message: String(err.message || err), kind: err.kind };
   } finally { untrack('st:' + g, r); }
 }
-H('st:list', () => ({ ok: true, list: stGroups().map((g) => {
-  const { ready, waiting } = stVideos(g), st = readJsonFile(stFile(g, 'story.json'));
-  return { group: g, ready: ready.length, waiting: waiting.length, minutes: Math.round(ready.reduce((s, v) => s + v.duration_ms, 0) / 60000), title: st && st.overall ? st.overall.title : null, fresh: stFresh(st, ready), state: stState.get(g) || null };
-}).filter((x) => x.ready) }));
+const sagaName = (s, title) => s.name || title || (s.folder && path.basename(s.folder)) || s.id;
+H('st:list', () => { if (sagas.some((s) => s.game == null || s.language == null)) syncSagas(); return stList(); });
+const stList = () => ({ ok: true, list: sagas.filter((s) => !s.hidden).map((s) => {
+  const g = s.id, mine = evs.filter((e) => story.groupOf(e.id) === g), { ready, waiting } = stVideos(g), st = readJsonFile(stFile(g, 'story.json')), title = st && st.overall ? st.overall.title : null;
+  return { group: g, name: sagaName(s, title), folder: s.folder || null, model: sagaTarget(g).model, total: mine.length, ready: ready.length, waiting: waiting.length, minutes: Math.round(mine.reduce((a, e) => a + (e.duration || 0), 0) / 60),
+    busy: mine.filter((e) => ['queued', 'extracting', 'recognizing', 'uploading'].includes(e.status)).length, failed: mine.filter((e) => e.status === 'error').length, title, fresh: stFresh(st, ready), newFiles: sagaFresh(s).length, createdAt: s.createdAt || 0, state: stState.get(g) || null };
+}).sort((a, b) => b.createdAt - a.createdAt) });
 function stFilms(g) {
   let list = []; try { list = fs.readdirSync(stDir(g)); } catch { }
   return list.map((f) => /-film-(\d+)\.mp4$/.exec(f) && { file: f, n: Number(/-film-(\d+)\.mp4$/.exec(f)[1]) }).filter(Boolean).sort((a, b) => b.n - a.n)
@@ -1892,12 +2041,15 @@ H('st:get', (g) => {
   if (!okGroup(g)) return { ok: false };
   stPollPosts(g);   // минулого разу могли закрити програму раніше, ніж YouTube прийняв відео
   const { ready, waiting } = stVideos(g), st = readJsonFile(stFile(g, 'story.json')), film = readJsonFile(stFile(g, 'film.json'));
-  return { ok: true, group: g, ready: ready.map((v) => v.id), waiting, story: st && st.overall ? st : null, fresh: stFresh(st, ready), film, films: stFilms(g), shorts: stShortsView(g), chat: readJsonFile(stFile(g, 'chat.json')) || [],
+  const saga = sagaBy(g), todo = evTodo(g);
+  return { ok: true, group: g, name: sagaName(saga, st && st.overall && st.overall.title), saga: { name: saga.name, folder: saga.folder || null, folderOk: !!(saga.folder && fs.existsSync(saga.folder)), game: saga.game || '', language: saga.language || '' },
+    newFiles: sagaFresh(saga).length, todo: { n: todo.length, ids: todo.map((e) => e.id), unknown: todo.filter((e) => !e.duration).length, sec: todo.reduce((a, e) => a + (e.duration || 0), 0), model: sagaTarget(g).model, mode: sagaTarget(g).mode },
+    ready: ready.map((v) => v.id), waiting, story: st && st.overall ? st : null, fresh: stFresh(st, ready), film, films: stFilms(g), shorts: stShortsView(g), chat: readJsonFile(stFile(g, 'chat.json')) || [],
     frames: Object.fromEntries(evs.filter((e) => story.groupOf(e.id) === g).map((e) => [e.id, pathToFileURL(e.dir + path.sep).href])), dir: stDir(g), lang: stLang(), state: stState.get(g) || null };
 });
 H('st:build', (g) => {
   if (!okGroup(g)) return { ok: false };
-  if (!stTextReady()) return { ok: false, message: stTextNotReady() };
+  if (!stTextReady(g)) return { ok: false, message: stTextNotReady(g) };
   return stTask(g, 'build', async (r) => {
     const { ready } = stVideos(g);
     const st = await story.build(stTextAi(g, r, { videos: ready, onProgress: (p) => stUpdate(g, { stage: p.stage, done: p.done, total: p.total, usage: { ...p.usage } }) }));
@@ -1907,7 +2059,7 @@ H('st:build', (g) => {
 });
 H('st:plan', (g, { minutes, wish } = {}) => {
   if (!okGroup(g)) return { ok: false };
-  if (!stTextReady()) return { ok: false, message: stTextNotReady() };
+  if (!stTextReady(g)) return { ok: false, message: stTextNotReady(g) };
   const st = readJsonFile(stFile(g, 'story.json'));
   if (!st || !st.overall) return { ok: false, message: tr('Спершу складіть хроніку.') };
   minutes = Math.max(1, Math.min(60, Math.round(Number(minutes)) || 10));
@@ -1915,7 +2067,7 @@ H('st:plan', (g, { minutes, wish } = {}) => {
     stUpdate(g, { stage: 'plan' });
     let film = await story.plan(stTextAi(g, r), st, { minutes, wish });
     writeAtomic(stFile(g, 'film.json'), JSON.stringify(film, null, 1));
-    if (settings.stRefine && aiReady()) film = await stRefineFilm(g, r, film);   // без ключа сервісу - межі з журналу
+    if (settings.stRefine && aiReady(sagaTarget(g).mode)) film = await stRefineFilm(g, r, film);   // без ключа сервісу - межі з журналу
     log('story', g, 'film plan', film.items.length, 'items', JSON.stringify(film.usage));
     stUpdate(g, { usage: film.usage });
   });
@@ -1931,7 +2083,7 @@ async function stRefineFilm(g, r, film) {
 }
 H('st:refine', (g, edit) => {
   if (!okGroup(g)) return { ok: false };
-  if (!aiReady()) return { ok: false, message: aiNotReady() };
+  if (!aiReady(sagaTarget(g).mode)) return { ok: false, message: aiNotReady(sagaTarget(g).mode) };
   if (running.has('st:' + g)) return { ok: false, message: tr('Зачекайте: ще триває попереднє завдання.') };
   const film = stSaveFilm(g, edit);
   if (!film) return { ok: false, message: tr('Спершу складіть сценарій.') };
@@ -1975,7 +2127,7 @@ H('st:render', (g, { edit, quality } = {}) => {
 H('st:chat', async (g, q) => {
   q = String(q || '').trim().slice(0, 3000);
   if (!okGroup(g) || !q) return { ok: false };
-  if (!stTextReady()) return { ok: false, message: stTextNotReady() };
+  if (!stTextReady(g)) return { ok: false, message: stTextNotReady(g) };
   const st = readJsonFile(stFile(g, 'story.json'));
   if (!st || !st.overall) return { ok: false, message: tr('Спершу складіть хроніку.') };
   if (running.has('stc:' + g)) return { ok: false, message: tr('Зачекайте на відповідь.') };
@@ -2050,7 +2202,7 @@ async function stRenderShorts(g, r, uids, quiet) {
 }
 H('st:shorts', (g, { count, wish, edit } = {}) => {
   if (!okGroup(g)) return { ok: false };
-  if (!stTextReady()) return { ok: false, message: stTextNotReady() };
+  if (!stTextReady(g)) return { ok: false, message: stTextNotReady(g) };
   const st = readJsonFile(stFile(g, 'story.json'));
   if (!st || !st.overall) return { ok: false, message: tr('Спершу складіть хроніку.') };
   if (running.has('st:' + g)) return { ok: false, message: tr('Зачекайте: ще триває попереднє завдання.') };
@@ -2062,7 +2214,7 @@ H('st:shorts', (g, { count, wish, edit } = {}) => {
     const save = (list) => { const j = stShorts(g), by = new Map(list.map((x) => [x.uid, x])); j.items = [...list.filter((x) => !j.items.some((y) => y.uid === x.uid)), ...j.items.map((y) => by.get(y.uid) || y)]; stSaveShorts(g, j); };
     save(items);
     let warn = null;
-    if (settings.stRefine && aiReady()) {   // та сама перевірка, що й для ролика: модель дивиться кліп і ставить точні межі
+    if (settings.stRefine && aiReady(sagaTarget(g).mode)) {   // та сама перевірка, що й для ролика: модель дивиться кліп і ставить точні межі
       const src = new Map([...stSources(g)].filter(([, f]) => fs.existsSync(f)));
       stUpdate(g, { stage: 'refine', done: 0, total: 0, usage: { ...usage } });
       try {
