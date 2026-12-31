@@ -95,6 +95,7 @@ const DEFAULTS = {
   evAiMode: 'openrouter', evAiModel: 'google/gemini-4-carbon', evAiServerUrl: '', evAiServerModel: '', evAiAuto: true, evModelMigrated: true,
   // «Проходження»: мова хроніки й підписів ('' - мова програми), довжина ролика (хв), якість
   stLang: '', stMinutes: 10, stQuality: '720', stRefine: true, stShortN: 5, stShortLayout: 'mid', stShortPrivacy: 'public', bufferChannel: null,
+  ytmPlaylists: {},   // акаунт YouTube Music -> плейлист «Clean Video»
   ytmAuto: false,   // пісні з посилань YouTube Music після очищення - одразу в бібліотеку
   stTextBy: 'service', stClaudeModel: '',   // хто пише хроніку, сценарій і відповіді: сервіс (OpenRouter) чи Claude Code за підпискою
   evInterval: 2000, evPrefix: 'da', evUpload: true, evRepo: '',   // датасет: «користувач/назва», вводить користувач
@@ -1054,14 +1055,32 @@ const ytmWho = (a) => (a ? [a.name, a.handle].filter(Boolean).join(' ') : '');
 const YTM_TICK = process.env.CV_YTM_UP ? 200 : 5e3, YTM_LIMIT = process.env.CV_YTM_UP ? 1500 : 150e3;
 const ytmPend = new Map();   // id -> { job, until, polled }
 let ytmWatching = false;
-function ytmDone(job, seen) {
+const ytmToast = (t, pl) => toast(pl ? tr('«{t}» у YouTube Music, у плейлисті Clean Video', { t }) : tr('«{t}» у YouTube Music: Бібліотека → Пісні → Завантаження', { t }), 'ok');
+async function ytmDone(job, seen, o, vid) {
   ytmPend.delete(job.id);
   log('ytm', job.id, 'seen in library:', seen);
   if (!jobs.includes(job) || !job.ytm || job.ytm.state !== 'checking') return;
   ytmSet(job, { ytm: { ...job.ytm, state: 'done', seen } });
   const t = job.ytm.title;
-  if (seen) toast(tr('«{t}» у YouTube Music: Бібліотека → Пісні → Завантаження', { t }), 'ok');
+  if (seen) ytmToast(t, vid && await ytmPlaylist(o, job, vid));
   else toast(tr('YouTube Music прийняв «{t}», але в бібліотеці її ще не видно.', { t }), 'bad');
+}
+// пісню - у плейлист «Clean Video»; у кожного акаунта свій. По одній: інакше дві пісні створили б два плейлисти
+let ytmPlQ = Promise.resolve();
+function ytmPlaylist(o, job, videoId) {
+  const p = ytmPlQ.then(async () => {
+    if (!jobs.includes(job) || !job.ytm || job.ytm.pl) return !!(job.ytm && job.ytm.pl);
+    const y = job.ytm, who = y.who || '', all = settings.ytmPlaylists || {};
+    try {
+      const id = await ytmusic.toPlaylist(o, videoId, all[who]);
+      if (id !== all[who]) { settings.ytmPlaylists = { ...all, [who]: id }; saveSettings(); }
+      if (job.ytm === y) ytmSet(job, { ytm: { ...y, vid: videoId, pl: id, gone: false } });
+      log('ytm', job.id, 'in playlist');
+      return true;
+    } catch (e) { log('ytm playlist', job.id, e.message); return false; }
+  });
+  ytmPlQ = p.catch(() => {});
+  return p;
 }
 async function ytmWatch() {
   if (ytmWatching) return;
@@ -1078,7 +1097,8 @@ async function ytmWatch() {
           if (l) {
             x.polled = true;
             // не знаємо, що було до завантаження, - однакова назва нічого не доводить
-            if (ytmusic.findSong(l.rows, x.job.ytm.title, x.job.ytm.old)) { ytmDone(x.job, x.job.ytm.old ? true : null); continue; }
+            const vid = ytmusic.findSong(l.rows, x.job.ytm.title, x.job.ytm.old);
+            if (vid) { await ytmDone(x.job, x.job.ytm.old ? true : null, o, vid); continue; }
           }
           if (Date.now() > x.until) ytmDone(x.job, x.polled ? false : null);
         }
@@ -1113,7 +1133,10 @@ async function ytmSend(job) {
       const base = { at: Date.now(), rev, who, title: t.title, old };
       log('ytm', job.id, dup ? 'duplicate' : 'accepted', name, 'account:', who ? 'known' : 'unknown', 'same title before:', old ? old.length : 'unknown');
       // такий самий файл там уже є - це сказав сам YouTube Music
-      if (dup) { ytmSet(job, { ytm: { state: 'done', ...base, old: [], dup, seen: true } }); toast(tr('«{t}» у YouTube Music: Бібліотека → Пісні → Завантаження', { t: t.title }), 'ok'); return; }
+      if (dup) { ytmSet(job, { ytm: { state: 'done', ...base, old: [], dup, seen: true } });
+        let vid = null; try { const x = ytmusic.sameTitle((await ytmusic.uploads(o)).rows, t.title); if (x.length === 1) vid = x[0]; } catch (e) { log('ytm list', e.message); }
+        ytmToast(t.title, vid && await ytmPlaylist(o, job, vid)); return;
+      }
       ytmSet(job, { ytm: { state: 'checking', ...base } });
       if (jobs.includes(job)) { ytmPend.set(job.id, { job, until: Date.now() + YTM_LIMIT, polled: false }); ytmWatch(); }
     });
@@ -1129,7 +1152,29 @@ async function ytmSend(job) {
 }
 // чи пісня справді в бібліотеці -> { ok, who, seen: true | false | null (не знаємо) }
 const ytmChecks = new Map(); let ytmCheckQ = Promise.resolve();
-H('ytm:check', (id) => {
+// пісні, завантажені до появи плейлиста, складаємо туди самі: один вхід і один список на всі. Лише того акаунта, в який увійшли
+async function ytmSweep() {
+  const todo = () => jobs.filter((j) => j.ytm && j.ytm.state === 'done' && !j.ytm.pl && !j.ytm.gone && (j.ytm.tries || 0) < 5);
+  if (!todo().length || settings.account === 'none' || !tools.status(HOME).core) return;
+  const r = track('ytm-sweep');
+  try {
+    await ytmSession('ytm-check', r, async (o) => {
+      const who = ytmWho(await ytmAccount(o)); if (!who) return;
+      const l = await ytmusic.uploads(o);
+      for (const job of todo()) {
+        const y = job.ytm; if (y.who && y.who !== who) continue;
+        const ids = ytmusic.sameTitle(l.rows, y.title || (job.ytmTags || ytmDefaults(job)).title).filter((id) => !(y.old || []).includes(id));
+        // пісні давно немає - видалили; однакових кілька - не вгадуємо
+        if (ids.length !== 1) { ytmSet(job, { ytm: { ...y, tries: (y.tries || 0) + 1, ...(!ids.length && !l.more && Date.now() - (y.at || 0) > 864e5 ? { gone: true } : {}) } }); continue; }
+        ytmSet(job, { ytm: { ...y, who, seen: true, tries: (y.tries || 0) + 1 } });
+        await ytmPlaylist(o, job, ids[0]);
+      }
+    });
+  } catch (e) { log('ytm sweep', e.message); } finally { untrack('ytm-sweep', r); }
+}
+setTimeout(() => { ytmCheckQ = ytmCheckQ.then(ytmSweep).catch(() => {}); }, process.env.CV_YTM_UP ? 1500 : 20e3);
+H('ytm:check', (id) => ytmCheck(id));
+function ytmCheck(id) {
   const job = jobs.find((j) => j.id === id), y = job && job.ytm;
   if (!y || y.state !== 'done') return { ok: false };
   if (ytmChecks.has(id)) return ytmChecks.get(id);
@@ -1137,19 +1182,25 @@ H('ytm:check', (id) => {
     const r = track('ytmc:' + id);
     try {
       return await ytmSession('ytm-check', r, async (o) => {
-        const who = ytmWho(await ytmAccount(o)), l = await ytmusic.uploads(o), hit = ytmusic.findSong(l.rows, y.title || (job.ytmTags || ytmDefaults(job)).title, y.old);
+        const who = ytmWho(await ytmAccount(o));
+        // у програмі вже інший акаунт: про пісню з попереднього нічого не стверджуємо
+        if (y.who && who && who !== y.who) return { ok: true, who: y.who, other: who, seen: y.seen, pl: y.pl };
+        const l = await ytmusic.uploads(o), hit = ytmusic.findSong(l.rows, y.title || (job.ytmTags || ytmDefaults(job)).title, y.old);
         // не знайшли на першій сторінці, а є ще - нічого не стверджуємо; відоме «невідомим» не замінюємо
         let seen = hit ? (y.old === null ? null : true) : l.more || y.dup ? null : false;
         if (seen === null && y.seen != null) seen = y.seen;
         log('ytm check', id, 'rows', l.rows.length, 'more', l.more, 'seen', seen);
-        if (jobs.includes(job) && job.ytm === y) ytmSet(job, { ytm: { ...y, who, seen } });   // за цей час могли почати нове завантаження
-        return { ok: true, who, seen };
+        if (jobs.includes(job) && job.ytm === y) {   // за цей час могли почати нове завантаження
+          ytmSet(job, { ytm: { ...y, who, seen } });
+          if (seen && hit) await ytmPlaylist(o, job, hit);
+        }
+        return { ok: true, who, seen, pl: job.ytm && job.ytm.pl };
       });
     } catch (e) { if (!r.stopped) log('ytm check', id, e.message); return { ok: false, message: r.stopped ? '' : String(e.message || e) }; } finally { untrack('ytmc:' + id, r); ytmChecks.delete(id); }
   };
   const p = ytmCheckQ.then(go); ytmCheckQ = p.catch(() => {}); ytmChecks.set(id, p);
   return p;
-});
+}
 // бібліотека - у Firefox програми: там той самий акаунт, у який пішла пісня
 H('ytm:open', () => {
   const url = ytmusic.ORIGIN + '/library', t = tp();

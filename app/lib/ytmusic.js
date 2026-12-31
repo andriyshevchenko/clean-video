@@ -89,10 +89,10 @@ async function upload(o, file, name) {
 
 // ---- що насправді видно в бібліотеці: «прийнято» від сервера ще не означає, що пісня там зʼявилась
 const API = () => process.env.CV_YTM_API || ORIGIN + '/youtubei/v1/';
-async function api(o, endpoint, body) {
+async function api(o, endpoint, body, next = '') {
   const client = { clientName: 'WEB_REMIX', clientVersion: `1.${new Date().toISOString().slice(0, 10).replace(/-/g, '')}.01.00`, hl: 'en' };
-  const r = await o.fetch(API() + endpoint + '?alt=json&prettyPrint=false', { method: 'POST', redirect: 'error', headers: { Authorization: o.auth(), 'X-Origin': ORIGIN, 'X-Goog-AuthUser': '0', 'Content-Type': 'application/json' }, body: JSON.stringify({ context: { client, user: {} }, ...body }), signal: AbortSignal.any([AbortSignal.timeout(30e3), ...(o.signal ? [o.signal] : [])]) });
-  if (!r.ok) throw new MusicError(`${endpoint}: ${r.status}`, r.status === 401 || r.status === 403 ? 'auth' : 'other');
+  const r = await o.fetch(API() + endpoint + '?alt=json&prettyPrint=false' + (next && `&ctoken=${encodeURIComponent(next)}&continuation=${encodeURIComponent(next)}`), { method: 'POST', redirect: 'error', headers: { Authorization: o.auth(), 'X-Origin': ORIGIN, 'X-Goog-AuthUser': '0', 'Content-Type': 'application/json' }, body: JSON.stringify({ context: { client, user: {} }, ...body }), signal: AbortSignal.any([AbortSignal.timeout(30e3), ...(o.signal ? [o.signal] : [])]) });
+  if (!r.ok) throw Object.assign(new MusicError(`${endpoint}: ${r.status}`, r.status === 401 || r.status === 403 ? 'auth' : 'other'), { status: r.status });
   return r.json();
 }
 function each(x, key, fn) { if (!x || typeof x !== 'object') return; if (!Array.isArray(x) && x[key]) fn(x[key]); for (const v of Object.values(x)) each(v, key, fn); }
@@ -118,4 +118,47 @@ const sameTitle = (rows, title) => rows.filter((r) => norm(r.title) === norm(tit
 // old - id пісень з такою самою назвою, які були там до завантаження
 const findSong = (rows, title, old) => sameTitle(rows, title).find((id) => !(old || []).includes(id)) || null;
 
-module.exports = { account, uploads, findSong, sameTitle, ORIGIN, parse, guessTags, cookies, authHeader, prepare, upload, MusicError };
+// ---- плейлист «Clean Video»: у телефоні завантажені пісні сховані, а плейлисти видно одразу
+const PLAYLIST = 'Clean Video';
+const plId = (s) => String(s || '').replace(/^VL/, '');
+async function findPlaylist(o) {
+  let id = null, next = '';
+  for (let page = 0; page < 20 && !id && (page === 0 || next); page++) {
+    const j = await api(o, 'browse', { browseId: 'FEmusic_liked_playlists' }, next); next = '';
+    each(j, 'musicTwoRowItemRenderer', (d) => {
+      const n = d.title && d.title.runs && d.title.runs[0] && d.title.runs[0].navigationEndpoint, x = plId(n && n.browseEndpoint && n.browseEndpoint.browseId);
+      // чужий збережений плейлист з такою назвою не наш: у нього немає пункту «Редагувати»
+      let own = false; each(d.menu, 'playlistEditorEndpoint', (m) => { if (x && m.playlistId === x) own = true; });
+      if (!id && own && runs(d.title).trim() === PLAYLIST) id = x;
+    });
+    each(j, 'nextContinuationData', (c) => { next = c.continuation || next; });
+  }
+  return id;
+}
+// чи плейлист ще є і чи пісня вже в ньому
+async function inPlaylist(o, id, videoId) {
+  let j; try { j = await api(o, 'browse', { browseId: 'VL' + id }); } catch (e) { if ([400, 403, 404].includes(e.status)) return { exists: false }; throw e; }
+  let exists = false, has = false;
+  for (const k of ['musicResponsiveHeaderRenderer', 'musicEditablePlaylistDetailHeaderRenderer', 'musicDetailHeaderRenderer', 'musicPlaylistShelfRenderer']) each(j, k, () => { exists = true; });
+  each(j, 'musicResponsiveListItemRenderer', (d) => { for (const k of ['playlistItemData', 'watchEndpoint']) each(d, k, (x) => { if (x.videoId === videoId) has = true; }); });
+  return { exists, has };
+}
+async function addToPlaylist(o, id, videoId) {
+  const j = await api(o, 'browse/edit_playlist', { playlistId: id, actions: [{ action: 'ACTION_ADD_VIDEO', addedVideoId: videoId }] });
+  if (!/SUCCEEDED/.test(String(j.status || ''))) throw new MusicError('edit_playlist: ' + String(j.status || 'no status').slice(0, 60), 'other');
+}
+// known - id з минулого разу. Плейлист видалили - шукаємо за назвою, інакше створюємо закритий -> id.
+// Не вдалося додати в наявний - помилка, а не ще один плейлист
+async function toPlaylist(o, videoId, known) {
+  for (const get of [() => known, () => findPlaylist(o)]) {
+    const id = await get(); if (!id) continue;
+    const st = await inPlaylist(o, id, videoId); if (!st.exists) continue;
+    if (!st.has) await addToPlaylist(o, id, videoId);
+    return id;
+  }
+  const j = await api(o, 'playlist/create', { title: PLAYLIST, description: '', privacyStatus: 'PRIVATE', videoIds: [videoId] });
+  if (!j.playlistId) throw new MusicError('playlist/create', 'other');
+  return plId(j.playlistId);
+}
+
+module.exports = { PLAYLIST, toPlaylist, account, uploads, findSong, sameTitle, ORIGIN, parse, guessTags, cookies, authHeader, prepare, upload, MusicError };

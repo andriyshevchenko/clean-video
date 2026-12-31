@@ -819,8 +819,8 @@ async function openYtm(id) {
 }
 // чи пісня справді там, у якому акаунті й де її шукати
 function ytmState(y, checking, err) {
-  $('#ytmStateText').textContent = [checking ? tr('Перевіряю, чи пісня на місці…') : err ? tr('Не вдалося перевірити: {e}', { e: err }) : y.seen === true ? tr('Пісня є у вашій бібліотеці.') : y.seen === false ? tr('YouTube Music не показує цю пісню. Щойно додана може зʼявитися за кілька хвилин. Якщо не зʼявиться, натисніть «Додати» ще раз.') : tr('YouTube Music прийняв пісню, але побачити її в бібліотеці програма не змогла. Подивіться самі.'),
-    y.who ? tr('Акаунт: {a}.', { a: y.who }) : ''].filter(Boolean).join(' ');
+  $('#ytmStateText').textContent = [checking ? tr('Перевіряю, чи пісня на місці…') : err ? tr('Не вдалося перевірити: {e}', { e: err }) : y.seen === true ? (y.pl ? tr('Пісня є в YouTube Music, додано у плейлист Clean Video.') : tr('Пісня є у вашій бібліотеці.')) : y.seen === false ? tr('YouTube Music не показує цю пісню. Щойно додана може зʼявитися за кілька хвилин. Якщо не зʼявиться, натисніть «Додати» ще раз.') : tr('YouTube Music прийняв пісню, але побачити її в бібліотеці програма не змогла. Подивіться самі.'),
+    y.who ? tr('Акаунт: {a}.', { a: y.who }) : '', y.other ? tr('Зараз у програмі інший акаунт: {a}.', { a: y.other }) : ''].filter(Boolean).join(' ');
   $('#ytmState').classList.toggle('bad', !checking && y.seen === false);
 }
 $('#ytmOpen').addEventListener('click', async () => { const r = await api.call('ytm:open'); if (!r.ok) toast(r.message || tr('Помилка'), 'bad'); });

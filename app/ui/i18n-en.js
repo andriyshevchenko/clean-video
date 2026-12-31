@@ -894,7 +894,6 @@
   "Довжина ще невідома для {n} відео, тож вийде більше.": "The length of {n} videos is not known yet, so it will cost more.",
   "Файли цієї саги зараз недоступні. Підключіть диск, на якому вони лежать.": "This saga's files are not available right now. Connect the drive they are on.",
   "Гра й мова діють для наступних розпізнавань.": "The game and language apply to future recognition.",
-  "Де шукати пісню: Бібліотека → Пісні → Завантаження. У загальному списку бібліотеки її немає. Бачите її лише ви.": "Where to find the song: Library → Songs → Uploads. It is not in the general library list. Only you can see it.",
   "Відкрити бібліотеку": "Open library",
   "Офіційного способу для програм Google не дає, тому Clean Video надсилає файл із вашим входом, як сторінка YouTube Music. Це може перестати працювати, а Google може попросити увійти знову. В акаунт бренду YouTube Music пісень не приймає.": "Google offers no official way for apps, so Clean Video sends the file with your sign-in, like the YouTube Music page does. This may stop working, and Google may ask you to sign in again. YouTube Music does not accept uploads to brand accounts.",
   "«{t}» у YouTube Music: Бібліотека → Пісні → Завантаження": "“{t}” is in YouTube Music: Library → Songs → Uploads",
@@ -909,6 +908,10 @@
   "YouTube Music: прийнято, не перевірено": "YouTube Music: accepted, not verified",
   "YouTube Music прийняв пісню, але побачити її в бібліотеці програма не змогла. Подивіться самі.": "YouTube Music accepted the song, but the app could not see it in the library. Please check yourself.",
   "Спершу закрийте вікно Firefox з бібліотекою YouTube Music.": "Close the Firefox window with the YouTube Music library first.",
+  "«{t}» у YouTube Music, у плейлисті Clean Video": "“{t}” is in YouTube Music, in the Clean Video playlist",
+  "Програма покладе пісню у ваш плейлист Clean Video, його видно і в телефоні. Саму пісню бачите лише ви.": "The app puts the song into your Clean Video playlist, which you can also see on your phone. Only you can see the song itself.",
+  "Пісня є в YouTube Music, додано у плейлист Clean Video.": "The song is in YouTube Music, added to the Clean Video playlist.",
+  "Зараз у програмі інший акаунт: {a}.": "The app is now signed in to another account: {a}.",
 };
   if (typeof module !== 'undefined' && module.exports) module.exports = D;
   else root.CV_EN = D;

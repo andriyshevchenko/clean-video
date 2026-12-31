@@ -68,6 +68,18 @@ const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'cv-ytm-'));
   assert(Y.findSong(up.rows, 'пісня х (clean)', ['old']) === 'n' && Y.findSong(up.rows, 'Пісня Х (Clean)', ['n', 'old']) === null && Y.findSong([{ id: 'a', title: '!!!' }], '???') === null && Y.findSong([{ id: 'a', title: '???' }], '???') === 'a' && Y.findSong(up.rows, 'Інша') === null);
   await assert.rejects(Y.uploads({ ...oo, fetch: async () => ({ ok: false, status: 401 }) }), (e) => e.kind === 'auth');
 
+  // плейлист: знайомий - одразу в нього і без повторів; видалили - шукаємо свій за назвою (чужий не чіпаємо); немає - створюємо закритий; збій - другого не створюємо
+  const pl = (id, title, own) => ({ musicTwoRowItemRenderer: { title: { runs: [{ text: title, navigationEndpoint: { browseEndpoint: { browseId: 'VL' + id } } }] }, menu: { menuRenderer: { items: own ? [{ menuNavigationItemRenderer: { navigationEndpoint: { playlistEditorEndpoint: { playlistId: id } } } }] : [{ x: { confirmDialogEndpoint: {} } }] } } } });
+  const W = { lists: [], pls: {}, refuse: false, log: [], fail: 0 };
+  const po = { auth: () => 'A', fetch: async (u, i) => { const b = JSON.parse(i.body), ep = u.split('/v1/')[1].split('?')[0]; W.log.push(ep); if (W.fail) return { ok: false, status: W.fail };
+    if (ep === 'browse' && /^VL/.test(b.browseId)) { const p = W.pls[b.browseId.slice(2)]; return p ? ok({ h: { musicResponsiveHeaderRenderer: {} }, c: p.map((v) => ({ musicResponsiveListItemRenderer: { playlistItemData: { videoId: v } } })) }) : { ok: false, status: 404 }; }
+    if (ep === 'browse') return ok(/ctoken=N1/.test(u) ? { x: W.lists.slice(1) } : { x: W.lists.slice(0, 1), n: { nextContinuationData: { continuation: 'N1' } } });
+    if (ep === 'playlist/create') { assert(b.title === 'Clean Video' && b.privacyStatus === 'PRIVATE'); W.pls.PLnew = [...b.videoIds]; return ok({ playlistId: 'PLnew' }); }
+    if (W.refuse) return ok({ status: 'STATUS_FAILED' }); W.pls[b.playlistId].push(b.actions[0].addedVideoId); return ok({ status: 'STATUS_SUCCEEDED' }); } };
+  assert.strictEqual(await Y.toPlaylist(po, 'v1', null), 'PLnew'); await Y.toPlaylist(po, 'v2', 'PLnew'); await Y.toPlaylist(po, 'v2', 'PLnew'); assert.deepStrictEqual(W.pls, { PLnew: ['v1', 'v2'] });
+  W.pls = { PLalien: [], PLmine: [] }; W.lists = [pl('PLalien', 'Clean Video', false), pl('PLmine', 'Clean Video', true)]; assert.strictEqual(await Y.toPlaylist(po, 'v', 'PLnew'), 'PLmine'); assert.deepStrictEqual(W.pls, { PLalien: [], PLmine: ['v'] });
+  W.log = []; W.refuse = true; await assert.rejects(Y.toPlaylist(po, 'w', 'PLmine')); W.fail = 503; await assert.rejects(Y.toPlaylist(po, 'w', 'PLmine')); assert(!W.log.includes('playlist/create'));
+
   // власна фраза глушиться цілою у готовому файлі, навіть довша за 1.5 с; окреме слово - як і раніше, до 1.5 с
   const S = { padBefore: 0, padAfter: 0, replaceWith: 'silence' };
   assert.deepStrictEqual(clean.intervals([{ i: 0, n: 5, s: 2, e: 6, kind: 'phrase', on: true }, { i: 9, s: 8, e: 12, kind: 'manual', on: true }, { i: 3, n: 2, s: 0, e: 1, kind: 'phrase', on: false }], S), [[2, 6], [8, 9.5]]);
