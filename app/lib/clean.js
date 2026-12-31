@@ -622,12 +622,27 @@ function detect(words, settings) {
   return hits.sort((a, b) => a.s - b.s);
 }
 
+// Очищення заново: фрази й слова, які людина додала сама, переносимо в новий список (номери слів могли змінитись - шукаємо за часом)
+function keepOwn(old, words, hits) {
+  const own = (old || []).filter((h) => h && h.on && (h.kind === 'phrase' || h.kind === 'manual'));
+  if (!own.length || !words.length) return hits;
+  const near = (t) => { let lo = 0, hi = words.length - 1; while (lo < hi) { const m = (lo + hi) >> 1; if (words[m].e < t) lo = m + 1; else hi = m; } return lo; };
+  const have = new Set(hits.map((h) => h.i)), out = hits.slice();
+  for (const h of own) {
+    const i = near(h.s + 0.05), j = h.kind === 'phrase' ? Math.max(i, near(h.e - 0.05)) : i;
+    if (h.kind === 'manual') { if (have.has(i)) continue; have.add(i); }
+    out.push({ ...h, i, ...(h.kind === 'phrase' ? { n: j - i + 1 } : {}) });
+  }
+  return out.sort((a, b) => a.s - b.s);
+}
+
 // ---------------------------------------------------------------- інтервали
 function intervals(hits, settings) {
   const pre = (Number(settings.padBefore) || 0) / 1000;
   const post = (Number(settings.padAfter) || 0) / 1000;
   const iv = hits.filter((h) => h.on).map((h) => {
-    const e = Math.min(h.e, h.s + 1.5);          // Whisper іноді тягне кінець слова в паузу
+    // Whisper іноді тягне кінець слова в паузу; фразу глушимо цілою - її межі вибрала людина
+    const e = h.kind === 'phrase' ? h.e : Math.min(h.e, h.s + 1.5);
     return [Math.max(0, h.s - pre), e + post];
   }).sort((a, b) => a[0] - b[0]);
   const out = [];
@@ -757,4 +772,4 @@ async function render({ t, settings, file, hits, signal, onProgress, register })
   return { out, intervals: iv };
 }
 
-module.exports = { findLoops, matPrompt, dropPromptEcho, ALIGN, audioGaps, toPlayerTime, migrateTimeline, analyze, analyzeFileLive, analyzeLive, liveBounds, render, detect, intervals, probe, killTree };
+module.exports = { keepOwn, findLoops, matPrompt, dropPromptEcho, ALIGN, audioGaps, toPlayerTime, migrateTimeline, analyze, analyzeFileLive, analyzeLive, liveBounds, render, detect, intervals, probe, killTree };

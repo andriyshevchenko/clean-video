@@ -32,7 +32,7 @@ function downloadArgs(t, s, ctx, url, opt) {
   if (opt.waitLive) a.push('--wait-for-video', '30');
   a.push('-P', s.outDir, '-o', '%(title).150B [%(id)s].%(ext)s',
     '--no-simulate', '--no-quiet',
-    '-O', 'before_dl:CVINFO\t%(id)s\t%(title)s\t%(thumbnail)s\t%(duration)s\t%(resolution)s\t%(vcodec)s\t%(playable_in_embed)s\t%(availability)s\t%(filesize,filesize_approx)s',
+    '-O', 'before_dl:CVINFO\t%(id)s\t%(title)s\t%(thumbnail)s\t%(duration)s\t%(resolution)s\t%(vcodec)s\t%(playable_in_embed)s\t%(availability)s\t%(filesize,filesize_approx)s\t%(artist,creator)s\t%(track)s\t%(album)s\t%(channel,uploader)s',
     '-O', 'after_move:CVFILE\t%(filepath)s',
     '--', url);
   return a;

@@ -21,6 +21,7 @@ const story = require('./lib/story');
 const clips = require('./lib/clips');
 const evlogs = require('./lib/evlogs');
 const buffer = require('./lib/buffer');
+const ytmusic = require('./lib/ytmusic');
 const agent = require('./lib/agent');
 const speakers = require('./lib/speakers');
 
@@ -43,8 +44,11 @@ const P = {
   log: path.join(HOME, 'log.txt'),
   usage: path.join(HOME, 'usage.jsonl'),   // витрати на Groq і Gemini
   profile: path.join(HOME, 'firefox-profile'),
+  ytmTmp: path.join(HOME, 'work', '.ytm-tmp'),   // вхід для YouTube Music - на кілька секунд
 };
 fs.mkdirSync(P.work, { recursive: true });
+try { fs.rmSync(P.ytmTmp, { recursive: true, force: true }); } catch { }
+if (app.isPackaged) for (const k of ['CV_YTM_UP', 'CV_BUFFER_API', 'CV_BUFFER_UP']) delete process.env[k];   // адреси для тестів
 app.setPath('userData', path.join(HOME, 'app-data'));
 
 // Портативна 0.1 тримала все поруч із exe: переносимо один раз у спільну папку.
@@ -89,6 +93,7 @@ const DEFAULTS = {
   evAiMode: 'openrouter', evAiModel: 'google/gemini-4-carbon', evAiServerUrl: '', evAiServerModel: '', evAiAuto: true, evModelMigrated: true,
   // «Проходження»: мова хроніки й підписів ('' - мова програми), довжина ролика (хв), якість
   stLang: '', stMinutes: 10, stQuality: '720', stRefine: true, stShortN: 5, stShortLayout: 'mid', stShortPrivacy: 'public', bufferChannel: null,
+  ytmAuto: false,   // пісні з посилань YouTube Music після очищення - одразу в бібліотеку
   stTextBy: 'service', stClaudeModel: '',   // хто пише хроніку, сценарій і відповіді: сервіс (OpenRouter) чи Claude Code за підпискою
   evInterval: 2000, evPrefix: 'da', evUpload: true, evRepo: '',   // датасет: «користувач/назва», вводить користувач
   evGame: 'S.T.A.L.K.E.R.: Call of Pripyat — Dead Air', evLanguage: 'ru',   // «Транскрипти каналу»: останній вибір у формі
@@ -158,6 +163,7 @@ for (const j of jobs) {
   const wd = path.join(P.work, j.id);
   try { fs.rmSync(path.join(wd, 'hls'), { recursive: true, force: true }); fs.rmSync(path.join(wd, 'audio.pcm'), { force: true }); fs.rmSync(path.join(wd, 'restream'), { recursive: true, force: true }); } catch { }
   if (j.hlsDir) delete j.hlsDir;
+  if (j.ytm && ['queued', 'uploading'].includes(j.ytm.state)) j.ytm = { state: 'cut' };   // програму закрили посеред завантаження в YouTube Music
   if (j.partFile) { try { fs.rmSync(j.partFile, { force: true }); } catch { } delete j.partFile; }   // недописаний файл після закриття програми
 }
 const running = new Map();   // id -> { children:Set, abort:AbortController, stopped }
@@ -173,8 +179,10 @@ function update(job, patch) {
   send('job', pub(job));
   clearTimeout(saveTimer); saveTimer = setTimeout(saveJobs, 400);
 }
+// готовий файл зібрано не з тих позначок, що зараз (збирання зупинили чи не вийшло): його не видаємо за свіжий
+const isStale = (j) => !!j.needsRerender || (j.cleanRev != null && j.cleanRev !== (j.hitsRev || 0));
 function pub(j) {
-  return { ...j, sourceUrl: j.source && fs.existsSync(j.source) ? pathToFileURL(j.source).href : null,
+  return { ...j, stale: isStale(j), sourceUrl: j.source && fs.existsSync(j.source) ? pathToFileURL(j.source).href : null,
     cleanUrl: j.clean && fs.existsSync(j.clean) ? pathToFileURL(j.clean).href : null,
     cost: usageLog.forJob(j.id),   // скільки звуку пішло в Groq і скільки це коштувало б ($)
     // нова трансляція (повтор) - нова адреса, плеєр почне з «живого» краю
@@ -421,7 +429,8 @@ async function downloadBody(job, r) {
       }
       log('job', job.id, l);
       if (l.startsWith('CVINFO\t')) {
-        const [, vid, title, thumb, dur, res, vcodec, , , fsize] = l.split('\t');
+        const [, vid, title, thumb, dur, res, vcodec, , , fsize, artist, track, album, channel] = l.split('\t'), na = (x) => (x && x !== 'NA' ? x.slice(0, 200) : null);
+        job.tags = { artist: na(artist), track: na(track), album: na(album), channel: na(channel) };   // для YouTube Music
         // місце перевіряємо, лише коли yt-dlp справді почне качати (файл може вже бути скачаним)
         if (Number(fsize) > 0) sizeInfo = { size: Number(fsize), vid };
         update(job, { vid, title, thumb: thumb !== 'NA' ? thumb : job.thumb, duration: Number(dur) || job.duration, resolution: res, vcodec });
@@ -498,6 +507,7 @@ async function cleanBody(job, { renderOnly = false } = {}, r) {
   const register = (c) => r.children.add(c);
   let hits;
   if (!renderOnly) {
+    const own = readHits(job);
     update(job, { status: 'analyzing', stage: tr('Готую звук…'), pct: 0, error: null });
     const wdir = workDir(job);
     if (fs.existsSync(path.join(wdir, 'live_0.json'))) {
@@ -529,6 +539,10 @@ async function cleanBody(job, { renderOnly = false } = {}, r) {
       if (r.stopped) return update(job, { status: 'stopped', stage: tr('Зупинено. Розпізнані частини збережено - повтор продовжить з місця зупинки.') });
       throw e;
     }
+    try {
+      const words = JSON.parse(fs.readFileSync(path.join(workDir(job), 'transcript.json'), 'utf8')).words, kept = clean.keepOwn(own, words, hits);
+      if (kept !== hits) { hits = kept; writeAtomic(path.join(workDir(job), 'hits.json'), JSON.stringify(hits)); update(job, { hitCount: hits.length }); }
+    } catch (e) { log('job', job.id, 'keep own marks', e.message); }
   } else {
     await retime(job, register, r.abort.signal);
     if (r.stopped) return update(job, { status: job.clean ? 'done' : 'downloaded', stage: tr('Зупинено.') });
@@ -546,6 +560,7 @@ async function cleanBody(job, { renderOnly = false } = {}, r) {
       stage: hits.filter((h) => h.on).length ? tr('Приглушено: {n}', { n: hits.filter((h) => h.on).length }) : tr('Матів не знайдено') });
     log('job', job.id, 'rendered', out.out, out.intervals.length, 'intervals');
     try { update(job, { cleanSize: fs.statSync(out.out).size }); } catch { }
+    if (job.music && settings.ytmAuto && !(job.ytm && job.ytm.state === 'done')) ytmAdd(job, null);
     refreshStorage();
   } catch (e) {
     if (r.stopped) return update(job, { status: 'stopped', stage: tr('Зупинено.') });
@@ -807,6 +822,10 @@ function startWatch(job) {
 H('job:add-url', ({ url, quality, autoClean, liveFromStart, waitLive, watch, lang }) => {
   url = String(url || '').trim();
   if (!/^https?:\/\//i.test(url)) return { ok: false, message: tr('Вставте посилання на відео (починається з https://).') };
+  // пісня з YouTube Music: те саме відео на YouTube, потрібен лише звук
+  const mus = ytmusic.parse(url);
+  if (mus && !mus.vid) return { ok: false, message: tr('Відкрийте в YouTube Music пісню, альбом чи плейлист і скопіюйте посилання на них.') };
+  if (mus) { url = mus.url; if (!watch) quality = 'audio'; }
   const vidOf = (u) => (/(?:[?&]v=|youtu\.be\/|\/(?:live|shorts|embed)\/)([\w-]{11})/.exec(u || '') || [])[1];
   const vid = vidOf(url);
   const same = jobs.filter((j) => j.url === url || (vid && (j.vid === vid || vidOf(j.url) === vid)));
@@ -828,7 +847,7 @@ H('job:add-url', ({ url, quality, autoClean, liveFromStart, waitLive, watch, lan
   const job = watch
     ? { id: newId(), kind: 'yt', url, title: url, watch: true, lang: okLang(lang) || undefined, status: 'queued', stage: tr('У черзі'), pct: 0, createdAt: Date.now() }
     : { id: newId(), kind: 'yt', url, title: url, quality: quality || settings.quality, autoClean: !!autoClean, lang: okLang(lang) || undefined,
-      liveFromStart: !!liveFromStart, waitLive: !!waitLive, status: 'queued', stage: tr('У черзі'), pct: 0, createdAt: Date.now() };
+      music: !!mus, liveFromStart: !!liveFromStart, waitLive: !!waitLive, status: 'queued', stage: tr('У черзі'), pct: 0, createdAt: Date.now() };
   jobs.unshift(job); update(job, {});
   if (watch) startWatch(job);
   else enqueue('dl', job.id);
@@ -837,18 +856,18 @@ H('job:add-url', ({ url, quality, autoClean, liveFromStart, waitLive, watch, lan
 // ---- плейлист: список відео, з якого користувач вибирає, що скачати
 // list=RD… - «мікс» YouTube: нескінченний і щоразу інший, тож це не плейлист
 const jobVid = (j) => (/(?:[?&]v=|youtu\.be\/|\/(?:live|shorts|embed)\/)([\w-]{11})/.exec(j.url || '') || [])[1] || null;
-const playlistId = (u) => { const m = /[?&]list=([\w-]+)/.exec(String(u || '')); return m && !/^RD/.test(m[1]) ? m[1] : null; };
+const playlistId = (u) => { const m = /[?&]list=([\w-]+)/.exec(String(u || '')); return m && !/^RD(?!CLAK)/.test(m[1]) ? m[1] : null; };
 let plListing = null;   // yt-dlp, що зараз читає плейлист (вікно закрили - зупиняємо)
 H('yt:playlist-cancel', () => { if (plListing) { plListing.killedByUser = true; killTree(plListing); plListing = null; } return { ok: true }; });
 H('yt:playlist', async (url) => {
-  const id = playlistId(url);
+  const mus = ytmusic.parse(url), id = mus ? mus.list : playlistId(url);
   if (!id) return { ok: false, message: tr('У посиланні немає плейлиста.') };
   if (!tools.status(HOME).core) return { ok: false, message: tr('Інструменти ще завантажуються.') };
   const t = tp();
   // рядки збираємо самі: run() пам'ятає лише останні 4000, а плейлист буває на тисячі відео
   const rows = [];
   if (plListing) killTree(plListing);
-  const r = run(t.ytdlp, yt.playlistArgs(t, settings, { proxy: await proxyFor(), profile: P.profile }, 'https://www.youtube.com/playlist?list=' + id),
+  const r = run(t.ytdlp, yt.playlistArgs(t, settings, { proxy: await proxyFor(), profile: P.profile }, mus && !mus.vid ? mus.url : 'https://www.youtube.com/playlist?list=' + id),
     { cwd: HOME, onLine: (l) => { if (l.startsWith('CVPL\t')) rows.push(l); } });   // cwd - не папка відео: її може ще не бути
   plListing = r.child;
   const res = await r.done;
@@ -873,7 +892,8 @@ H('yt:playlist', async (url) => {
   return { ok: true, id, title: title || id, items, unavailable, upcoming: live };
 });
 // кілька відео одразу (з плейлиста). Те, що вже є в списку (скачане чи в черзі), не дублюємо
-H('job:add-many', ({ items, quality, autoClean } = {}) => {
+H('job:add-many', ({ items, quality, autoClean, music } = {}) => {
+  if (music) quality = 'audio';
   let skipped = 0;
   const list = Array.isArray(items) ? items.slice(0, 5000) : [];
   const fresh = [], seen = new Set();
@@ -883,7 +903,7 @@ H('job:add-many', ({ items, quality, autoClean } = {}) => {
     seen.add(vid);
     if (jobs.some((j) => (j.vid === vid || jobVid(j) === vid) && !['error', 'stopped'].includes(j.status) && !j.watch)) { skipped++; continue; }
     const url = 'https://www.youtube.com/watch?v=' + vid;
-    fresh.push({ id: newId(), kind: 'yt', url, vid, title: String(it.title || url).slice(0, 300), quality: quality || settings.quality, autoClean: !!autoClean,
+    fresh.push({ id: newId(), kind: 'yt', url, vid, title: String(it.title || url).slice(0, 300), quality: quality || settings.quality, autoClean: !!autoClean, music: !!music,
       status: 'queued', stage: tr('У черзі'), pct: 0, createdAt: Date.now() });
   }
   // у списку перше відео плейлиста - вгорі, і качається воно теж першим
@@ -960,7 +980,7 @@ H('job:stop', (id) => {
 });
 H('job:remove', (id) => {
   if (running.has(id)) return { ok: false, message: tr('Спершу зупиніть завдання.') };
-  unqueue(id);
+  unqueue(id); ytmCancel(id);
   jobs = jobs.filter((j) => j.id !== id); saveJobs();
   const rsOld = restreams.get(id); if (rsOld) { clearTimeout(rsOld.forget); restreams.delete(id); }
   fs.rm(path.join(P.work, id), { recursive: true, force: true }, () => {});
@@ -975,6 +995,95 @@ H('job:detail', async (id) => {
   let words = [];
   try { words = JSON.parse(fs.readFileSync(path.join(workDir(job), 'transcript.json'), 'utf8')).words; } catch { }
   return { ok: true, job: pub(job), hits: readHits(job), words, retimed: !!(job.needsRerender && job.clean && fs.existsSync(job.clean)) };
+});
+// ---------------- очищена пісня -> бібліотека YouTube Music (ytmusic.js), по одній
+// вхід беремо той самий, що й для скачування: yt-dlp читає його з Firefox програми; тимчасовий файл одразу видаляємо
+async function ytmCookies(r) {
+  if (settings.account === 'cookies' && settings.cookiesFile) return ytmusic.cookies(fs.readFileSync(settings.cookiesFile, 'utf8'));
+  if (settings.account !== 'firefox') throw new ytmusic.MusicError(tr('Щоб додавати пісні в YouTube Music, увійдіть в акаунт YouTube (кнопка вгорі).'), 'auth');
+  fs.mkdirSync(P.ytmTmp, { recursive: true });
+  const f = path.join(P.ytmTmp, newId() + '.txt');
+  try {
+    // адреса навмисно порожня: потрібен лише вхід, а не відео
+    const p = run(tp().ytdlp, ['--ignore-config', '--color', 'never', '--cookies-from-browser', 'firefox:' + P.profile, '--cookies', f, '--simulate', '--retries', '0', '--socket-timeout', '3', '--proxy', '', '--', 'http://127.0.0.1:9/'], { cwd: HOME });
+    const res = await ytmStep(r, p, 60e3);
+    if (!fs.existsSync(f)) { log('ytm cookies', res.code, res.lines.slice(-3).join(' | ')); throw new ytmusic.MusicError(yt.explain(res.lines, res.code), 'auth'); }
+    return ytmusic.cookies(fs.readFileSync(f, 'utf8'));
+  } finally { wipe(P.ytmTmp); }
+}
+// у тимчасовому файлі - вхід користувача: видаляємо наполегливо (антивірус може тримати файл), а залишки - при запуску
+const wipe = (d) => { try { fs.rmSync(d, { recursive: true, force: true, maxRetries: 8, retryDelay: 60 }); } catch (e) { log('wipe', e.message); } };
+async function ytmStep(r, p, ms) {   // кожен крок має межу часу: завислий не має тримати всю чергу
+  r.children.add(p.child);
+  const t = setTimeout(() => killTree(p.child), ms);
+  try { return await p.done; } finally { clearTimeout(t); r.children.delete(p.child); if (r.stopped) throw new ytmusic.MusicError('stopped', 'stop'); }
+}
+const ytmSet = (job, patch) => { if (jobs.includes(job)) update(job, patch); };   // запис уже прибрали зі списку - не повертаємо його
+function ytmCancel(id) { const r = running.get('ytm:' + id); if (r) { r.stopped = true; r.abort.abort(); for (const c of r.children) killTree(c); } }
+let ytmQ = Promise.resolve();
+const ytmBusy = new Set();
+function ytmAdd(job, tags) {
+  if (ytmBusy.has(job.id)) return;
+  ytmBusy.add(job.id);
+  if (tags) job.ytmTags = tags;
+  update(job, { ytm: { state: 'queued' } });
+  ytmQ = ytmQ.then(() => ytmSend(job)).catch((e) => log('ytm crash', e.stack || e)).finally(() => ytmBusy.delete(job.id));
+}
+async function ytmSend(job) {
+  if (!jobs.includes(job)) return;
+  const dir = path.join(workDir(job), 'ytm'), r = track('ytm:' + job.id);
+  const ses = session.fromPartition('ytm-upload');   // окремі cookies, лише в памʼяті
+  try {
+    // поки чекали в черзі, пісню могли змінити: стару версію не шлемо
+    if (ACTIVE_ST.includes(job.status) || isStale(job)) throw new ytmusic.MusicError(tr('Спершу створіть очищений файл.'), 'file');
+    if (!job.clean || !fs.existsSync(job.clean)) throw new ytmusic.MusicError(tr('Файл не знайдено: {f}', { f: job.clean || '—' }), 'file');
+    const rev = job.cleanRev || 0;
+    ytmSet(job, { ytm: { state: 'uploading' } });
+    const list = await ytmCookies(r), auth = ytmusic.authHeader(list);
+    const t = job.ytmTags || ytmDefaults(job), name = ytmFile(t);
+    fs.mkdirSync(dir, { recursive: true });
+    let cover = null;
+    try {
+      if (/^https:/.test(job.thumb || '')) { const x = await fetcher(job.thumb, { signal: AbortSignal.timeout(20e3) }); if (x.ok) { cover = path.join(dir, 'cover'); fs.writeFileSync(cover, Buffer.from(await x.arrayBuffer())); } }
+      else if (/^file:/.test(job.thumb || '')) cover = require('url').fileURLToPath(job.thumb);
+    } catch (e) { cover = null; log('ytm cover', e.message); }
+    const file = await ytmusic.prepare({ ffmpeg: tp().ffmpeg, step: (p) => ytmStep(r, p, 5 * 60e3) }, job.clean, path.join(dir, 'song.m4a'), t, cover);
+    const test = process.env.CV_YTM_UP, px = String(settings.proxy || '').trim();
+    await ses.setProxy(px === 'none' ? { mode: 'direct' } : px ? { proxyRules: px } : { mode: 'system' });
+    for (const c of list) await ses.cookies.set(test ? { url: test, name: c.name.replace(/^__Secure-/, ''), value: c.value } : { url: 'https://www.youtube.com/', domain: c.domain, path: c.path, secure: c.secure, name: c.name, value: c.value, sameSite: c.secure ? 'no_restriction' : 'unspecified' }).catch(() => {});
+    ses.setUserAgent(ses.getUserAgent().replace(/\s(Electron|clean-?video)\/\S+/gi, ''));
+    // Origin додаємо тут: переданий у fetch, він змусив би Chromium спершу питати дозволу окремим запитом
+    ses.webRequest.onBeforeSendHeaders((d, cb) => cb({ requestHeaders: { ...d.requestHeaders, Origin: ytmusic.ORIGIN } }));
+    await ytmusic.upload({ auth, signal: r.abort.signal, fetch: (u, i) => ses.fetch(u, { ...i, credentials: 'include' }) }, file, name);
+    log('ytm', job.id, 'uploaded', name);
+    ytmSet(job, { ytm: { state: 'done', at: Date.now(), rev } });
+    toast(tr('Додано в YouTube Music: {t}', { t: t.title }), 'ok');
+  } catch (e) {
+    if (r.stopped) return ytmSet(job, { ytm: { state: 'cut' } });
+    log('ytm', job.id, 'error', e.stack || e);
+    if (e.kind === 'dup') return ytmSet(job, { ytm: { state: 'done', at: Date.now(), rev: job.cleanRev || 0, dup: true } });
+    ytmSet(job, { ytm: { state: 'error', error: String(e.message || e) } });
+    toast(tr('Не додано в YouTube Music: {e}', { e: String(e.message || e) }), 'bad');
+  } finally {
+    untrack('ytm:' + job.id, r);
+    await ses.clearStorageData().catch(() => {});
+    wipe(dir);
+  }
+}
+const ytmFile = (t) => ([t.artist, t.title].filter(Boolean).join(' - ').replace(/[\\/:*?"<>|\x00-\x1f&=]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 150) || 'song') + '.m4a';
+const ytmDefaults = (job) => { const t = ytmusic.guessTags({ title: job.title, tags: job.tags, channel: job.tags && job.tags.channel }); return { ...t, title: t.title + (job.mutedWords ? ' (Clean)' : '') }; };
+H('ytm:info', (id) => { const job = jobs.find((j) => j.id === id); return job ? { ok: true, tags: job.ytmTags || ytmDefaults(job), ytm: job.ytm || null, auto: !!settings.ytmAuto, signed: settings.account === 'firefox' || !!(settings.account === 'cookies' && settings.cookiesFile) } : { ok: false }; });
+H('ytm:auto', (on) => { settings.ytmAuto = !!on; saveSettings(); return { ok: true }; });
+H('ytm:add', (id, tags) => {
+  const job = jobs.find((j) => j.id === id);
+  if (!job) return { ok: false };
+  if (running.has(id) || ACTIVE_ST.includes(job.status)) return { ok: false, message: tr('Зачекайте завершення поточної обробки.') };
+  if (!job.clean || !fs.existsSync(job.clean) || isStale(job)) return { ok: false, message: tr('Спершу створіть очищений файл.') };
+  if (ytmBusy.has(id)) return { ok: false, message: tr('Ця пісня вже завантажується.') };
+  const s = (x) => String(x || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+  if (!s(tags && tags.title)) return { ok: false, message: tr('Вкажіть назву пісні.') };
+  ytmAdd(job, { artist: s(tags.artist), title: s(tags.title), album: s(tags.album) });
+  return { ok: true };
 });
 H('job:save-hits', (id, hits) => {
   const job = jobs.find((j) => j.id === id);
@@ -1061,7 +1170,9 @@ H('yt:check-login', () => checkLogin());
 H('yt:check-url', async (url, quality) => {
   const t = tp();
   if (!/^https?:\/\//i.test(String(url || ''))) return { ok: false, message: tr('Вставте посилання.') };
-  const args = yt.checkArgs(t, settings, { proxy: await proxyFor(), profile: P.profile }, url.trim(), quality);
+  const mus = ytmusic.parse(url);
+  if (mus && !mus.vid) return { ok: false, message: mus.list ? tr('Це альбом чи плейлист. Натисніть «Скачати» і виберіть пісні.') : tr('Відкрийте в YouTube Music пісню, альбом чи плейлист і скопіюйте посилання на них.') };
+  const args = yt.checkArgs(t, settings, { proxy: await proxyFor(), profile: P.profile }, mus ? mus.url : url.trim(), mus ? 'audio' : quality);
   const res = await run(t.ytdlp, args, { cwd: HOME }).done;
   log('check', url, 'code', res.code);
   for (const l of res.lines) if (!/^\[debug\]/.test(l) || /PO Token|bgutil/.test(l)) log('  ', l);
@@ -2192,6 +2303,7 @@ H('job:delete-files', async (id) => {
   const j = jobs.find((x) => x.id === id);
   if (!j) return { ok: false };
   if (running.has(id) || ACTIVE_ST.includes(j.status)) return { ok: false, message: tr('Спершу зупиніть обробку.') };
+  ytmCancel(id);
   if (!j.inLib) return { ok: false, message: tr('Видаляти можна лише файли з папки з відео.') };
   try { for (const f of [j.clean, j.source]) if (f && fs.existsSync(f)) await shell.trashItem(f); }
   catch (e) { return { ok: false, message: tr('Не вдалося перемістити в кошик: {e}. Можливо, файл відкритий у плеєрі.', { e: e.message }) }; }

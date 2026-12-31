@@ -263,6 +263,7 @@
     <button class="ghost" id="dStop" hidden>Зупинити</button>
     <button class="ghost" id="dPlayer">Відкрити в плеєрі</button>
     <button class="ghost" id="dReveal">Показати у папці</button>
+    <button class="ghost" id="dYtm" hidden>У YouTube Music</button>
     <button class="primary" id="dSave" disabled>Створити очищений файл</button>
   </div>
   <div class="detail-body">
@@ -329,8 +330,9 @@
       </div>
       <div class="tab-pane" id="paneHits"><ol class="hits" id="hits"></ol></div>
       <div class="tab-pane" id="paneText" hidden>
-        <p class="hint">Клацніть слово, щоб перейти до нього. Подвійне клацання вмикає або вимикає приглушення.</p>
+        <p class="hint">Клацніть слово, щоб перейти до нього. Подвійне клацання вмикає або вимикає приглушення. Щоб заглушити цілу фразу, виділіть її мишею.</p>
         <div class="transcript" id="transcript"></div>
+        <div class="phrase-bar" id="phraseBar" hidden><span id="phText"></span><div><button type="button" class="ghost" id="phPlay">Послухати</button><button type="button" class="ghost" id="phAll" hidden></button><button type="button" class="primary" id="phMute"></button></div></div>
       </div>
       <div class="tab-pane" id="paneMoments" hidden>
         <div class="mom-top" id="momTop" hidden>
@@ -531,6 +533,19 @@
       <button type="button" class="primary" id="langAskOk">Очистити</button>
     </div>
   </div>
+</div>
+<div class="ask-wrap" id="ytmAsk" hidden>
+  <form class="ask" role="dialog" aria-modal="true" aria-labelledby="ytmTitle" id="ytmForm">
+    <h2 id="ytmTitle">У бібліотеку YouTube Music</h2>
+    <p class="ask-sub">Очищена пісня зʼявиться у вашій бібліотеці, у розділі «Завантаження». Бачите її лише ви.</p>
+    <div class="ytm-f"><label>Виконавець<input id="ytmArtist" type="text" maxlength="200" spellcheck="false"></label>
+      <label>Назва<input id="ytmName" type="text" maxlength="200" spellcheck="false"></label>
+      <label>Альбом<input id="ytmAlbum" type="text" maxlength="200" spellcheck="false"></label></div>
+    <label class="switch"><input type="checkbox" id="ytmAutoBox"><span></span>Пісні з посилань YouTube Music додавати самому, щойно їх очищено</label>
+    <p class="ask-note">Офіційного способу для програм Google не дає, тому Clean Video надсилає файл із вашим входом, як сторінка YouTube Music. Це може перестати працювати, а Google може попросити увійти знову.</p>
+    <p class="ask-note bad" id="ytmErr" hidden></p>
+    <div class="ask-btns"><button type="button" class="ghost" id="ytmCancel">Скасувати</button><button type="submit" class="primary" id="ytmOk">Додати</button></div>
+  </form>
 </div>
 <div class="ask-wrap" id="plAsk" hidden>
   <div class="ask pl-ask" role="dialog" aria-modal="true" aria-labelledby="plAskTitle">

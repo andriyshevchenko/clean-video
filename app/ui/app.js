@@ -72,7 +72,7 @@ function initComposer() {
       const pick = await askPlaylist(url);
       if (!pick) return;
       if (pick !== 'one') {
-        const r = await api.call('job:add-many', { items: pick, quality: quality.get(), autoClean: $('#autoClean').checked });
+        const r = await api.call('job:add-many', { items: pick, quality: quality.get(), autoClean: $('#autoClean').checked, music: isMusic(url) });
         if (!r.ok) { toast(r.message, 'bad'); return; }
         $('#url').value = ''; $('#checkResult').hidden = true;
         toast(r.skipped ? tr('Додано в чергу: {n}. Уже були в списку: {m}.', { n: r.added, m: r.skipped }) : tr('Додано в чергу: {n}.', { n: r.added }), 'ok');
@@ -81,7 +81,7 @@ function initComposer() {
     }
     const r = await api.call('job:add-url', { url, quality: quality.get(), autoClean: $('#autoClean').checked,
       liveFromStart: $('#liveFromStart').checked, waitLive: $('#waitLive').checked });
-    if (r.ok) { $('#url').value = ''; $('#checkResult').hidden = true; }
+    if (r.ok) { $('#url').value = ''; $('#checkResult').hidden = true; if (isMusic(url)) toast(tr('Пісня з YouTube Music: скачую лише звук.')); }
     else toast(r.message, 'bad');
   });
   $('#watchBtn').addEventListener('click', async () => {
@@ -113,9 +113,12 @@ function initComposer() {
 const playlistOf = (u) => {
   let x; try { x = new URL(String(u || '').trim()); } catch { return null; }
   if (!/(^|\.)youtube\.com$|^youtu\.be$/.test(x.hostname)) return null;
+  const br = x.hostname === 'music.youtube.com' && /^\/browse\/(?:VL([\w-]+)|(MPREb_[\w-]+))$/.exec(x.pathname);   // альбом чи плейлист YouTube Music
+  if (br) return br[1] || br[2];
   const id = x.searchParams.get('list');
-  return id && /^[\w-]+$/.test(id) && !/^RD/.test(id) ? id : null;
+  return id && /^[\w-]+$/.test(id) && !/^RD(?!CLAK)/.test(id) ? id : null;
 };
+const isMusic = (u) => /^https?:\/\/music\.youtube\.com\//i.test(String(u || '').trim());
 const hasVideo = (u) => /(?:[?&]v=|youtu\.be\/)[\w-]{11}/.test(u || '');
 // Приблизний обсяг: байт на секунду для вибраної якості (H.264 з YouTube + звук ~128 кбіт/с). Точний розмір
 // YouTube називає лише під час скачування, а питати його окремо для кожного відео плейлиста - хвилини чекання
@@ -144,7 +147,7 @@ function askPlaylistOnce(url) {
     const vidOf = (j) => j.vid || (/(?:[?&]v=|youtu\.be\/|\/(?:live|shorts|embed)\/)([\w-]{11})/.exec(j.url || '') || [])[1];
     const have = new Set([...S.jobs.values()].filter((j) => vidOf(j) && !['error', 'stopped'].includes(j.status) && !j.watch).map(vidOf));
     const checked = () => [...list.querySelectorAll('input:checked')].map((c) => items[+c.dataset.i]);
-    const q = quality.get();
+    const q = isMusic(url) ? 'audio' : quality.get();
     const sizeText = (sec) => (q === 'max' ? tr('від') + ' ' : '≈ ') + fmtSize(estSize(sec, q));
     const refresh = () => {
       const sel = checked();
@@ -349,6 +352,7 @@ function jobRow(j) {
   return el;
 }
 
+const ytmText = (j) => ({ queued: tr('YouTube Music: у черзі'), uploading: tr('YouTube Music: завантажую…'), error: tr('YouTube Music: не вдалося'), cut: tr('YouTube Music: перервано') }[j.ytm.state] || (j.ytm.rev === (j.cleanRev || 0) || j.ytm.dup ? tr('Є у YouTube Music') : tr('У YouTube Music попередня версія')));
 function updateRow(el, j) {
   el.dataset.status = j.status;
   el.className = 'job ' + j.status;
@@ -369,6 +373,7 @@ function updateRow(el, j) {
   if (j.size) meta.push(`<span>${tr('Оригінал {size}', { size: fmtSize(j.size) })}</span>`);
   if (j.cleanSize) meta.push(`<span class="cleaned">${tr('Очищене {size}', { size: fmtSize(j.cleanSize) })}</span>`);
   if (j.source && !j.inLib) meta.push(`<span>${tr('Не з папки з відео')}</span>`);
+  if (j.ytm) meta.push(`<span${j.ytm.state === 'error' ? ` title="${esc(j.ytm.error || '')}"` : ''}>${esc(ytmText(j))}</span>`);
   if (j.cost && costTitle(j.cost)) meta.push(`<span title="${esc(costTitle(j.cost))}">${esc(costShort(j.cost))}</span>`);
   $('.job-meta', el).innerHTML = ACTIVE.includes(j.status) ? '' : meta.join('');
   const bar = $('.bar', el);
@@ -383,7 +388,7 @@ function updateRow(el, j) {
   if (j.watch && j.liveUrl) acts.push(`<button class="primary" data-a="live">${tr('Дивитися')}</button>`);
   if (ACTIVE.includes(j.status)) acts.push(`<button class="ghost" data-a="stop">${['queued', 'waiting'].includes(j.status) ? tr('Скасувати') : tr('Зупинити')}</button>`);
   else {
-    if (j.source && ['downloaded', 'stopped', 'error'].includes(j.status)) acts.push(`<button class="ghost" data-a="clean">${tr('Очистити')}</button>`);
+    if (j.source && ['downloaded', 'stopped', 'error'].includes(j.status)) acts.push(j.analyzed ? `<button class="ghost" data-a="render">${tr('Створити очищений файл')}</button>` : `<button class="ghost" data-a="clean">${tr('Очистити')}</button>`);
     if (j.source) acts.push(`<button class="primary" data-a="open">${tr('Дивитися')}</button>`);
     if (!j.source && ['error', 'stopped'].includes(j.status)) acts.push(`<button class="primary" data-a="retry">${tr('Повторити')}</button>`);
   }
@@ -439,6 +444,7 @@ async function onRowClick(e) {
   if (act === 'open') openDetail(j.id);
   if (act === 'live') openLive(j.id);
   if (act === 'clean') { cleanWithLang(j); return; }
+  if (act === 'render') { const r = await api.call('job:render', j.id); if (!r.ok && r.message) toast(r.message, 'bad'); return; }
   if (act === 'retry') {
     const r = await api.call('job:retry', j.id);
     if (!r.ok && r.message) { toast(r.message, 'bad'); if (needsKey(r.message)) openDrawer(true); }
@@ -451,8 +457,9 @@ async function onRowClick(e) {
     const items = [];
     if (j.source) items.push(['player', tr('Відкрити в плеєрі')]);
     if (j.clean || j.source) items.push(['reveal', tr('Показати у папці')]);
-    if (j.source && j.analyzed && (!j.cleanUrl || j.needsRerender) && !ACTIVE.includes(j.status)) items.push(['render', tr('Створити очищений файл')]);
-    if (j.source && !ACTIVE.includes(j.status) && j.status === 'done') items.push(['reclean', tr('Очистити заново')]);
+    if (j.source && j.analyzed && (!j.cleanUrl || j.stale) && !ACTIVE.includes(j.status)) items.push(['render', tr('Створити очищений файл')]);
+    if (j.cleanUrl && !j.stale && !ACTIVE.includes(j.status)) items.push(['ytm', tr('Додати в YouTube Music…')]);
+    if (j.source && !ACTIVE.includes(j.status) && (j.status === 'done' || j.analyzed)) items.push(['reclean', tr('Очистити заново')]);
     if (j.url || j.vid) items.push(['copy', tr('Скопіювати посилання')]);
     if (!ACTIVE.includes(j.status)) {
       if (j.source && j.inLib) items.push(['delete', tr('Видалити файли…'), 'danger']);
@@ -466,13 +473,14 @@ async function onRowClick(e) {
       if (k === 'player') api.call('open-player', j.id);
       if (k === 'open') openDetail(j.id);
       if (k === 'reveal') api.call('reveal', j.id);
+      if (k === 'ytm') openYtm(j.id);
       if (k === 'render') { const r = await api.call('job:render', j.id); if (!r.ok && r.message) toast(r.message, 'bad'); }
       if (k === 'delete') {
         if (!confirm((j.clean ? tr('Перемістити в кошик оригінал і очищену версію?') : tr('Перемістити в кошик файл?')) + `\n\n${j.title}`)) return;
         const r = await api.call('job:delete-files', j.id);
         if (!r.ok && r.message) toast(r.message, 'bad'); else toast(tr('Переміщено в кошик'));
       }
-      if (k === 'reclean') await cleanWithLang(j, tr('Мати шукаються заново, ручні зміни у списку слів буде скинуто. Якщо мова та сама, що й минулого разу, текст береться з кешу і Groq повторно не платиться.'));
+      if (k === 'reclean') await cleanWithLang(j, tr('Мати шукаються заново. Ваші фрази й додані вручну слова лишаться, решту змін у списку буде скинуто. Якщо мова та сама, що й минулого разу, текст береться з кешу і Groq повторно не платиться.'));
       if (k === 'copy') { navigator.clipboard.writeText(j.url || 'https://www.youtube.com/watch?v=' + j.vid); toast(tr('Посилання скопійовано')); }
       if (k === 'remove') { const r = await api.call('job:remove', j.id); if (!r.ok && r.message) toast(r.message, 'bad'); else toast(tr('Прибрано зі списку. Файли залишились у папці.')); }
     });
@@ -480,7 +488,7 @@ async function onRowClick(e) {
 }
 
 // ---------------------------------------------------------------- перегляд і правка
-const KIND = { strong: 'мат', mild: 'грубе слово', custom: 'ваше слово', masked: 'замасковане сервісом', manual: 'додано вручну' };   // i18n-keys
+const KIND = { strong: 'мат', mild: 'грубе слово', custom: 'ваше слово', masked: 'замасковане сервісом', manual: 'додано вручну', phrase: 'ваша фраза' };   // i18n-keys
 const kindTxt = (k) => (KIND[k] ? tr(KIND[k]) : k);   // i18n-keys
 let viewMode;
 const D = { job: null, hits: [], words: [], dirty: false, raf: 0, wordEls: [], hitByWord: new Map() };
@@ -568,8 +576,8 @@ function setView(mode, initial) {
     return;
   }
   if (v.dataset.src !== src) {
-    v.dataset.src = src; v.src = src;
-    v.addEventListener('loadedmetadata', () => { v.currentTime = t; if (playing) v.play(); }, { once: true });
+    v.dataset.src = src; v.src = src; D.seekT = null;
+    v.addEventListener('loadedmetadata', () => { v.currentTime = D.seekT != null ? D.seekT : t; if (playing) v.play(); }, { once: true });
   }
   $('#dStatus').textContent = mode === 'preview'
     ? tr('Перегляд зі змінами: грає оригінал, програма глушить позначені слова на льоту. Щоб отримати файл, натисніть «Створити очищений файл».')
@@ -578,7 +586,7 @@ function setView(mode, initial) {
 
 function intervals() {
   const pre = (S.settings.padBefore || 0) / 1000, post = (S.settings.padAfter || 0) / 1000;
-  return D.hits.filter((h) => h.on).map((h) => [Math.max(0, h.s - pre), Math.min(h.e, h.s + 1.5) + post]).sort((a, b) => a[0] - b[0]);
+  return D.hits.filter((h) => h.on).map((h) => [Math.max(0, h.s - pre), (h.kind === 'phrase' ? h.e : Math.min(h.e, h.s + 1.5)) + post]).sort((a, b) => a[0] - b[0]);
 }
 
 function tick() {
@@ -645,7 +653,7 @@ function renderHits() {
   ol.innerHTML = D.hits.map((h, i) => `
     <li data-i="${i}" class="${h.on ? '' : 'off'}">
       <span class="t">${fmtTime(h.s)}</span>
-      <span><span class="w">${esc(h.w)}</span><span class="k">${kindTxt(h.kind)}</span></span>
+      <span><span class="w" title="${esc(h.w)}">${esc(h.w)}</span><span class="k">${kindTxt(h.kind)}${h.kind === 'phrase' ? ` <span class="ph-ed">${tr('початок')} <button type="button" data-e="s-">−</button><button type="button" data-e="s+">+</button> ${tr('кінець')} <button type="button" data-e="e-">−</button><button type="button" data-e="e+">+</button> ${(h.e - h.s).toFixed(1)} ${tr('с')}</span>` : ''}</span></span>
       <label class="switch" title="${h.on ? tr('Приглушується') : tr('Не приглушується')}"><input type="checkbox" ${h.on ? 'checked' : ''}><span></span></label>
     </li>`).join('');
   D.nearHit = undefined;
@@ -658,6 +666,12 @@ $('#hits').addEventListener('click', async (e) => {
   const li = e.target.closest('li[data-i]');
   if (!li) return;
   const h = D.hits[Number(li.dataset.i)];
+  const ed = e.target.closest('[data-e]');
+  if (ed) {   // межі фрази по 0.1 с: у піснях розпізнаний час слова буває неточним
+    const [side, dir] = ed.dataset.e, d = dir === '+' ? 0.1 : -0.1, r1 = (x) => Math.round(x * 1000) / 1000;
+    if (side === 's') h.s = r1(Math.max(0, Math.min(h.e - 0.1, h.s + d))); else h.e = r1(Math.max(h.s + 0.1, h.e + d));
+    changed(false); return seek(Math.max(0, (side === 's' ? h.s : h.e) - 1.5), true);
+  }
   if (e.target.closest('.switch')) {
     if (e.target.tagName !== 'INPUT') return;          // клік по мітці дублюється на input
     h.on = e.target.checked; changed(); return;
@@ -669,7 +683,6 @@ function renderTranscript() {
   const box = $('#transcript');
   box.textContent = '';
   D.wordEls = [];
-  D.hitByWord = new Map(D.hits.map((h) => [h.i, h]));
   if (!D.words.length) { box.innerHTML = `<p class="hint">${tr('Текст з\'явиться після розпізнавання.')}</p>`; return; }
   const frag = document.createDocumentFragment();
   let p = null, last = -10;
@@ -681,39 +694,99 @@ function renderTranscript() {
     }
     const sp = document.createElement('span');
     sp.className = 'wd'; sp.dataset.i = i; sp.textContent = w.w;
-    const h = D.hitByWord.get(i);
-    if (h) sp.classList.add(h.on ? 'mute' : 'muteoff');
     p.append(sp, ' ');
     D.wordEls[i] = sp;
     last = w.e;
   });
   box.append(frag);
   D.nowWord = undefined;
+  paintWords(); phraseBar();
 }
+// слово може бути і в окремій позначці, і всередині фрази: глушиться, якщо увімкнена хоч одна
+const covers = (h, i) => i >= h.i && i < h.i + (h.n || 1);
+function paintWords() {
+  const st = new Map();
+  for (const h of D.hits) for (let i = h.i; i < h.i + (h.n || 1); i++) if (h.on || !st.has(i)) st.set(i, h.on);
+  D.hitByWord = new Map(D.hits.filter((h) => h.kind !== 'phrase').map((h) => [h.i, h]));
+  D.wordEls.forEach((sp, i) => { const s = st.get(i); sp.classList.toggle('mute', s === true); sp.classList.toggle('muteoff', s === false); });
+}
+// ---- власна фраза: виділили мишею кілька слів - глушимо їх одним шматком, від першого слова до останнього
+const normW = (s) => String(s || '').toLowerCase().normalize('NFC').replace(/[^\p{L}\p{N}]+/gu, '');
+function selectedWords() {
+  const s = window.getSelection();
+  if (!s || s.isCollapsed || !s.rangeCount || !$('#transcript').contains(s.anchorNode) || !$('#transcript').contains(s.focusNode)) return null;
+  const r = s.getRangeAt(0), box = $('#transcript').getBoundingClientRect();
+  if (!box.height) return null;
+  let a = -1, b = -1;
+  const near = (n) => { const el = n.nodeType === 1 ? n : n.parentElement; return el && el.closest('p'); };
+  const p0 = near(r.startContainer), p1 = near(r.endContainer);
+  for (let p = p0 || $('#transcript').firstElementChild; p; p = p.nextElementSibling) {   // лише абзаци виділення: слів у довгому відео десятки тисяч
+    for (const el of p.querySelectorAll('.wd')) if (r.intersectsNode(el) && !(r.endContainer === el.firstChild && r.endOffset === 0) && !(r.startContainer === el.firstChild && r.startOffset === el.textContent.length)) { const i = Number(el.dataset.i); if (a < 0) a = i; b = i; }
+    if (p === p1) break;
+  }
+  return a < 0 ? null : [a, b];
+}
+const phraseText = ([a, b]) => D.words.slice(a, b + 1).map((w) => w.w).join(' ');
+// усі місця, де звучать ті самі слова (приспів)
+function samePhrases([a, b]) {
+  const key = D.words.slice(a, b + 1).map((w) => normW(w.w)), all = D.words.map((w) => normW(w.w)), out = [];
+  if (!key.some(Boolean)) return [[a, b]];
+  for (let i = 0; i + key.length <= all.length; i++) if (key.every((k, j) => all[i + j] === k)) { out.push([i, i + key.length - 1]); i += key.length - 1; }
+  return out.some(([x]) => x === a) ? out : [[a, b], ...out.filter(([x, y]) => y < a || x > b)];
+}
+const phraseOn = ([a, b]) => D.hits.find((h) => h.kind === 'phrase' && h.on && h.i <= a && h.i + h.n - 1 >= b);
+function phraseBar() {
+  const sel = D.words.length ? selectedWords() : null, bar = $('#phraseBar');
+  D.sel = sel; bar.hidden = !sel;
+  if (!sel) return;
+  const t = phraseText(sel), on = phraseOn(sel), n = on ? 0 : samePhrases(sel).filter((x) => !phraseOn(x)).length;
+  $('#phText').textContent = '«' + (t.length > 90 ? t.slice(0, 90) + '…' : t) + '»';
+  $('#phMute').textContent = on ? tr('Повернути звук') : tr('Заглушити'); $('#phAll').hidden = n < 2; $('#phAll').textContent = tr('Заглушити всі такі: {n}', { n });
+}
+function mutePhrases(list) {
+  // кінець слова розпізнавання часом тягне через увесь програш - довше 2.5 с на слово самі не глушимо, кінець можна посунути у списку
+  for (const [a, b] of list) {
+    if (phraseOn([a, b])) continue;
+    D.hits = D.hits.filter((h) => !(h.kind === 'phrase' && h.i >= a && h.i + h.n - 1 <= b));   // менша фраза всередині більшої вже не потрібна
+    D.hits.push({ i: a, n: b - a + 1, w: phraseText([a, b]).slice(0, 300), s: D.words[a].s, e: Math.max(...D.words.slice(a, b + 1).map((w) => Math.min(w.e, w.s + 2.5))), kind: 'phrase', on: true });
+  }
+  D.hits.sort((x, y) => x.s - y.s);
+}
+document.addEventListener('selectionchange', () => { if (S.detail && !$('#paneText').hidden) { clearTimeout(D.selT); D.selT = setTimeout(phraseBar, 120); } });
+// кнопки панелі не мають знімати виділення
+$('#phraseBar').addEventListener('mousedown', (e) => e.preventDefault());
+$('#phraseBar').addEventListener('click', (e) => {
+  const sel = D.sel, b = e.target.closest('button'); if (!sel || !b) return;
+  if (b.id === 'phPlay') { const t0 = D.words[sel[0]].s - 0.5; return seek(t0, true); }
+  const on = phraseOn(sel);
+  if (b.id === 'phAll') mutePhrases(samePhrases(sel)); else if (on) on.on = false; else mutePhrases([sel]);
+  window.getSelection().removeAllRanges();
+  changed();
+});
 $('#transcript').addEventListener('click', (e) => {
   const sp = e.target.closest('span.wd');
-  if (sp) seek(D.words[Number(sp.dataset.i)].s - 1, false);
+  if (sp && window.getSelection().isCollapsed) seek(D.words[Number(sp.dataset.i)].s - 1, false);
 });
 $('#transcript').addEventListener('dblclick', (e) => {
   const sp = e.target.closest('span.wd');
   if (!sp) return;
   window.getSelection().removeAllRanges();
   const i = Number(sp.dataset.i);
-  let h = D.hitByWord.get(i);
+  const ph = D.hits.find((x) => x.kind === 'phrase' && x.on && covers(x, i));   // слово всередині заглушеної фрази - вимикаємо всю фразу
+  let h = ph || D.hitByWord.get(i) || D.hits.find((x) => x.kind === 'phrase' && covers(x, i));
   if (h) h.on = !h.on;
   else {
     const w = D.words[i];
     h = { i, w: w.w, s: w.s, e: w.e, kind: 'manual', on: true };
-    D.hits.push(h); D.hits.sort((a, b) => a.s - b.s); D.hitByWord.set(i, h);
+    D.hits.push(h); D.hits.sort((a, b) => a.s - b.s);
   }
-  sp.classList.toggle('mute', h.on); sp.classList.toggle('muteoff', !h.on);
-  changed(false);
+  changed();
 });
 
 function changed(rerenderText = true) {
   D.dirty = true;
   renderHits(); renderTimeline(); updateSave();
-  if (rerenderText) for (const h of D.hits) { const sp = D.wordEls[h.i]; if (sp) { sp.classList.toggle('mute', h.on); sp.classList.toggle('muteoff', !h.on); } }
+  if (rerenderText) paintWords();
   if (viewMode.get() !== 'preview') { viewMode.set('preview'); setView('preview'); }
 }
 function updateSave() {
@@ -722,15 +795,42 @@ function updateSave() {
   const btn = $('#dSave');
   $('#dStop').hidden = !busy;
   $('#dStop').textContent = ['queued', 'waiting'].includes(j.status) ? tr('Скасувати') : tr('Зупинити');
-  const fresh = !!j.cleanUrl && !j.needsRerender;
+  const fresh = !!j.cleanUrl && !j.stale;
+  $('#dYtm').hidden = !fresh; $('#dYtm').disabled = busy || D.dirty || !!(j.ytm && ['queued', 'uploading'].includes(j.ytm.state));
+  $('#dYtm').textContent = j.ytm ? ytmText(j) : tr('У YouTube Music'); $('#dYtm').title = D.dirty ? tr('Спершу збережіть зміни у файл') : (j.ytm && j.ytm.error) || '';
   btn.disabled = busy || (!D.dirty && fresh) || (!j.analyzed && !D.dirty);
   btn.textContent = busy ? (j.stage || tr('Обробляю…')) : !fresh ? tr('Створити очищений файл') : D.dirty ? tr('Зберегти зміни у файл') : tr('Збережено');
 }
 $('#dStop').addEventListener('click', () => api.call('job:stop', D.job.id));
+// ---- очищена пісня -> бібліотека YouTube Music
+let ytmId = null;
+$('#dYtm').addEventListener('click', () => openYtm(D.job.id));
+async function openYtm(id) {
+  const r = await api.call('ytm:info', id);
+  if (!r.ok) return;
+  ytmId = id;
+  $('#ytmArtist').value = r.tags.artist || ''; $('#ytmName').value = r.tags.title || ''; $('#ytmAlbum').value = r.tags.album || '';
+  $('#ytmAutoBox').checked = r.auto; $('#ytmErr').hidden = r.signed && !(r.ytm && r.ytm.state === 'error');
+  $('#ytmErr').textContent = !r.signed ? tr('Щоб додавати пісні в YouTube Music, увійдіть в акаунт YouTube (кнопка вгорі).') : (r.ytm && r.ytm.error) || '';
+  $('#ytmOk').disabled = !r.signed;
+  $('#ytmAsk').hidden = false; $('#ytmName').focus();
+}
+const closeYtm = () => { $('#ytmAsk').hidden = true; ytmId = null; };
+$('#ytmCancel').addEventListener('click', closeYtm);
+$('#ytmAsk').addEventListener('mousedown', (e) => { if (e.target === $('#ytmAsk')) closeYtm(); });
+document.addEventListener('keydown', (e) => { if ($('#ytmAsk').hidden) return; e.stopPropagation(); if (e.key === 'Escape') { e.preventDefault(); closeYtm(); } }, true);
+$('#ytmAutoBox').addEventListener('change', (e) => { S.settings.ytmAuto = e.target.checked; api.call('ytm:auto', e.target.checked); });
+$('#ytmForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const r = await api.call('ytm:add', ytmId, { artist: $('#ytmArtist').value, title: $('#ytmName').value, album: $('#ytmAlbum').value });
+  if (!r.ok) { $('#ytmErr').hidden = false; $('#ytmErr').textContent = r.message || tr('Помилка'); return; }
+  closeYtm(); toast(tr('Завантажую в YouTube Music…'));
+});
 function seek(t, play) {
   const v = $('#video');
   M.stop = null;
-  v.currentTime = Math.max(0, t);
+  D.seekT = Math.max(0, t);   // якщо відео саме перемикається, воно відкриється тут
+  v.currentTime = D.seekT;
   if (play) v.play().catch(() => {});
 }
 
