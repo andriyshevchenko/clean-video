@@ -58,6 +58,16 @@ const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'cv-ytm-'));
   mode = 'nourl'; await assert.rejects(Y.upload(o, OUT, 'x'), (e) => e.kind === 'auth');
   srv.close();
 
+  // що видно в бібліотеці: рядки шукаємо в будь-якій глибині; стара пісня з такою самою назвою не рахується за нову
+  const row = (id, title) => ({ musicResponsiveListItemRenderer: { flexColumns: [{ musicResponsiveListItemFlexColumnRenderer: { text: { runs: [{ text: title }] } } }], menu: { menuRenderer: { items: [{ menuServiceItemRenderer: { serviceEndpoint: { queueAddEndpoint: { queueTarget: { videoId: id } } } } }] } } } });
+  const calls = [], ok = (j) => ({ ok: true, json: async () => j });
+  const oo = { auth: () => 'A', fetch: async (u, i) => { calls.push([u, JSON.parse(i.body)]); return /account_menu/.test(u) ? ok({ actions: [{ openPopupAction: { popup: { multiPageMenuRenderer: { header: { activeAccountHeaderRenderer: { accountName: { runs: [{ text: 'Іван' }] }, channelHandle: { runs: [{ text: '@ivan' }] } } } } } } }] }) : ok({ contents: { x: [{ musicShelfRenderer: { contents: [{ musicResponsiveListItemRenderer: { flexColumns: [] } }, row('n', 'Пісня «Х» (Clean)'), row('old', 'Пісня Х (Clean)')] } }] } }); } };
+  assert.deepStrictEqual(await Y.account(oo), { name: 'Іван', handle: '@ivan' });
+  const up = await Y.uploads(oo); assert.deepStrictEqual(up, { rows: [{ id: 'n', title: 'Пісня «Х» (Clean)' }, { id: 'old', title: 'Пісня Х (Clean)' }], more: false });
+  assert(calls[1][1].browseId === 'FEmusic_library_privately_owned_tracks' && calls[1][1].context.client.clientName === 'WEB_REMIX');
+  assert(Y.findSong(up.rows, 'пісня х (clean)', ['old']) === 'n' && Y.findSong(up.rows, 'Пісня Х (Clean)', ['n', 'old']) === null && Y.findSong([{ id: 'a', title: '!!!' }], '???') === null && Y.findSong([{ id: 'a', title: '???' }], '???') === 'a' && Y.findSong(up.rows, 'Інша') === null);
+  await assert.rejects(Y.uploads({ ...oo, fetch: async () => ({ ok: false, status: 401 }) }), (e) => e.kind === 'auth');
+
   // власна фраза глушиться цілою у готовому файлі, навіть довша за 1.5 с; окреме слово - як і раніше, до 1.5 с
   const S = { padBefore: 0, padAfter: 0, replaceWith: 'silence' };
   assert.deepStrictEqual(clean.intervals([{ i: 0, n: 5, s: 2, e: 6, kind: 'phrase', on: true }, { i: 9, s: 8, e: 12, kind: 'manual', on: true }, { i: 3, n: 2, s: 0, e: 1, kind: 'phrase', on: false }], S), [[2, 6], [8, 9.5]]);

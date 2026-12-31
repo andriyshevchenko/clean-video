@@ -560,12 +560,13 @@
 <div class="ask-wrap" id="ytmAsk" hidden>
   <form class="ask" role="dialog" aria-modal="true" aria-labelledby="ytmTitle" id="ytmForm">
     <h2 id="ytmTitle">У бібліотеку YouTube Music</h2>
-    <p class="ask-sub">Очищена пісня зʼявиться у вашій бібліотеці, у розділі «Завантаження». Бачите її лише ви.</p>
+    <p class="ask-sub">Де шукати пісню: Бібліотека → Пісні → Завантаження. У загальному списку бібліотеки її немає. Бачите її лише ви.</p>
+    <div class="ytm-state" id="ytmState" hidden><p id="ytmStateText" role="status"></p><button type="button" class="ghost" id="ytmOpen">Відкрити бібліотеку</button></div>
     <div class="ytm-f"><label>Виконавець<input id="ytmArtist" type="text" maxlength="200" spellcheck="false"></label>
       <label>Назва<input id="ytmName" type="text" maxlength="200" spellcheck="false"></label>
       <label>Альбом<input id="ytmAlbum" type="text" maxlength="200" spellcheck="false"></label></div>
     <label class="switch"><input type="checkbox" id="ytmAutoBox"><span></span>Пісні з посилань YouTube Music додавати самому, щойно їх очищено</label>
-    <p class="ask-note">Офіційного способу для програм Google не дає, тому Clean Video надсилає файл із вашим входом, як сторінка YouTube Music. Це може перестати працювати, а Google може попросити увійти знову.</p>
+    <p class="ask-note">Офіційного способу для програм Google не дає, тому Clean Video надсилає файл із вашим входом, як сторінка YouTube Music. Це може перестати працювати, а Google може попросити увійти знову. В акаунт бренду YouTube Music пісень не приймає.</p>
     <p class="ask-note bad" id="ytmErr" hidden></p>
     <div class="ask-btns"><button type="button" class="ghost" id="ytmCancel">Скасувати</button><button type="submit" class="primary" id="ytmOk">Додати</button></div>
   </form>

@@ -166,6 +166,7 @@ for (const j of jobs) {
   try { fs.rmSync(path.join(wd, 'hls'), { recursive: true, force: true }); fs.rmSync(path.join(wd, 'audio.pcm'), { force: true }); fs.rmSync(path.join(wd, 'restream'), { recursive: true, force: true }); } catch { }
   if (j.hlsDir) delete j.hlsDir;
   if (j.ytm && ['queued', 'uploading'].includes(j.ytm.state)) j.ytm = { state: 'cut' };   // програму закрили посеред завантаження в YouTube Music
+  if (j.ytm && j.ytm.state === 'checking') j.ytm = { ...j.ytm, state: 'done', seen: null };
   if (j.partFile) { try { fs.rmSync(j.partFile, { force: true }); } catch { } delete j.partFile; }   // недописаний файл після закриття програми
 }
 const running = new Map();   // id -> { children:Set, abort:AbortController, stopped }
@@ -701,7 +702,7 @@ function openLogin() {
   const url = 'https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fwww.youtube.com%2F';
   if (settings.account !== 'firefox') { shell.openExternal(url); return { ok: true }; }
   if (!tools.status(HOME).firefox) return { ok: false, message: tr('Вбудований Firefox ще не завантажено.') };
-  if (ffChild && ffChild.exitCode === null) return { ok: true, message: tr('Вікно Firefox уже відкрите.') };
+  if (ffChild && ffChild.exitCode === null) return ffChild.library ? { ok: false, message: tr('Спершу закрийте вікно Firefox з бібліотекою YouTube Music.') } : { ok: true, message: tr('Вікно Firefox уже відкрите.') };
   ensureProfile();
   const { spawn } = require('child_process');
   // -wait-for-browser: на Windows firefox.exe інакше одразу завершується, передавши роботу іншому процесу
@@ -1003,15 +1004,16 @@ H('job:detail', async (id) => {
 async function ytmCookies(r) {
   if (settings.account === 'cookies' && settings.cookiesFile) return ytmusic.cookies(fs.readFileSync(settings.cookiesFile, 'utf8'));
   if (settings.account !== 'firefox') throw new ytmusic.MusicError(tr('Щоб додавати пісні в YouTube Music, увійдіть в акаунт YouTube (кнопка вгорі).'), 'auth');
-  fs.mkdirSync(P.ytmTmp, { recursive: true });
-  const f = path.join(P.ytmTmp, newId() + '.txt');
+  // власна папка: завантаження й перевірка можуть брати вхід одночасно
+  const d = path.join(P.ytmTmp, newId()), f = path.join(d, 'c.txt');
+  fs.mkdirSync(d, { recursive: true });
   try {
     // адреса навмисно порожня: потрібен лише вхід, а не відео
     const p = run(tp().ytdlp, ['--ignore-config', '--color', 'never', '--cookies-from-browser', 'firefox:' + P.profile, '--cookies', f, '--simulate', '--retries', '0', '--socket-timeout', '3', '--proxy', '', '--', 'http://127.0.0.1:9/'], { cwd: HOME });
     const res = await ytmStep(r, p, 60e3);
     if (!fs.existsSync(f)) { log('ytm cookies', res.code, res.lines.slice(-3).join(' | ')); throw new ytmusic.MusicError(yt.explain(res.lines, res.code), 'auth'); }
     return ytmusic.cookies(fs.readFileSync(f, 'utf8'));
-  } finally { wipe(P.ytmTmp); }
+  } finally { wipe(d); try { fs.rmdirSync(P.ytmTmp); } catch { } }
 }
 // у тимчасовому файлі - вхід користувача: видаляємо наполегливо (антивірус може тримати файл), а залишки - при запуску
 const wipe = (d) => { try { fs.rmSync(d, { recursive: true, force: true, maxRetries: 8, retryDelay: 60 }); } catch (e) { log('wipe', e.message); } };
@@ -1021,57 +1023,147 @@ async function ytmStep(r, p, ms) {   // кожен крок має межу ча
   try { return await p.done; } finally { clearTimeout(t); r.children.delete(p.child); if (r.stopped) throw new ytmusic.MusicError('stopped', 'stop'); }
 }
 const ytmSet = (job, patch) => { if (jobs.includes(job)) update(job, patch); };   // запис уже прибрали зі списку - не повертаємо його
-function ytmCancel(id) { const r = running.get('ytm:' + id); if (r) { r.stopped = true; r.abort.abort(); for (const c of r.children) killTree(c); } }
+function ytmCancel(id) { ytmPend.delete(id); for (const r of [running.get('ytm:' + id), running.get('ytmc:' + id)]) if (r) { r.stopped = true; r.abort.abort(); for (const c of r.children) killTree(c); } }
 let ytmQ = Promise.resolve();
 const ytmBusy = new Set();
 function ytmAdd(job, tags) {
   if (ytmBusy.has(job.id)) return;
-  ytmBusy.add(job.id);
+  ytmBusy.add(job.id); ytmPend.delete(job.id);
   if (tags) job.ytmTags = tags;
   update(job, { ytm: { state: 'queued' } });
   ytmQ = ytmQ.then(() => ytmSend(job)).catch((e) => log('ytm crash', e.stack || e)).finally(() => ytmBusy.delete(job.id));
 }
-async function ytmSend(job) {
-  if (!jobs.includes(job)) return;
-  const dir = path.join(workDir(job), 'ytm'), r = track('ytm:' + job.id);
-  const ses = session.fromPartition('ytm-upload');   // окремі cookies, лише в памʼяті
+// окремі cookies, лише в памʼяті; після роботи прибираємо
+// name: кожен, хто працює одночасно, має свою сесію - прибирання однієї не чіпає іншої
+async function ytmSession(name, r, fn) {
+  const ses = session.fromPartition(name);
   try {
-    // поки чекали в черзі, пісню могли змінити: стару версію не шлемо
-    if (ACTIVE_ST.includes(job.status) || isStale(job)) throw new ytmusic.MusicError(tr('Спершу створіть очищений файл.'), 'file');
-    if (!job.clean || !fs.existsSync(job.clean)) throw new ytmusic.MusicError(tr('Файл не знайдено: {f}', { f: job.clean || '—' }), 'file');
-    const rev = job.cleanRev || 0;
-    ytmSet(job, { ytm: { state: 'uploading' } });
-    const list = await ytmCookies(r), auth = ytmusic.authHeader(list);
-    const t = job.ytmTags || ytmDefaults(job), name = ytmFile(t);
-    fs.mkdirSync(dir, { recursive: true });
-    let cover = null;
-    try {
-      if (/^https:/.test(job.thumb || '')) { const x = await fetcher(job.thumb, { signal: AbortSignal.timeout(20e3) }); if (x.ok) { cover = path.join(dir, 'cover'); fs.writeFileSync(cover, Buffer.from(await x.arrayBuffer())); } }
-      else if (/^file:/.test(job.thumb || '')) cover = require('url').fileURLToPath(job.thumb);
-    } catch (e) { cover = null; log('ytm cover', e.message); }
-    const file = await ytmusic.prepare({ ffmpeg: tp().ffmpeg, step: (p) => ytmStep(r, p, 5 * 60e3) }, job.clean, path.join(dir, 'song.m4a'), t, cover);
+    const list = await ytmCookies(r); ytmusic.authHeader(list);   // немає входу - кажемо одразу
     const test = process.env.CV_YTM_UP, px = String(settings.proxy || '').trim();
     await ses.setProxy(px === 'none' ? { mode: 'direct' } : px ? { proxyRules: px } : { mode: 'system' });
     for (const c of list) await ses.cookies.set(test ? { url: test, name: c.name.replace(/^__Secure-/, ''), value: c.value } : { url: 'https://www.youtube.com/', domain: c.domain, path: c.path, secure: c.secure, name: c.name, value: c.value, sameSite: c.secure ? 'no_restriction' : 'unspecified' }).catch(() => {});
     ses.setUserAgent(ses.getUserAgent().replace(/\s(Electron|clean-?video)\/\S+/gi, ''));
     // Origin додаємо тут: переданий у fetch, він змусив би Chromium спершу питати дозволу окремим запитом
     ses.webRequest.onBeforeSendHeaders((d, cb) => cb({ requestHeaders: { ...d.requestHeaders, Origin: ytmusic.ORIGIN } }));
-    await ytmusic.upload({ auth, signal: r.abort.signal, fetch: (u, i) => ses.fetch(u, { ...i, credentials: 'include' }) }, file, name);
-    log('ytm', job.id, 'uploaded', name);
-    ytmSet(job, { ytm: { state: 'done', at: Date.now(), rev } });
-    toast(tr('Додано в YouTube Music: {t}', { t: t.title }), 'ok');
+    return await fn({ auth: () => ytmusic.authHeader(list), signal: r.abort.signal, fetch: (u, i) => ses.fetch(u, { ...i, credentials: 'include' }) });
+  } finally { await ses.clearStorageData().catch(() => {}); }
+}
+const ytmAccount = (o) => ytmusic.account(o).catch((e) => { log('ytm account', e.message); return null; });
+const ytmWho = (a) => (a ? [a.name, a.handle].filter(Boolean).join(' ') : '');
+// Сервер прийняв файл; тепер чекаємо, поки пісня справді зʼявиться в бібліотеці. Один сторож на всі пісні, завантажень не затримує.
+const YTM_TICK = process.env.CV_YTM_UP ? 200 : 5e3, YTM_LIMIT = process.env.CV_YTM_UP ? 1500 : 150e3;
+const ytmPend = new Map();   // id -> { job, until, polled }
+let ytmWatching = false;
+function ytmDone(job, seen) {
+  ytmPend.delete(job.id);
+  log('ytm', job.id, 'seen in library:', seen);
+  if (!jobs.includes(job) || !job.ytm || job.ytm.state !== 'checking') return;
+  ytmSet(job, { ytm: { ...job.ytm, state: 'done', seen } });
+  const t = job.ytm.title;
+  if (seen) toast(tr('«{t}» у YouTube Music: Бібліотека → Пісні → Завантаження', { t }), 'ok');
+  else toast(tr('YouTube Music прийняв «{t}», але в бібліотеці її ще не видно.', { t }), 'bad');
+}
+async function ytmWatch() {
+  if (ytmWatching) return;
+  ytmWatching = true;
+  const r = track('ytm-watch');
+  try {
+    await ytmSession('ytm-watch', r, async (o) => {
+      while (ytmPend.size) {
+        await new Promise((ok) => setTimeout(ok, [...ytmPend.values()].some((x) => x.until - Date.now() > YTM_LIMIT * 0.8) ? YTM_TICK : YTM_TICK * 3));
+        const asked = [...ytmPend.values()]; let l = null;
+        try { l = await ytmusic.uploads(o); } catch (e) { log('ytm list', e.message); }
+        for (const x of asked) {
+          if (ytmPend.get(x.job.id) !== x) continue;   // прибрали або завантажують знову
+          if (l) {
+            x.polled = true;
+            // не знаємо, що було до завантаження, - однакова назва нічого не доводить
+            if (ytmusic.findSong(l.rows, x.job.ytm.title, x.job.ytm.old)) { ytmDone(x.job, x.job.ytm.old ? true : null); continue; }
+          }
+          if (Date.now() > x.until) ytmDone(x.job, x.polled ? false : null);
+        }
+      }
+    });
+  } catch (e) { log('ytm watch', e.message); for (const x of [...ytmPend.values()]) ytmDone(x.job, null); }
+  finally { untrack('ytm-watch', r); ytmWatching = false; if (ytmPend.size) ytmWatch(); }
+}
+async function ytmSend(job) {
+  if (!jobs.includes(job)) return;
+  const dir = path.join(workDir(job), 'ytm'), r = track('ytm:' + job.id);
+  try {
+    // поки чекали в черзі, пісню могли змінити: стару версію не шлемо
+    if (ACTIVE_ST.includes(job.status) || isStale(job)) throw new ytmusic.MusicError(tr('Спершу створіть очищений файл.'), 'file');
+    if (!job.clean || !fs.existsSync(job.clean)) throw new ytmusic.MusicError(tr('Файл не знайдено: {f}', { f: job.clean || '—' }), 'file');
+    const rev = job.cleanRev || 0;
+    ytmSet(job, { ytm: { state: 'uploading' } });
+    const t = job.ytmTags || ytmDefaults(job), name = ytmFile(t);
+    fs.mkdirSync(dir, { recursive: true });
+    await ytmSession('ytm-upload', r, async (o) => {
+      let cover = null;
+      try {
+        if (/^https:/.test(job.thumb || '')) { const x = await fetcher(job.thumb, { signal: AbortSignal.timeout(20e3) }); if (x.ok) { cover = path.join(dir, 'cover'); fs.writeFileSync(cover, Buffer.from(await x.arrayBuffer())); } }
+        else if (/^file:/.test(job.thumb || '')) cover = require('url').fileURLToPath(job.thumb);
+      } catch (e) { cover = null; log('ytm cover', e.message); }
+      const file = await ytmusic.prepare({ ffmpeg: tp().ffmpeg, step: (p) => ytmStep(r, p, 5 * 60e3) }, job.clean, path.join(dir, 'song.m4a'), t, cover);
+      const who = ytmWho(await ytmAccount(o));
+      let old = null; try { old = ytmusic.sameTitle((await ytmusic.uploads(o)).rows, t.title); } catch (e) { log('ytm list', e.message); }
+      if (r.stopped) throw new ytmusic.MusicError('stopped', 'stop');
+      let dup = false;
+      try { await ytmusic.upload({ ...o, auth: o.auth() }, file, name); } catch (e) { if (e.kind !== 'dup') throw e; dup = true; }
+      const base = { at: Date.now(), rev, who, title: t.title, old };
+      log('ytm', job.id, dup ? 'duplicate' : 'accepted', name, 'account:', who ? 'known' : 'unknown', 'same title before:', old ? old.length : 'unknown');
+      // такий самий файл там уже є - це сказав сам YouTube Music
+      if (dup) { ytmSet(job, { ytm: { state: 'done', ...base, old: [], dup, seen: true } }); toast(tr('«{t}» у YouTube Music: Бібліотека → Пісні → Завантаження', { t: t.title }), 'ok'); return; }
+      ytmSet(job, { ytm: { state: 'checking', ...base } });
+      if (jobs.includes(job)) { ytmPend.set(job.id, { job, until: Date.now() + YTM_LIMIT, polled: false }); ytmWatch(); }
+    });
   } catch (e) {
     if (r.stopped) return ytmSet(job, { ytm: { state: 'cut' } });
     log('ytm', job.id, 'error', e.stack || e);
-    if (e.kind === 'dup') return ytmSet(job, { ytm: { state: 'done', at: Date.now(), rev: job.cleanRev || 0, dup: true } });
     ytmSet(job, { ytm: { state: 'error', error: String(e.message || e) } });
     toast(tr('Не додано в YouTube Music: {e}', { e: String(e.message || e) }), 'bad');
   } finally {
     untrack('ytm:' + job.id, r);
-    await ses.clearStorageData().catch(() => {});
     wipe(dir);
   }
 }
+// чи пісня справді в бібліотеці -> { ok, who, seen: true | false | null (не знаємо) }
+const ytmChecks = new Map(); let ytmCheckQ = Promise.resolve();
+H('ytm:check', (id) => {
+  const job = jobs.find((j) => j.id === id), y = job && job.ytm;
+  if (!y || y.state !== 'done') return { ok: false };
+  if (ytmChecks.has(id)) return ytmChecks.get(id);
+  const go = async () => {
+    const r = track('ytmc:' + id);
+    try {
+      return await ytmSession('ytm-check', r, async (o) => {
+        const who = ytmWho(await ytmAccount(o)), l = await ytmusic.uploads(o), hit = ytmusic.findSong(l.rows, y.title || (job.ytmTags || ytmDefaults(job)).title, y.old);
+        // не знайшли на першій сторінці, а є ще - нічого не стверджуємо; відоме «невідомим» не замінюємо
+        let seen = hit ? (y.old === null ? null : true) : l.more || y.dup ? null : false;
+        if (seen === null && y.seen != null) seen = y.seen;
+        log('ytm check', id, 'rows', l.rows.length, 'more', l.more, 'seen', seen);
+        if (jobs.includes(job) && job.ytm === y) ytmSet(job, { ytm: { ...y, who, seen } });   // за цей час могли почати нове завантаження
+        return { ok: true, who, seen };
+      });
+    } catch (e) { if (!r.stopped) log('ytm check', id, e.message); return { ok: false, message: r.stopped ? '' : String(e.message || e) }; } finally { untrack('ytmc:' + id, r); ytmChecks.delete(id); }
+  };
+  const p = ytmCheckQ.then(go); ytmCheckQ = p.catch(() => {}); ytmChecks.set(id, p);
+  return p;
+});
+// бібліотека - у Firefox програми: там той самий акаунт, у який пішла пісня
+H('ytm:open', () => {
+  const url = ytmusic.ORIGIN + '/library', t = tp();
+  if (settings.account !== 'firefox') { shell.openExternal(url); return { ok: true }; }
+  if (!tools.status(HOME).firefox) return { ok: false, message: tr('Вбудований Firefox ще не завантажено.') };
+  if (ffChild && ffChild.exitCode === null) return { ok: false, message: tr('Вікно Firefox уже відкрите.') };
+  ensureProfile();
+  const c = ffChild = require('child_process').spawn(t.firefox, ['-no-remote', '-wait-for-browser', '-profile', P.profile, url], { windowsHide: false });
+  c.library = true;
+  // у цьому вікні могли й увійти або вийти
+  c.on('exit', () => { if (ffChild === c) ffChild = null; setTimeout(checkLogin, 1500); });
+  c.on('error', (e) => { if (ffChild === c) ffChild = null; toast(tr('Не вдалося відкрити Firefox: {e}', { e: e.message }), 'bad'); });
+  return { ok: true };
+});
 const ytmFile = (t) => ([t.artist, t.title].filter(Boolean).join(' - ').replace(/[\\/:*?"<>|\x00-\x1f&=]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 150) || 'song') + '.m4a';
 const ytmDefaults = (job) => { const t = ytmusic.guessTags({ title: job.title, tags: job.tags, channel: job.tags && job.tags.channel }); return { ...t, title: t.title + (job.mutedWords ? ' (Clean)' : '') }; };
 H('ytm:info', (id) => { const job = jobs.find((j) => j.id === id); return job ? { ok: true, tags: job.ytmTags || ytmDefaults(job), ytm: job.ytm || null, auto: !!settings.ytmAuto, signed: settings.account === 'firefox' || !!(settings.account === 'cookies' && settings.cookiesFile) } : { ok: false }; });
@@ -2455,8 +2547,8 @@ H('job:delete-files', async (id) => {
   const j = jobs.find((x) => x.id === id);
   if (!j) return { ok: false };
   if (running.has(id) || ACTIVE_ST.includes(j.status)) return { ok: false, message: tr('Спершу зупиніть обробку.') };
-  ytmCancel(id);
   if (!j.inLib) return { ok: false, message: tr('Видаляти можна лише файли з папки з відео.') };
+  ytmCancel(id);
   try { for (const f of [j.clean, j.source]) if (f && fs.existsSync(f)) await shell.trashItem(f); }
   catch (e) { return { ok: false, message: tr('Не вдалося перемістити в кошик: {e}. Можливо, файл відкритий у плеєрі.', { e: e.message }) }; }
   unqueue(id);

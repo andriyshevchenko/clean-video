@@ -87,4 +87,35 @@ async function upload(o, file, name) {
   await check(b);
 }
 
-module.exports = { ORIGIN, parse, guessTags, cookies, authHeader, prepare, upload, MusicError };
+// ---- що насправді видно в бібліотеці: «прийнято» від сервера ще не означає, що пісня там зʼявилась
+const API = () => process.env.CV_YTM_API || ORIGIN + '/youtubei/v1/';
+async function api(o, endpoint, body) {
+  const client = { clientName: 'WEB_REMIX', clientVersion: `1.${new Date().toISOString().slice(0, 10).replace(/-/g, '')}.01.00`, hl: 'en' };
+  const r = await o.fetch(API() + endpoint + '?alt=json&prettyPrint=false', { method: 'POST', redirect: 'error', headers: { Authorization: o.auth(), 'X-Origin': ORIGIN, 'X-Goog-AuthUser': '0', 'Content-Type': 'application/json' }, body: JSON.stringify({ context: { client, user: {} }, ...body }), signal: AbortSignal.any([AbortSignal.timeout(30e3), ...(o.signal ? [o.signal] : [])]) });
+  if (!r.ok) throw new MusicError(`${endpoint}: ${r.status}`, r.status === 401 || r.status === 403 ? 'auth' : 'other');
+  return r.json();
+}
+function each(x, key, fn) { if (!x || typeof x !== 'object') return; if (!Array.isArray(x) && x[key]) fn(x[key]); for (const v of Object.values(x)) each(v, key, fn); }
+const runs = (x) => ((x && x.runs) || []).map((r) => r.text || '').join('');
+// чий це вхід: { name, handle } або null
+async function account(o) {
+  let a = null; each(await api(o, 'account/account_menu', {}), 'activeAccountHeaderRenderer', (h) => { a = a || { name: runs(h.accountName), handle: runs(h.channelHandle) }; });
+  return a && (a.name || a.handle) ? a : null;
+}
+// завантажені пісні, нові спершу: { rows: [{ id, title }], more }
+async function uploads(o) {
+  const j = await api(o, 'browse', { browseId: 'FEmusic_library_privately_owned_tracks', params: 'ggMGKgQIABAB' }), rows = []; let more = false;
+  each(j, 'musicResponsiveListItemRenderer', (d) => {
+    let id = null; each(d, 'queueTarget', (q) => { id = id || q.videoId || null; }); if (!id) each(d, 'watchEndpoint', (w) => { id = id || w.videoId || null; });
+    const c = d.flexColumns && d.flexColumns[0] && d.flexColumns[0].musicResponsiveListItemFlexColumnRenderer;
+    if (id) rows.push({ id, title: runs(c && c.text) });
+  });
+  each(j, 'nextContinuationData', () => { more = true; }); each(j, 'continuationItemRenderer', () => { more = true; });
+  return { rows, more };
+}
+const norm = (s) => { const x = String(s || '').normalize('NFKC').toLowerCase().trim(); return x.replace(/[^\p{L}\p{N}]+/gu, ' ').trim() || x; };
+const sameTitle = (rows, title) => rows.filter((r) => norm(r.title) === norm(title)).map((r) => r.id);
+// old - id пісень з такою самою назвою, які були там до завантаження
+const findSong = (rows, title, old) => sameTitle(rows, title).find((id) => !(old || []).includes(id)) || null;
+
+module.exports = { account, uploads, findSong, sameTitle, ORIGIN, parse, guessTags, cookies, authHeader, prepare, upload, MusicError };

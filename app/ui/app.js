@@ -352,7 +352,7 @@ function jobRow(j) {
   return el;
 }
 
-const ytmText = (j) => ({ queued: tr('YouTube Music: у черзі'), uploading: tr('YouTube Music: завантажую…'), error: tr('YouTube Music: не вдалося'), cut: tr('YouTube Music: перервано') }[j.ytm.state] || (j.ytm.rev === (j.cleanRev || 0) || j.ytm.dup ? tr('Є у YouTube Music') : tr('У YouTube Music попередня версія')));
+const ytmText = (j) => ({ queued: tr('YouTube Music: у черзі'), uploading: tr('YouTube Music: завантажую…'), checking: tr('YouTube Music: чекаю, поки зʼявиться…'), error: tr('YouTube Music: не вдалося'), cut: tr('YouTube Music: перервано') }[j.ytm.state] || (j.ytm.seen === false ? tr('YouTube Music: не видно в бібліотеці') : j.ytm.rev !== (j.cleanRev || 0) && !j.ytm.dup ? tr('У YouTube Music попередня версія') : j.ytm.seen ? tr('Є у YouTube Music') : tr('YouTube Music: прийнято, не перевірено')));
 function updateRow(el, j) {
   el.dataset.status = j.status;
   el.className = 'job ' + j.status;
@@ -373,7 +373,7 @@ function updateRow(el, j) {
   if (j.size) meta.push(`<span>${tr('Оригінал {size}', { size: fmtSize(j.size) })}</span>`);
   if (j.cleanSize) meta.push(`<span class="cleaned">${tr('Очищене {size}', { size: fmtSize(j.cleanSize) })}</span>`);
   if (j.source && !j.inLib) meta.push(`<span>${tr('Не з папки з відео')}</span>`);
-  if (j.ytm) meta.push(`<span${j.ytm.state === 'error' ? ` title="${esc(j.ytm.error || '')}"` : ''}>${esc(ytmText(j))}</span>`);
+  if (j.ytm) meta.push(`<span${j.ytm.state === 'error' ? ` title="${esc(j.ytm.error || '')}"` : ''}>${esc(ytmText(j))}${j.ytm.state === 'error' && j.ytm.error ? ': ' + esc(j.ytm.error) : ''}</span>`);
   if (j.cost && costTitle(j.cost)) meta.push(`<span title="${esc(costTitle(j.cost))}">${esc(costShort(j.cost))}</span>`);
   $('.job-meta', el).innerHTML = ACTIVE.includes(j.status) ? '' : meta.join('');
   const bar = $('.bar', el);
@@ -796,7 +796,7 @@ function updateSave() {
   $('#dStop').hidden = !busy;
   $('#dStop').textContent = ['queued', 'waiting'].includes(j.status) ? tr('Скасувати') : tr('Зупинити');
   const fresh = !!j.cleanUrl && !j.stale;
-  $('#dYtm').hidden = !fresh; $('#dYtm').disabled = busy || D.dirty || !!(j.ytm && ['queued', 'uploading'].includes(j.ytm.state));
+  $('#dYtm').hidden = !fresh; $('#dYtm').disabled = busy || D.dirty || !!(j.ytm && ['queued', 'uploading', 'checking'].includes(j.ytm.state));
   $('#dYtm').textContent = j.ytm ? ytmText(j) : tr('У YouTube Music'); $('#dYtm').title = D.dirty ? tr('Спершу збережіть зміни у файл') : (j.ytm && j.ytm.error) || '';
   btn.disabled = busy || (!D.dirty && fresh) || (!j.analyzed && !D.dirty);
   btn.textContent = busy ? (j.stage || tr('Обробляю…')) : !fresh ? tr('Створити очищений файл') : D.dirty ? tr('Зберегти зміни у файл') : tr('Збережено');
@@ -813,8 +813,17 @@ async function openYtm(id) {
   $('#ytmAutoBox').checked = r.auto; $('#ytmErr').hidden = r.signed && !(r.ytm && r.ytm.state === 'error');
   $('#ytmErr').textContent = !r.signed ? tr('Щоб додавати пісні в YouTube Music, увійдіть в акаунт YouTube (кнопка вгорі).') : (r.ytm && r.ytm.error) || '';
   $('#ytmOk').disabled = !r.signed;
+  const done = r.signed && r.ytm && r.ytm.state === 'done'; $('#ytmState').hidden = !done;
+  if (done) { ytmState(r.ytm, true); api.call('ytm:check', id).then((c) => { if (ytmId === id) ytmState(c.ok ? c : r.ytm, false, c.ok ? '' : c.message); }); }
   $('#ytmAsk').hidden = false; $('#ytmName').focus();
 }
+// чи пісня справді там, у якому акаунті й де її шукати
+function ytmState(y, checking, err) {
+  $('#ytmStateText').textContent = [checking ? tr('Перевіряю, чи пісня на місці…') : err ? tr('Не вдалося перевірити: {e}', { e: err }) : y.seen === true ? tr('Пісня є у вашій бібліотеці.') : y.seen === false ? tr('YouTube Music не показує цю пісню. Щойно додана може зʼявитися за кілька хвилин. Якщо не зʼявиться, натисніть «Додати» ще раз.') : tr('YouTube Music прийняв пісню, але побачити її в бібліотеці програма не змогла. Подивіться самі.'),
+    y.who ? tr('Акаунт: {a}.', { a: y.who }) : ''].filter(Boolean).join(' ');
+  $('#ytmState').classList.toggle('bad', !checking && y.seen === false);
+}
+$('#ytmOpen').addEventListener('click', async () => { const r = await api.call('ytm:open'); if (!r.ok) toast(r.message || tr('Помилка'), 'bad'); });
 const closeYtm = () => { $('#ytmAsk').hidden = true; ytmId = null; };
 $('#ytmCancel').addEventListener('click', closeYtm);
 $('#ytmAsk').addEventListener('mousedown', (e) => { if (e.target === $('#ytmAsk')) closeYtm(); });
