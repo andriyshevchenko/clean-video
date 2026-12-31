@@ -99,16 +99,17 @@
     <details class="ev-settings" id="evSettings">
       <summary>Налаштування розпізнавання</summary>
       <div class="ev-grid">
-        <label class="field"><span>Кадри</span>
+        <label class="field" data-server><span>Кадри</span>
           <select id="evInterval"><option value="2000">1 кадр кожні 2 с</option><option value="1000">1 кадр щосекунди</option><option value="500">2 кадри щосекунди</option></select></label>
         <div class="field"><span>Файли саг</span><button class="link" id="evRoot" type="button"></button></div>
         <h4 class="ev-sub">Розпізнавання подій</h4>
-        <div class="field ev-full"><span>Де розпізнавати</span>
-          <div class="seg" id="evMode" role="radiogroup" aria-label="Де розпізнавати">
-            <button type="button" role="radio" data-v="openrouter">OpenRouter (хмара)</button>
-            <button type="button" role="radio" data-v="server">Свій сервер (RunPod)</button>
-          </div></div>
-        <div class="ev-pane ev-full" data-mode="openrouter">
+        <label class="field ev-full"><span>Чим обробляти нові саги</span>
+          <select id="evWay"><option value="agy">Antigravity: усе за підпискою Google</option><option value="claude">OpenRouter + Claude: відео платно, текст за підпискою</option><option value="openrouter">OpenRouter: усе платно за запитами</option><option value="server">Свій сервер (RunPod)</option></select></label>
+        <div class="ev-pane ev-full" data-mode="agy">
+          <p class="hint">Відео дивиться й текст пише Antigravity на вашому компʼютері, за вашою підпискою Google. Окремо платити не треба, але діє ліміт підписки. Gemini Carbon і Neon є лише на платному плані. Google дозволяє запускати Antigravity з інших програм, але може обмежити доступ до нього, якщо вважатиме навантаження надмірним.</p>
+          <div class="way-row"><span id="agyLine" role="status"></span><button class="primary" id="agyGo" type="button" hidden></button></div>
+        </div>
+        <div class="ev-pane ev-full" data-mode="openrouter claude">
           <p class="hint">Модель дивиться саме відео, зі звуком, у хмарі OpenRouter. Платите лише за розпізнане: ціна видна на картці відео й у «Витратах». Нічого запускати не треба.</p>
           <div class="ev-grid">
             <label class="field"><span>Ключ OpenRouter</span>
@@ -164,13 +165,13 @@
     <div class="ev-side">
       <div class="ev-tabs"><div class="seg small" id="evTabs" role="radiogroup" aria-label="Журнал">
         <button type="button" role="radio" aria-checked="true" data-v="events">Події</button><button type="button" role="radio" aria-checked="false" data-v="tech"><span>Технічні моменти</span> <span id="tcCount"></span></button></div></div>
-      <div class="ev-pane" id="evPaneTech" hidden>
+      <div class="evp" id="evPaneTech" hidden>
         <div class="tc-tools"><button class="primary" id="tcFind" type="button">Знайти моделлю</button><button class="ghost" id="tcAdd" type="button" title="Додати технічний момент там, де зараз відео">Додати тут</button></div>
         <div class="ev-events" id="tcList"></div>
         <div class="tc-foot"><span id="tcInfo" role="status"></span><div class="bar" hidden><i id="tcBar"></i></div>
           <div class="tc-btns"><button class="ghost" id="tcStop" type="button" hidden>Зупинити</button><button class="ghost" id="tcShow" type="button" hidden>Показати в папці</button><button class="primary" id="tcBuild" type="button" hidden>Зібрати чисте відео</button></div></div>
       </div>
-      <div class="ev-pane" id="evPaneEvents">
+      <div class="evp" id="evPaneEvents">
       <div class="ev-filters">
         <select id="evImp" aria-label="Важливість"><option value="0">Усі події</option><option value="3">Важливість 3–5</option><option value="4">Важливість 4–5</option><option value="5">Лише 5</option></select>
         <div class="ev-tags" id="evTags"></div>
@@ -193,23 +194,27 @@
       <button type="button" role="radio" data-v="chat">Розмова</button>
     </div>
   </div>
-  <div class="st-agent" id="stAgent" hidden>
-    <span id="stAgentText"></span><span class="grow"></span>
-    <button class="primary" id="stAgentGo" type="button"></button>
-    <button class="link" id="stAgentHelp" type="button" data-href="https://code.claude.com/docs/en/setup">Інструкція</button>
-    <button class="ghost" id="stAgentCheck" type="button">Перевірити</button>
+  <div class="st-way" id="stWay">
+    <label for="stBy">Чим обробляти</label>
+    <select id="stBy"><option value="agy">Antigravity: усе за підпискою Google</option><option value="claude">OpenRouter + Claude: відео платно, текст за підпискою</option><option value="openrouter">OpenRouter: усе платно за запитами</option><option value="server" hidden>Свій сервер (RunPod)</option></select>
+    <select id="stCModel" class="st-cm" aria-label="Модель Claude" hidden><option value="">Claude: стандартна модель</option><option value="opus">Claude Opus, найсильніша</option><option value="sonnet">Claude Sonnet, ощадніша</option><option value="haiku">Claude Haiku, найшвидша</option></select>
+    <span id="wayLine" role="status"></span>
+    <button class="primary" id="wayGo" type="button" hidden></button>
+    <button class="ghost" id="wayCheck" type="button" hidden>Перевірити</button>
   </div>
   <div class="ev-body st-body" id="stBody">
     <div class="st-stage">
       <div class="ev-video"><video id="stVideo" controls preload="metadata"></video><div class="st-hint" id="stHint">Клацніть на будь-який момент праворуч - він відкриється тут.</div></div>
+      <div class="trim" id="trim" hidden>
+        <div class="trim-top"><b id="trimName"></b><span id="trimT"></span><span class="grow"></span>
+          <button class="ghost" id="trimPlay" type="button">Дивитись уривок</button><button class="primary" id="trimUp" type="button"></button></div>
+        <div class="trim-bar" id="trimBar"><div class="trim-sel" id="trimSel"></div><i class="trim-pos" id="trimPos" hidden></i>
+          <button class="trim-h" id="trimS" type="button" role="slider" aria-label="Початок Short"></button><button class="trim-h" id="trimE" type="button" role="slider" aria-label="Кінець Short"></button></div>
+        <div class="trim-ends"><span id="trimA"></span><span>Тягніть краї, щоб змінити момент. Середину можна зсунути цілою.</span><span id="trimB"></span></div>
+      </div>
       <div class="st-now" id="stNow" hidden></div>
     </div>
     <div class="ev-side st-side">
-      <div class="st-who" id="stWho">
-        <label class="st-by"><span>Пише</span>
-          <select id="stBy"><option value="service">OpenRouter</option><option value="claude">Claude Code (моя підписка)</option></select></label>
-        <select id="stCModel" class="st-cm" aria-label="Модель Claude" hidden><option value="">Модель: стандартна</option><option value="opus">Opus, найсильніша</option><option value="sonnet">Sonnet, ощадніша</option><option value="haiku">Haiku, найшвидша</option></select>
-      </div>
       <div class="st-task" id="stTask" hidden><div class="st-task-row"><span id="stTaskText"></span><span class="grow"></span><button class="ghost" id="stStop" type="button">Зупинити</button></div><div class="bar"><i id="stBar"></i></div></div>
       <div class="st-err" id="stErr" hidden></div>
       <div class="st-pane" data-p="videos">
@@ -531,9 +536,8 @@
     <div class="ytm-f"><label>Назва саги<input id="sagaName" type="text" maxlength="120" spellcheck="false"></label>
       <label class="sg-new">Гра<input id="sagaGame" type="text" maxlength="200" spellcheck="false"></label>
       <label class="sg-new">Мова гри<input id="sagaLang" type="text" maxlength="8" spellcheck="false" placeholder="ru"></label>
-      <div id="sagaModelRow"><label>Модель, яка дивиться відео<input id="sagaModel" type="text" maxlength="120" spellcheck="false" list="sagaModels"></label>
-        <datalist id="sagaModels"><option value="google/gemini-4-carbon"></option><option value="google/gemini-3.5-flash-lite"></option></datalist>
-        <select id="sagaMode" aria-label="Де розпізнавати"><option value="openrouter" translate="no">OpenRouter</option><option value="server">Свій сервер (RunPod)</option></select></div>
+      <div id="sagaModelRow"><label>Чим обробляти<select id="sagaWay"><option value="agy">Antigravity: усе за підпискою Google</option><option value="claude">OpenRouter + Claude: відео платно, текст за підпискою</option><option value="openrouter">OpenRouter: усе платно за запитами</option><option value="server">Свій сервер (RunPod)</option></select></label><label>Модель, яка дивиться відео<input id="sagaModel" type="text" maxlength="120" spellcheck="false" list="sagaModels"></label>
+        <datalist id="sagaModels"><option value="google/gemini-4-carbon"></option><option value="google/gemini-3.5-flash-lite"></option></datalist></div>
       <p class="ask-note" id="sagaModelNote"></p></div>
     <label class="switch" id="sagaAiRow"><input type="checkbox" id="sagaAi"><span></span><em class="sw-t" id="sagaAiText"></em></label>
     <p class="ask-note bad" id="sagaErr" hidden></p>

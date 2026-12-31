@@ -25,6 +25,7 @@ const buffer = require('./lib/buffer');
 const ytmusic = require('./lib/ytmusic');
 const tech = require('./lib/tech');
 const agent = require('./lib/agent');
+const agy = require('./lib/agy');
 const speakers = require('./lib/speakers');
 
 // ---------------------------------------------------------------- папки: спільна папка даних для всіх копій програми
@@ -98,12 +99,17 @@ const DEFAULTS = {
   stLang: '', stShortLayout: 'mid', stShortPrivacy: 'public', bufferChannel: null,
   ytmPlaylists: {},   // акаунт YouTube Music -> плейлист «Clean Video»
   ytmAuto: false,   // пісні з посилань YouTube Music після очищення - одразу в бібліотеку
-  stTextBy: 'service', stClaudeModel: '',   // хто пише хроніку, сценарій і відповіді: сервіс (OpenRouter) чи Claude Code за підпискою
+  way: '', agyTests: {},   // чим обробляти нові саги: agy | claude | openrouter | server; чи бачить Antigravity відео на цьому компʼютері
+  stTextBy: 'service', stClaudeModel: '',   // stTextBy - до 0.7.38: хто пише текст; тепер це частина режиму саги
   evInterval: 2000, evPrefix: 'da', evUpload: true, evRepo: '',   // датасет: «користувач/назва», вводить користувач
   evGame: 'S.T.A.L.K.E.R.: Call of Pripyat — Dead Air', evLanguage: 'ru',   // «Транскрипти каналу»: останній вибір у формі
   uiLang: '',   // порожньо: за мовою Windows
 };
 let settings = { ...DEFAULTS };
+function fixWay() {
+  if (!['agy', 'claude', 'openrouter', 'server'].includes(settings.way)) settings.way = settings.evAiMode === 'server' ? 'server' : settings.stTextBy === 'claude' ? 'claude' : 'openrouter';
+  settings.evAiMode = settings.way === 'server' ? 'server' : 'openrouter';
+}
 try {
   const saved = JSON.parse(fs.readFileSync(P.settings, 'utf8'));
   // перенесення з тестової версії на PowerShell (settings.json там має інші поля)
@@ -134,6 +140,7 @@ function okAsrUrl(u) {
   return x.protocol === 'http:' && /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[::1\]$)|\.local$/.test(x.hostname);
 }
 if (!okAsrUrl(settings.asrUrl)) settings.asrUrl = DEFAULTS.asrUrl;
+fixWay();   // після всіх перенесень: режим залежить від них
 if (settings.evAiServerUrl && !okAsrUrl(settings.evAiServerUrl)) settings.evAiServerUrl = '';
 groq.setBase(settings.asrUrl);
 // мова потрібна вже тут (повідомлення при завантаженні списку); мову Windows уточнимо, коли програма буде готова
@@ -778,6 +785,7 @@ H('settings:set', (patch) => {
   if (settings.evAiServerUrl && !okAsrUrl(settings.evAiServerUrl)) settings.evAiServerUrl = '';
   if (!String(settings.evAiModel || '').trim()) settings.evAiModel = DEFAULTS.evAiModel;
   if (!['service', 'claude'].includes(settings.stTextBy)) settings.stTextBy = 'service';
+  fixWay();
   if (!agent.MODELS.includes(settings.stClaudeModel)) settings.stClaudeModel = '';
   if (!clips.LAYOUTS.includes(settings.stShortLayout)) settings.stShortLayout = DEFAULTS.stShortLayout;
   if (!buffer.PRIVACY.includes(settings.stShortPrivacy)) settings.stShortPrivacy = 'public';
@@ -1640,9 +1648,32 @@ function sagaTarget(g) {
     if (top) { s.model = top[0]; s.mode = !top[1].cost && (settings.evAiMode === 'server' || top[0] === aiTarget('server').model) ? 'server' : 'openrouter'; } else { const t = aiTarget(); s.model = t.model; s.mode = t.mode; }
     try { saveSagas(); } catch (e) { log('sagas', e.message); }
   }
-  const mode = s && s.mode === 'server' ? 'server' : 'openrouter';
-  return { mode, url: aiTarget(mode).url, model: s ? s.model : aiTarget().model };
+  const way = s ? wayOf(s) : settings.way, mode = way === 'agy' ? 'agy' : way === 'server' ? 'server' : 'openrouter', model = s ? s.model : aiTarget().model;
+  return { mode, way, url: mode === 'agy' ? 'agy:' : aiTarget(mode).url, model };
 }
+// Режим саги - хто дивиться відео і хто пише текст. Модель, що дивиться відео, від режиму не залежить: журнали ті самі.
+// Сага зі своїм сервером іншого режиму не має: її моделі в хмарі немає
+const WAYS = ['agy', 'claude', 'openrouter', 'server'];
+const wayOf = (s) => (s.mode === 'server' ? 'server' : ['agy', 'claude', 'openrouter'].includes(s.way) ? s.way : settings.stTextBy === 'claude' ? 'claude' : 'openrouter');
+const agySt = { at: 0, busy: null, installed: false, loggedIn: false, models: [] };
+const agyWork = path.join(HOME, 'work', '.agy');
+const agyLog = (...a) => log('agy', ...a);
+// для запиту: { exe, model, work }; модель відео - лише та, що закріплена за сагою
+const agyFor = (model) => ({ exe: agy.find(), model: agy.pick(agySt.models, model), work: agyWork, log: agyLog });
+const agyTextModel = (model) => agy.pick(agySt.models, model) || agy.pick(agySt.models, agy.families(agySt.models)[0]);
+const agyTest = (model) => (settings.agyTests || {})[agy.family(model)] || null;
+const agyTested = (model) => { const t = agyTest(model); return !!(t && t.video && agy.pick(agySt.models, model)); };
+function agyCheck(force) {
+  if (agySt.busy) return agySt.busy;
+  if (!force && agySt.loggedIn && agySt.models.length && Date.now() - agySt.at < 10 * 60e3) return Promise.resolve(agySt);
+  agySt.busy = agy.status().then((x) => { Object.assign(agySt, { version: null, old: false, error: null, loggedIn: false, models: [] }, x, { at: Date.now() }); agyLog('version', x.version || '-', 'signed in', !!x.loggedIn, 'models', (x.models || []).join() || '-'); return agySt; }).finally(() => { agySt.busy = null; });
+  return agySt.busy;
+}
+// чи може режим цієї саги дивитись відео; чому ні
+const targetReady = (t) => (t.mode === 'agy' ? agySt.loggedIn && agyTested(t.model) : aiReady(t.mode));
+const targetNotReady = (t) => (t.mode !== 'agy' ? aiNotReady(t.mode) : !agySt.loggedIn ? tr('Antigravity ще не підключено: відкрийте сагу, вгорі буде наступний крок.') : !agySt.models.length ? tr('Antigravity не дав списку моделей: {e}', { e: agySt.error || '?' }) : !agy.pick(agySt.models, t.model) ? tr('На вашому плані Google немає {m}, а цю сагу дивиться саме вона. Потрібен платний план або режим OpenRouter.', { m: agy.nice(t.model) }) : tr('Antigravity ще не перевірено на відео: відкрийте сагу, вгорі буде кнопка «Перевірити».'));
+const sagaWarm = async (g) => { if (g && sagaTarget(g).mode === 'agy') await agyCheck().catch(() => {}); };
+const sagaReady = (g) => targetReady(sagaTarget(g)), sagaNotReady = (g) => targetNotReady(sagaTarget(g));
 const modeOf = (e) => sagaTarget(story.groupOf(e.id)).mode;
 let evSaveT = null;
 const saveEvs = () => { try { writeAtomic(P.evlog, JSON.stringify(evs, null, 1)); } catch { } };
@@ -1746,15 +1777,16 @@ async function evThumbs(e, id, r) {
 }
 async function evRecognize(e, r) {
   if (sagaOffline(story.groupOf(e.id))) throw new Error(offlineText());
-  const { url, model, mode } = sagaTarget(story.groupOf(e.id));
-  if (!aiReady(mode)) throw new Error(aiNotReady(mode));
+  const g = story.groupOf(e.id), { url, model, mode } = sagaTarget(g);
+  if (mode === 'agy') await agyCheck();
+  if (!sagaReady(g)) throw new Error(sagaNotReady(g));
   evSync(e);
   if (!e.logsV) throw new Error(tr('Не вдалося зберегти попередній журнал окремо, тому розпізнавання не почато. Перевірте місце на диску й доступ до папки.'));
   const id = ai.logId(model);
   if (!e.logs.some((x) => x.id === e.log)) e.log = id;   // перший журнал запису - одразу основний; наступні основним робить користувач
   evUpdate(e, { status: 'recognizing', wait: null, progress: null, recLog: id, recModel: model });
   const out = await ai.recognize({
-    dir: e.dir, url, key: aiKey.get(mode), model, signal: r.abort.signal, fetch: fetcher, log: (...a) => log('ev', e.id, ...a),
+    dir: e.dir, url, key: mode === 'agy' ? '' : aiKey.get(mode), model, ...(mode === 'agy' ? { agy: agyFor(model) } : {}), signal: r.abort.signal, fetch: fetcher, log: (...a) => log('ev', e.id, ...a),
     // кожна відповідь моделі - у загальний облік витрат (вкладка «Витрати»)
     onUsage: (u) => usageLog.record({ s: 'events', mode, job: e.id, model, tin: u.prompt, tout: u.completion, usd: u.cost }),
     outs: () => { fs.mkdirSync(path.join(e.dir, 'logs'), { recursive: true }); return [evlogs.file(e.dir, id), ...(e.log === id ? [evlogs.main(e.dir)] : [])]; },
@@ -1780,11 +1812,12 @@ H('ai:balance', async () => {
   aiBalCache = { key, at: Date.now(), res };
   return res;
 });
-H('ev:recognize', (id) => {
+H('ev:recognize', async (id) => {
   const e = evs.find((x) => x.id === id);
   if (!e) return { ok: false };
+  await sagaWarm(story.groupOf(id));
   if (techActive(id)) return { ok: false, message: tr('Зачекайте: у цьому записі саме шукаються технічні моменти.') };
-  if (!aiReady(modeOf(e))) return { ok: false, message: aiNotReady(modeOf(e)) };
+  if (!sagaReady(story.groupOf(e.id))) return { ok: false, message: sagaNotReady(story.groupOf(e.id)) };
   const busy = running.has('ev:' + id) || evQueue.includes(id);
   e.ai = true; if (!busy) e.only = 'ai';   // уже йде - розпізнавання просто додається до поточного запуску
   return ipcResume(id);
@@ -1821,7 +1854,7 @@ function evAdd(paths, { saga, ai: recognize } = {}) {
   try { for (const d of fs.readdirSync(evRoot())) taken.add(d); } catch { }
   // те саме відео може бути в кількох сагах: у кожної своя модель
   const have = new Set(evs.filter((x) => !saga || story.groupOf(x.id) === saga.id).map((x) => sagaLib.norm(x.source))), mode = saga ? sagaTarget(saga.id).mode : settings.evAiMode, model = saga ? sagaTarget(saga.id).model : null;
-  const wantAi = !!((recognize == null ? settings.evAiAuto : recognize) && aiReady(mode));
+  const wantAi = !!((recognize == null ? settings.evAiAuto : recognize) && (saga ? sagaReady(saga.id) : aiReady(mode)));
   let added = 0, skipped = 0;
   for (const f of files) {
     if (have.has(sagaLib.norm(f))) { skipped++; continue; }
@@ -1847,7 +1880,7 @@ function evAdd(paths, { saga, ai: recognize } = {}) {
   saveEvs();
   return { ok: true, added, skipped };
 }
-H('ev:add', (paths, g, opts) => { const s = g ? sagaBy(g) : null; return g && !s ? { ok: false } : evAdd(paths, { ...(opts || {}), saga: s }); });
+H('ev:add', async (paths, g, opts) => { const s = g ? sagaBy(g) : null; if (s) await sagaWarm(g); return g && !s ? { ok: false } : evAdd(paths, { ...(opts || {}), saga: s }); });
 // папка для нової саги: скільки там відео, як назвати, чи немає вже такої саги
 H('saga:folder', async () => {
   const r = await dialog.showOpenDialog(win, { title: tr('Папка з відео'), properties: ['openDirectory'] });
@@ -1857,29 +1890,32 @@ function sagaPreview(folder) {
   const list = sagaLib.videosIn(folder);
   if (!list || !list.length) return { ok: false, message: tr('У цій папці немає відео.') };
   let bytes = 0; for (const f of list) try { bytes += fs.statSync(f).size; } catch { }
-  const same = sagas.filter((s) => s.folder && sagaLib.norm(s.folder) === sagaLib.norm(folder)).map((s) => ({ id: s.id, name: sagaTitle(s), hidden: !!s.hidden, model: sagaTarget(s.id).model, mode: sagaTarget(s.id).mode }));
+  const same = sagas.filter((s) => s.folder && sagaLib.norm(s.folder) === sagaLib.norm(folder)).map((s) => ({ id: s.id, name: sagaTitle(s), hidden: !!s.hidden, model: sagaTarget(s.id).model, mode: s.mode === 'server' ? 'server' : 'cloud' }));
   return { ok: true, folder, count: list.length, bytes, name: path.basename(folder) || folder, game: settings.evGame || '', language: settings.evLanguage || '', ai: !!settings.evAiAuto,
-    mode: aiTarget().mode, models: { openrouter: aiTarget('openrouter').model, server: aiTarget('server').model }, ready: { openrouter: aiReady('openrouter'), server: aiReady('server') }, same };
+    way: settings.way, models: { agy: aiTarget('openrouter').model, claude: aiTarget('openrouter').model, openrouter: aiTarget('openrouter').model, server: aiTarget('server').model }, same };
 }
 const sagaTitle = (s) => { const st = readJsonFile(stFile(s.id, 'story.json')); return sagaName(s, st && st.overall && st.overall.title); };
 H('saga:preview', (folder) => sagaPreview(String(folder || '')));
-H('saga:create', ({ folder, name, game, language, mode, model, ai: recognize } = {}) => {
+H('saga:create', async ({ folder, name, game, language, way, model, ai: recognize } = {}) => {
   const p = sagaPreview(String(folder || ''));
   if (!p.ok) return p;
   const str = (x, n) => String(x || '').replace(/\s+/g, ' ').trim().slice(0, n);
-  mode = mode === 'server' ? 'server' : 'openrouter'; model = str(model, 120).replace(/\s/g, '') || p.models[mode];
-  const twins = p.same.filter((x) => x.model === model && x.mode === mode), same = twins.find((x) => x.hidden) || twins[0];
+  way = WAYS.includes(way) ? way : 'openrouter'; model = str(model, 120).replace(/\s/g, '') || p.models[way];
+  const mode = way === 'server' ? 'server' : 'openrouter';
+  if (way === 'agy') await agyCheck().catch(() => {});
+  if (way === 'agy') { model = 'google/' + model.split('/').pop(); if (!/^google\/gemini-/.test(model)) return { ok: false, message: tr('Antigravity має лише моделі Gemini.') }; }
+  const twins = p.same.filter((x) => x.model === model && x.mode === (way === 'server' ? 'server' : 'cloud')), same = twins.find((x) => x.hidden) || twins[0];
   if (same) {   // папка й модель ті самі - це та сама сага; прибрану повертаємо з усім, що в ній було
-    const s = sagas.find((x) => x.id === same.id); delete s.hidden; saveSagas();
+    const s = sagas.find((x) => x.id === same.id); delete s.hidden; if (way !== 'server' && !sagaBusy(s.id)) s.way = settings.way = way; saveSagas(); saveSettings();   // режим - той, що вибрали у вікні
     return { ok: true, id: s.id, existing: true, restored: same.hidden };
   }
   if (!tools.status(HOME).core) return { ok: false, message: tr('Інструменти ще завантажуються.') };
   const taken = new Set([...sagas.map((s) => s.id), ...evs.map((e) => story.groupOf(e.id))]);
   try { for (const d of fs.readdirSync(evRoot())) taken.add(d.replace(/_story$/, '').replace(/_\d{4}-\d{2}-\d{2}_\d+$/, '')); } catch { }
-  const s = { id: sagaLib.newId(name || p.name, taken), name: str(name, 120) || p.name, folder, mode, model, game: str(game, 200), language: str(language, 8), createdAt: Date.now() };
+  const s = { id: sagaLib.newId(name || p.name, taken), name: str(name, 120) || p.name, folder, mode, way, model, game: str(game, 200), language: str(language, 8), createdAt: Date.now() };
   sagas.push(s);
   // підставимо їх і наступного разу
-  settings.evGame = s.game || settings.evGame; settings.evLanguage = s.language || settings.evLanguage; settings.evAiMode = mode;
+  settings.evGame = s.game || settings.evGame; settings.evLanguage = s.language || settings.evLanguage; settings.evAiMode = mode; settings.way = way;
   if (mode === 'server') settings.evAiServerModel = model;   // спроба іншої моделі в OpenRouter не робить її звичайною для наступних саг
   saveSettings(); saveSagas();
   const done = sagaLib.fresh(folder, []);   // запис, що саме пишеться, додамо пізніше кнопкою «нові з папки»: за недописаний платили б двічі
@@ -1900,7 +1936,7 @@ H('saga:edit', (id, { name, game, language } = {}) => {
 });
 H('saga:hide', (id) => {
   const s = sagaBy(id); if (!s) return { ok: false };
-  if (evs.some((e) => story.groupOf(e.id) === id && (running.has('ev:' + e.id) || evQueue.includes(e.id) || techActive(e.id))) || running.has('st:' + id) || running.has('stc:' + id)) return { ok: false, message: tr('Спершу зупиніть завдання цієї саги.') };
+  if (sagaBusy(id)) return { ok: false, message: tr('Спершу зупиніть завдання цієї саги.') };
   s.hidden = true; saveSagas();
   return { ok: true };
 });
@@ -1915,7 +1951,7 @@ function sagaScan(folder) {
 }
 function sagaKnown(s) {
   // відео іншої саги з тією ж моделлю - не нове: OBS пише всі ігри в одну папку
-  const t = sagaTarget(s.id), other = new Set(sagas.filter((x) => x !== s && sagaTarget(x.id).model === t.model && sagaTarget(x.id).mode === t.mode).map((x) => x.id));
+  const t = sagaTarget(s.id), other = new Set(sagas.filter((x) => x !== s && sagaTarget(x.id).model === t.model && (x.mode === 'server') === (s.mode === 'server')).map((x) => x.id));
   return new Set([...evs.filter((e) => { const g = story.groupOf(e.id); return g === s.id || other.has(g); }), ...sagas.flatMap((x) => (x === s || other.has(x.id) ? x.gone || [] : []))].map((e) => sagaLib.norm(e.source)));
 }
 function sagaFresh(s) {
@@ -1928,7 +1964,7 @@ function sagaFresh(s) {
 const sagaOffers = new Map();   // сага -> [{ file, sec }]
 const sagaProbed = new Map();   // файл -> { key, sec }
 const sagaTold = new Set();     // про ці вже показали сповіщення Windows
-const offerList = () => sagas.filter((s) => !s.hidden && (sagaOffers.get(s.id) || []).length).map((s) => { const l = sagaOffers.get(s.id), t = sagaTarget(s.id); return { id: s.id, name: sagaTitle(s), n: l.length, file: path.basename(l[0].file), sec: l.reduce((a, x) => a + x.sec, 0), model: t.model, mode: t.mode, ready: aiReady(t.mode) }; });
+const offerList = () => sagas.filter((s) => !s.hidden && (sagaOffers.get(s.id) || []).length).map((s) => { const l = sagaOffers.get(s.id), t = sagaTarget(s.id); return { id: s.id, name: sagaTitle(s), n: l.length, file: path.basename(l[0].file), sec: l.reduce((a, x) => a + x.sec, 0), model: t.model, mode: t.mode, ready: targetReady(t) }; });
 async function sagaReadySec(f, st) {
   let slow = false;
   const key = st.size + ':' + st.mtimeMs, c = sagaProbed.get(f);
@@ -1969,27 +2005,28 @@ async function sagaWatch() {
   } catch (e) { log('saga watch', e.stack || e); } finally { sagaWatching = false; send('saga-offers', offerList()); }
 }
 H('saga:offers', () => offerList());
-H('saga:offer', (id, act) => {
+H('saga:offer', async (id, act) => {
+  if (sagaBy(id)) await sagaWarm(id);
   const s = sagaBy(id), list = (sagaOffers.get(id) || []).map((x) => x.file);
   if (!s) return { ok: false };
   let r = { ok: true };
   if (act === 'later') { s.later = [...new Set([...(s.later || []), ...list.map(sagaLib.norm)])]; saveSagas(); }   // кнопка в самій сазі лишається
   else {
-    const { mode } = sagaTarget(id);
-    if (!aiReady(mode)) return { ok: false, message: aiNotReady(mode) };
+    if (!sagaReady(id)) return { ok: false, message: sagaNotReady(id) };
     r = evAdd(list, { saga: s, ai: true }); if (!r.ok) return r;
   }
   sagaOffers.delete(id); send('saga-offers', offerList());
   return r;
 });
 setTimeout(sagaWatch, process.env.CV_WATCH_MS ? 500 : 15e3); setInterval(sagaWatch, Number(process.env.CV_WATCH_MS) || 60e3);
-H('saga:add-new', (id, opts) => { const s = sagaBy(id), list = sagaFresh(s); return !s ? { ok: false } : list.length ? evAdd(list, { saga: s, ai: !!(opts && opts.ai) }) : { ok: true, added: 0 }; });
+H('saga:add-new', async (id, opts) => { const s = sagaBy(id); if (s) await sagaWarm(id); const list = sagaFresh(s); return !s ? { ok: false } : list.length ? evAdd(list, { saga: s, ai: !!(opts && opts.ai) }) : { ok: true, added: 0 }; });
 // усі відео саги, яких її модель ще не дивилась
 const evTodo = (g) => { const id = ai.logId(sagaTarget(g).model); return evs.filter((e) => story.groupOf(e.id) === g && !techActive(e.id) && !running.has('ev:' + e.id) && !evQueue.includes(e.id)).filter((e) => { const l = (evSync(e).logs || []).find((x) => x.id === id); return !l || l.failed || !evlogs.complete(l); }); };
-H('saga:recognize', (g, ids) => {
+H('saga:recognize', async (g, ids) => {
   if (!sagaBy(g)) return { ok: false };
+  await sagaWarm(g);
   if (sagaOffline(g)) return { ok: false, message: offlineText() };
-  if (!aiReady(sagaTarget(g).mode)) return { ok: false, message: aiNotReady(sagaTarget(g).mode) };
+  if (!sagaReady(g)) return { ok: false, message: sagaNotReady(g) };
   const list = evTodo(g).filter((e) => !Array.isArray(ids) || ids.includes(e.id)).sort(story.byOrder);   // рівно ті, на які погодились
   for (const e of list) { e.ai = true; e.only = 'ai'; ipcResume(e.id); }
   return { ok: true, n: list.length };
@@ -2234,10 +2271,11 @@ async function techRun(e, { scan, build }) {
     if (!fs.existsSync(e.source)) throw new Error(tr('Файл відео не знайдено: {f}', { f: path.basename(e.source) }));
     let t = techOf(e);
     if (!t.known && scan) {
-      const { mode } = sagaTarget(g), c = stLog(e), usage = {};
+      const c = stLog(e), usage = {};
       // стан міг змінитись, поки чекали в черзі: за одні й ті самі хвилини двічі не платимо
       if (t.partial || ['queued', 'extracting', 'recognizing'].includes(e.status)) throw new Error(tr('Спершу розпізнайте запис до кінця.'));
-      if (!aiReady(mode)) throw new Error(aiNotReady(mode));
+      if (sagaTarget(g).mode === 'agy') await agyCheck();
+      if (!sagaReady(g)) throw new Error(sagaNotReady(g));
       techUpdate(e.id, { stage: 'read', done: 0, total: 0 });
       const wait = { onWait: (sec) => techUpdate(e.id, { wait: sec ? Date.now() + sec * 1000 : null }), usage };
       const items = await ai.scanTechnical({ ...stAi(g, r, wait), dir: e.dir, source: e.source, events: (c && c.events) || [], unknown: (c && c.unknown) || null, textAi: (stTextReady(g) ? stTextAi : stAi)(g, r, wait), onProgress: (d, n) => prog('scan', d, n) });
@@ -2302,23 +2340,28 @@ const stDurations = (g) => new Map(evs.filter((e) => story.groupOf(e.id) === g &
 function stAi(g, r, extra = {}) {
   const { url, model, mode } = sagaTarget(g);
   return {
-    dir: stDir(g), url, model, key: aiKey.get(mode), lang: stLang(), game: stGame(g), fetch: fetcher, signal: r.abort.signal, ffmpeg: tp().ffmpeg, ffprobe: tp().ffprobe,
+    dir: stDir(g), url, model, key: mode === 'agy' ? '' : aiKey.get(mode), ...(mode === 'agy' ? { agy: agyFor(model) } : {}), lang: stLang(), game: stGame(g), fetch: fetcher, signal: r.abort.signal, ffmpeg: tp().ffmpeg, ffprobe: tp().ffprobe,
     log: (...a) => log('story', g, ...a), register: (k) => r.children.add(k),
     onUsage: (u) => usageLog.record({ s: 'events', mode, job: 'story:' + g, model, tin: u.prompt, tout: u.completion, usd: u.cost }),
     onWait: (sec) => stUpdate(g, { wait: sec ? Date.now() + sec * 1000 : null }), ...extra,
   };
 }
-// Текст (хроніка, сценарій, розмова) може писати Claude Code користувача; відео дивиться лише сервіс
-const stByClaude = () => settings.stTextBy === 'claude';
+// Текст (хроніка, Shorts, розмова): у режимі «OpenRouter + Claude» пише Claude Code, в Antigravity - найсильніша модель плану
+const stByClaude = (g) => sagaTarget(g).way === 'claude';
 function stTextAi(g, r, extra = {}) {
-  if (!stByClaude()) return stAi(g, r, extra);
+  const t = sagaTarget(g);
+  if (t.mode === 'agy') {
+    const m = agyTextModel(t.model), model = 'antigravity:' + agy.family(m || '').replace(/-(xhigh|high|medium|low)$/, '');
+    return { ...stAi(g, r), model, agy: { ...agyFor(t.model), model: m }, onUsage: (u) => usageLog.record({ s: 'events', mode: 'agy', job: 'story:' + g, model, tin: u.prompt, tout: u.completion, usd: 0 }), ...extra };
+  }
+  if (!stByClaude(g)) return stAi(g, r, extra);
   const m = agent.MODELS.includes(settings.stClaudeModel) ? settings.stClaudeModel : '', model = 'claude-code' + (m ? ':' + m : '');
   return { ...stAi(g, r), model, agent: { exe: agent.find(), model: m },
     onUsage: (u) => usageLog.record({ s: 'events', mode: 'claude', job: 'story:' + g, model, tin: u.prompt, tout: u.completion, usd: 0 }), ...extra };
 }
 let agentApiKey = false;   // у Claude Code увійшли ключем API - тоді платили б за кожен запит, а не підпискою
-const stTextReady = (g) => (stByClaude() ? !!agent.find() && !agentApiKey : aiReady(sagaTarget(g).mode));
-const stTextNotReady = (g) => (stByClaude() ? agentApiKey ? tr('У Claude Code вхід виконано з ключем API: запити оплачуватимуться окремо, а не підпискою. Увійдіть з обліковим записом Claude.') : tr('Claude Code не знайдено. Встановіть його або виберіть інший спосіб.') : aiNotReady(sagaTarget(g).mode));
+const stTextReady = (g) => (sagaTarget(g).mode === 'agy' ? agySt.loggedIn && !!agyTextModel(sagaTarget(g).model) : stByClaude(g) ? !!agent.find() && !agentApiKey : aiReady(sagaTarget(g).mode));
+const stTextNotReady = (g) => (sagaTarget(g).mode === 'agy' ? tr('Antigravity ще не підключено: відкрийте сагу, вгорі буде наступний крок.') : stByClaude(g) ? agentApiKey ? tr('У Claude Code вхід виконано з ключем API: запити оплачуватимуться окремо, а не підпискою. Увійдіть з обліковим записом Claude.') : tr('Claude Code не знайдено. Встановіть його або виберіть інший режим.') : aiNotReady(sagaTarget(g).mode));
 // вікно терміналу з офіційною командою: і встановлення, і вхід користувач бачить і підтверджує сам
 async function agentWindow(name, lines) {
   if (process.platform !== 'win32') return { ok: false, message: tr('Доступно лише у Windows.') };
@@ -2327,11 +2370,70 @@ async function agentWindow(name, lines) {
   const err = await shell.openPath(f);
   return err ? { ok: false, message: err } : { ok: true };
 }
-H('agent:status', async () => { const a = await agent.status(); agentApiKey = !!a.apiKey; return { ok: true, ...a, ready: !!(a.installed && a.loggedIn && !a.apiKey) }; });
+// ---- стан режиму: один рядок «що працює» і один наступний крок, якщо чогось бракує
+const modelNice = (m) => (/gemini/.test(m) ? agy.nice(m) : String(m).split('/').pop());
+async function wayStatus(way, model, force) {
+  const v = modelNice(model), step = (text, btn, act) => ({ way, model, ready: false, text: false, step: { text, btn, act } });
+  if (way === 'agy') {
+    const a = await agyCheck(force);
+    if (!a.installed) return step(tr('Крок 1 з 3. Встановіть Antigravity CLI: відкриється вікно з офіційним встановленням від Google.') + (a.error ? ' ' + a.error : ''), tr('Встановити'), 'agy:install');
+    if (a.old) return step(tr('Ваш Antigravity ({v}) застарий і не вміє дивитись відео. Оновіть його.', { v: a.version }), tr('Оновити'), 'agy:update');
+    if (!a.loggedIn) return step(tr('Крок 2 з 3. Увійдіть в Antigravity: відкриється вікно, а потім браузер зі сторінкою Google. Clean Video вашого пароля не бачить.'), tr('Увійти'), 'agy:login');
+    if (!a.models.length) return step(tr('Antigravity не дав списку моделей: {e}', { e: a.error || '?' }), tr('Перевірити'), 'check');
+    const m = agy.pick(a.models, model), tm = agyTextModel(model);
+    if (!m) return { way, model, ready: false, text: true, again: true, line: tr('Хроніку пише {t} за вашою підпискою Google. Нові відео в цьому режимі не розпізнати: на вашому плані немає {m}. Вона є на платному плані.', { t: agy.nice(tm), m: v }) };
+    if (!agyTested(model)) {
+      const t = agyTest(model), bad = t && !t.video;
+      return { ...step(bad ? tr('{m} через Antigravity не побачив пробного відео. Спробуйте ще раз пізніше або виберіть режим OpenRouter.', { m: v }) : tr('Крок 3 з 3. Перевіримо, чи {m} через Antigravity справді бачить і чує відео: 6 секунд, до хвилини часу.', { m: v }), tr('Перевірити'), 'agy:test'), text: true };
+    }
+    return { way, model, ready: true, text: true, line: tr('Усе за підпискою Google: відео дивиться й хроніку пише {m}.', { m: v }) + (agyTest(model).sound ? '' : ' ' + tr('Звуку під час перевірки не почув, тож діалоги може пропускати.')) };
+  }
+  if (way === 'server') return aiReady('server') ? { way, model, ready: true, text: true, line: tr('Відео дивиться й хроніку пише {m} на вашому сервері.', { m: v }) } : step(tr('Вкажіть адресу свого сервера.'), tr('Відкрити налаштування'), 'settings');
+  if (!aiReady('openrouter')) return step(way === 'claude' ? tr('Крок 1. Відео дивиться OpenRouter: збережіть його ключ у налаштуваннях.') : tr('Збережіть ключ OpenRouter у налаштуваннях.'), tr('Відкрити налаштування'), 'settings');
+  if (way !== 'claude') return { way, model, ready: true, text: true, line: tr('Відео дивиться й хроніку пише {m} через OpenRouter, платите за кожен запит.', { m: v }) };
+  const c = await agent.status(); agentApiKey = !!c.apiKey;
+  const st = (text, btn, act) => ({ ...step(text, btn, act), ready: true });   // відео розпізнавати вже можна
+  if (!c.installed) return st(tr('Крок 1 з 2. Claude Code ще не встановлено. Потрібна підписка Pro або вища. Відкриється вікно з офіційним встановленням від Anthropic.') + (c.error ? ' ' + c.error : ''), tr('Встановити'), 'agent:install');
+  if (!c.loggedIn) return st(tr('Крок 2 з 2. Увійдіть у Claude Code: відкриється вікно, а потім браузер зі сторінкою Claude. Clean Video вашого пароля не бачить.'), tr('Увійти'), 'agent:login');
+  if (c.apiKey) return st(tr('У Claude Code вхід виконано з ключем API: запити оплачуватимуться окремо, а не підпискою. Увійдіть з обліковим записом Claude.'), tr('Увійти'), 'agent:login');
+  return { way, model, ready: true, text: true, line: tr('Відео дивиться {m} через OpenRouter (платно). Хроніку пише Claude за вашою підпискою.', { m: v }) };
+}
+H('way:status', async (g, force) => { if (!okGroup(g)) return { ok: false }; const t = sagaTarget(g); return { ok: true, ...(await wayStatus(t.way, t.model, !!force)) }; });
+// для нової саги й налаштувань: режим за замовчуванням
+H('way:default', async (way, force, model) => (WAYS.includes(way) ? { ok: true, ...(await wayStatus(way, String(model || '') || (way === 'server' ? aiTarget('server').model : aiTarget('openrouter').model), !!force)), families: way === 'agy' ? agy.families(agySt.models) : [] } : { ok: false }));
+const sagaBusy = (g) => evs.some((e) => story.groupOf(e.id) === g && (running.has('ev:' + e.id) || evQueue.includes(e.id) || techActive(e.id))) || running.has('st:' + g) || running.has('stc:' + g);
+H('saga:way', (g, way) => {
+  const s = sagaBy(g); if (!s || s.mode === 'server' || !['agy', 'claude', 'openrouter'].includes(way)) return { ok: false };
+  if (sagaBusy(g)) return { ok: false, message: tr('Спершу зупиніть завдання цієї саги.') };
+  s.way = settings.way = way; saveSagas(); saveSettings();
+  return { ok: true };
+});
+let agyTesting = null;
+H('agy:test', (model) => {
+  if (agyTesting) return agyTesting;
+  agyTesting = (async () => {
+    const r = track('agy-test');
+    try {
+      await agyCheck(true);
+      const t = agyFor(model); if (!t.model) return { ok: false, message: tr('На вашому плані Google немає {m}.', { m: agy.nice(model) }) };
+      const x = await agy.test(t, tp().ffmpeg, { signal: r.abort.signal });
+      agyLog('test', t.model, JSON.stringify(x));
+      settings.agyTests = { ...(settings.agyTests || {}), [agy.family(model)]: { ...x, version: agySt.version, at: Date.now() } }; saveSettings();
+      return { ok: true, ...x };
+    } catch (e) { agyLog('test error', e.message); return { ok: false, message: String(e.message || e), kind: e.kind }; } finally { untrack('agy-test', r); agyTesting = null; }
+  })();
+  return agyTesting;
+});
+H('agy:install', () => agentWindow('install-antigravity', ['title Antigravity CLI', 'powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://antigravity.google/cli/install.ps1 | iex"']));
+for (const [ch, cmd] of [['agy:login', 'login'], ['agy:update', 'update']]) H(ch, () => {
+  const exe = agy.find();
+  return exe ? agentWindow('antigravity-' + cmd, ['title Antigravity CLI', 'set GEMINI_API_KEY=', `"${exe.replace(/%/g, '%%')}" ${cmd}`]) : { ok: false, message: tr('Antigravity не знайдено.') };
+});
+setTimeout(() => { if (sagas.some((s) => !s.hidden && wayOf(s) === 'agy')) agyCheck().catch(() => {}); }, 3000);
 H('agent:install', () => agentWindow('install-claude-code', ['title Claude Code', 'winget install --id Anthropic.ClaudeCode -e --source winget']));
 H('agent:login', () => {
   const exe = agent.find();
-  return exe ? agentWindow('login-claude-code', ['title Claude Code', 'set ANTHROPIC_API_KEY=', `"${exe.replace(/%/g, '%%')}" auth login --claudeai`]) : { ok: false, message: stTextNotReady() };
+  return exe ? agentWindow('login-claude-code', ['title Claude Code', 'set ANTHROPIC_API_KEY=', `"${exe.replace(/%/g, '%%')}" auth login --claudeai`]) : { ok: false, message: tr('Claude Code не знайдено. Встановіть його або виберіть інший режим.') };
 });
 // одне завдання на проходження за раз: хроніка, сценарій або склейка
 async function stTask(g, task, fn) {
@@ -2364,13 +2466,14 @@ H('st:get', (g) => {
   const { ready, waiting } = stVideos(g), st = readJsonFile(stFile(g, 'story.json'));
   const saga = sagaBy(g), todo = evTodo(g);
   return { ok: true, group: g, name: sagaName(saga, st && st.overall && st.overall.title), saga: { name: saga.name, folder: saga.folder || null, folderOk: !!(saga.folder && fs.existsSync(saga.folder)), game: saga.game || '', language: saga.language || '' },
-    newFiles: sagaFresh(saga).length, todo: { n: todo.length, ids: todo.map((e) => e.id), unknown: todo.filter((e) => !e.duration).length, sec: todo.reduce((a, e) => a + (e.duration || 0), 0), model: sagaTarget(g).model, mode: sagaTarget(g).mode },
+    newFiles: sagaFresh(saga).length, way: sagaTarget(g).way, todo: { n: todo.length, ids: todo.map((e) => e.id), unknown: todo.filter((e) => !e.duration).length, sec: todo.reduce((a, e) => a + (e.duration || 0), 0), model: sagaTarget(g).model, mode: sagaTarget(g).mode },
     ready: ready.map((v) => v.id), waiting, tech: evs.filter((e) => ready.some((v) => v.id === e.id)).map(techInfo), story: st && st.overall ? st : null, fresh: stFresh(st, ready), shorts: stShortsView(g), chat: readJsonFile(stFile(g, 'chat.json')) || [],
     frames: Object.fromEntries(evs.filter((e) => story.groupOf(e.id) === g).map((e) => [e.id, pathToFileURL(e.dir + path.sep).href])), dir: stDir(g), lang: stLang(), state: stState.get(g) || null };
 });
 // again - нічого нового немає, але користувач хоче інший текст: модель перечитує всі журнали
-H('st:build', (g, again) => {
+H('st:build', async (g, again) => {
   if (!okGroup(g)) return { ok: false };
+  await sagaWarm(g);
   if (!stTextReady(g)) return { ok: false, message: stTextNotReady(g) };
   return stTask(g, 'build', async (r) => {
     const { ready } = stVideos(g);
@@ -2380,6 +2483,7 @@ H('st:build', (g, again) => {
   });
 });
 H('st:chat', async (g, q) => {
+  if (okGroup(g)) await sagaWarm(g);
   q = String(q || '').trim().slice(0, 3000);
   if (!okGroup(g) || !q) return { ok: false };
   if (!stTextReady(g)) return { ok: false, message: stTextNotReady(g) };
@@ -2450,7 +2554,8 @@ async function stRenderShorts(g, r, uids, quiet) {
   return failed;
 }
 // Short з одного моменту хроніки: тексти, точні межі, вертикальне відео
-H('st:short-make', (g, hid) => {
+H('st:short-make', async (g, hid) => {
+  if (okGroup(g)) await sagaWarm(g);
   const no = stIdle(g); if (no) return no;
   if (!stTextReady(g)) return { ok: false, message: stTextNotReady(g) };
   const st = readJsonFile(stFile(g, 'story.json'));
@@ -2463,7 +2568,7 @@ H('st:short-make', (g, hid) => {
     const save = (x) => { const j = stShorts(g), i = j.items.findIndex((y) => y.uid === x.uid); if (i < 0) j.items.unshift(x); else j.items[i] = x; stSaveShorts(g, j); };
     save(item);
     let warn = null;
-    if (aiReady(sagaTarget(g).mode)) {   // модель дивиться сам кліп і ставить точні межі
+    if (sagaReady(g)) {   // модель дивиться сам кліп і ставить точні межі
       const src = new Map([...stSources(g)].filter(([, f]) => fs.existsSync(f)));
       stUpdate(g, { stage: 'refine', done: 0, total: 0, usage: { ...usage } });
       try {
@@ -2478,7 +2583,7 @@ H('st:short-make', (g, hid) => {
     }
     await stRenderShorts(g, r, [item.uid]);
     log('story', g, 'short', JSON.stringify(usage));
-    return { warn };
+    return { warn, uid: item.uid };
   });
 });
 const stIdle = (g) => (!okGroup(g) ? { ok: false } : running.has('st:' + g) ? { ok: false, message: tr('Зачекайте: ще триває попереднє завдання.') } : null);
@@ -2749,6 +2854,7 @@ app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(
 function applyLang() { I18N.setLang(settings.uiLang || I18N.pick(app.getLocale())); }
 // плеєру (hls.js) потрібні fetch і CORS для адрес трансляції
 protocol.registerSchemesAsPrivileged([{ scheme: 'cvlive', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } }]);
+if (gotLock) try { fs.rmSync(agyWork, { recursive: true, force: true }); } catch { }   // лише перший екземпляр: другий не чіпає файлів, з якими працює перший
 if (gotLock) app.whenReady().then(() => {
   protocol.handle('cvlive', serveLive);
   applyLang();

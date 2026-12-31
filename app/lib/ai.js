@@ -10,6 +10,7 @@ const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
 const agent = require('./agent');
+const agy = require('./agy');
 const tech = require('./tech');
 
 class Stop extends Error {}
@@ -29,7 +30,7 @@ const TAGS = ['combat', 'mutants', 'humans', 'loot', 'trade', 'dialog', 'pda_tas
 const HP = ['high', 'mid', 'low', 'critical'];
 const LANG = { ru: 'Russian', uk: 'Ukrainian', en: 'English', pl: 'Polish', de: 'German' };
 
-const DEFAULT_URL = 'https://openrouter.ai/api/v1';
+const DEFAULT_URL = process.env.CV_AI_URL || 'https://openrouter.ai/api/v1';
 // Найпотужніша модель Google: бачить відео й чує звук; ≈ $2.5 за годину відео (перевірено). Дешевше:
 // google/gemini-3.5-flash-lite (≈ $0.15/год). Qwen Omni на OpenRouter - лише в Alibaba, яка зберігає дані:
 // з увімкненим Zero Data Retention вона недоступна
@@ -184,11 +185,16 @@ function apiError(status, body) {
   return new ApiError('Сервіс відхилив запит (' + status + '): ' + msg, status, 'fatal');
 }
 
-const videoPart = (clip) => ({ type: 'video_url', video_url: { url: 'data:video/mp4;base64,' + fs.readFileSync(clip).toString('base64') } });
+// file - для Antigravity, який читає сам файл; у запит до сервісу ця властивість не потрапляє
+const videoPart = (clip) => Object.defineProperty({ type: 'video_url', video_url: { url: 'data:video/mp4;base64,' + fs.readFileSync(clip).toString('base64') } }, 'file', { value: clip });
 const ask = (o, ch, ctxText, maxTokens, clip) => request(o, [{ role: 'system', content: o.system }, { role: 'user', content: [{ type: 'text', text: ctxText }, videoPart(clip)] }], maxTokens, true);
 
 // один запит до сервісу; hasVideo - у повідомленні є відео
 async function request(o, messages, maxTokens, hasVideo, timeoutMs = TIMEOUT_MS) {
+  if (o.agy) {   // Antigravity за підпискою: ні адреси, ні ключа
+    try { return await agy.ask(o.agy, messages, { signal: o.signal, timeoutMs: Math.max(timeoutMs, 10 * 60e3) }); } catch (e) { if (e.kind === 'stop') throw new Stop('stopped'); throw e; }
+  }
+  if (!/^https?:/.test(o.url)) throw new ApiError('Невідома адреса сервісу.', 0, 'fatal');
   const body = { model: o.model, temperature: 0.2, max_tokens: maxTokens, messages };
   if (o.jsonMode.on) body.response_format = { type: 'json_object' };
   // власний сервер vLLM з Qwen-Omni бере звук з відео лише з цим параметром
@@ -259,7 +265,7 @@ async function doChunk(o, ch, prev, prior) {
       if (e.kind === 'fatal' && e.status === 400 && o.jsonMode.on && /response_format|json/i.test(e.message)) { o.jsonMode.on = false; continue; }
       if (e.kind === 'fatal' && e.status === 400 && o.audioKw.on && /mm_processor_kwargs|use_audio_in_video|extra/i.test(e.message)) { o.audioKw.on = false; continue; }
       if (e.kind === 'bad' || e.kind === 'timeout') { tries++; continue; }
-      if (e.kind !== 'retry') throw e;
+      if (e.kind !== 'retry' || (o.agy && net >= 5)) throw e;   // програма за підпискою не відповідає довго - кажемо, а не чекаємо без кінця
       const wait = Math.min(300, BACKOFF * 2 ** Math.min(net++, 5));
       o.onWait && o.onWait(wait, e.message);
       await sleep(wait * 1000, o.signal);
@@ -399,7 +405,7 @@ async function recognize(o) {
   const report = () => o.onProgress && o.onProgress({ done: [...done.values()].filter((r) => !r.failed).length, total: all.length, usage: usage0() });
   report();
   const todo = all.filter((ch) => !done.has(ch.k) || done.get(ch.k).failed);
-  const lanes = Math.max(1, Math.min(LANES, todo.length));
+  const lanes = Math.max(1, Math.min(o.agy ? 2 : LANES, todo.length));
   const per = Math.ceil(todo.length / lanes);
   let fatal = null;
   const stopLanes = new AbortController();
@@ -460,7 +466,7 @@ async function scanTechnical(o) {
   const queue = [...want].filter(may).sort((a, b) => a - b), seen = new Set(queue);
   let done = 0; o.onProgress && o.onProgress(0, queue.length);
   while (queue.length) {
-    await Promise.all(queue.splice(0, LANES).map(async (k) => {
+    await Promise.all(queue.splice(0, o.agy ? 2 : LANES).map(async (k) => {
       await look(all[k]); done++;
       // шматок впирається в край хвилини - дивимось і сусідню
       for (const x of found.get(k)) for (const n of [x.s <= all[k].start ? k - 1 : -1, x.e >= all[k].end ? k + 1 : -1]) if (n >= 0 && n <= last && !seen.has(n) && may(n)) { seen.add(n); queue.push(n); }

@@ -297,7 +297,7 @@ function renderBanners() {
   if (S.update && S.update.state === 'ready') out.push(`<div class="banner upd"><span class="grow"><b>${tr('Доступна нова версія {v}.', { v: esc(S.update.version) })}</b> ${tr('Встановиться за кілька секунд, програма відкриється знову.')}</span><button class="primary" data-act="update">${tr('Перезапустити й оновити')}</button></div>`);
   for (const o of S.offers || []) {
     const c = o.mode === 'openrouter' ? evPrice(o.model, o.sec) : null, m = Math.max(1, Math.round(o.sec / 60));
-    out.push(`<div class="banner upd"><span class="grow"><b>${esc(tr('Сага «{n}»', { n: o.name }))}.</b> ${esc((o.n === 1 ? tr('Нове відео: {m} хв.', { m }) : tr('Нових відео: {n}, разом {m} хв.', { n: o.n, m })) + ' ' + (c ? tr('Розпізнати коштуватиме {c}.', { c }) : tr('Розпізнавання платне.')))}</span><button class="ghost" data-offer="later" data-id="${esc(o.id)}">${tr('Пізніше')}</button><button class="primary" data-offer="go" data-id="${esc(o.id)}">${tr('Обробити')}</button></div>`);
+    out.push(`<div class="banner upd"><span class="grow"><b>${esc(tr('Сага «{n}»', { n: o.name }))}.</b> ${esc((o.n === 1 ? tr('Нове відео: {m} хв.', { m }) : tr('Нових відео: {n}, разом {m} хв.', { n: o.n, m })) + ' ' + (c ? tr('Розпізнати коштуватиме {c}.', { c }) : o.mode === 'agy' ? tr('Розпізнавання за вашою підпискою Google.') : tr('Розпізнавання платне.')))}</span><button class="ghost" data-offer="later" data-id="${esc(o.id)}">${tr('Пізніше')}</button><button class="primary" data-offer="go" data-id="${esc(o.id)}">${tr('Обробити')}</button></div>`);
   }
   const isGroq = /api\.groq\.com/.test(S.settings.asrUrl || 'api.groq.com');
   if (!S.settings.groqKey) out.push(`<div class="banner key"><span class="txt">${isGroq ? `<b>${tr('Ключ Groq')}</b> ${tr('потрібен, щоб очищати відео від матів. Створіть його на')} <button class="link" data-href="https://console.groq.com/keys">console.groq.com/keys</button> ${tr('і вставте сюди. Скачувати й дивитися можна і без нього.')}` : `<b>${tr('Ключ сервісу розпізнавання')}</b> ${tr('(вибраний у налаштуваннях) потрібен, щоб очищати відео від матів. Вставте його сюди.')}`}</span>
@@ -1279,12 +1279,22 @@ function showView(v) {
 
 // ---------------------------------------------------------------- журнал подій
 const EV = { list: new Map(), loaded: false, cur: null, data: null, tags: new Set() };
-// режим розпізнавання: OpenRouter чи свій сервер - показуємо лише його налаштування
-function evMode(m) {
-  $$('#evMode button').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.v === m)));
-  $$('.ev-pane').forEach((p) => { p.hidden = p.dataset.mode !== m; });
-  $('#evRefresh').hidden = m !== 'server';   // «Оновити з Hugging Face» має сенс лише зі своїм сервером
+// режим для нових саг: показуємо лише його налаштування
+function evWay(w) {
+  $('#evWay').value = w;
+  $$('.ev-pane').forEach((p) => { p.hidden = !p.dataset.mode.split(' ').includes(w); });
+  $('#evSettings [data-server]').hidden = w !== 'server';   // кадри всього відео потрібні лише копії для свого сервера
+  $('#evRefresh').hidden = w !== 'server';   // «Оновити з Hugging Face» має сенс лише зі своїм сервером
+  if (w === 'agy') agyLine();
 }
+async function agyLine(force) {
+  $('#agyLine').textContent = tr('Перевіряю…'); $('#agyGo').hidden = true;
+  const r = await api.call('way:default', 'agy', !!force).catch(() => null); if (!r || !r.ok) return false;
+  const was = $('#agyGo').dataset.step; $('#agyLine').textContent = r.step ? r.step.text : r.line; $('#agyGo').hidden = !r.step;
+  if (r.step) { $('#agyGo').textContent = r.step.btn; $('#agyGo').dataset.step = r.step.act; $('#agyGo').dataset.model = r.model; }
+  return !!(r.step && r.step.act === was && S.settings.way === 'agy' && !$('#evView').hidden);
+}
+$('#agyGo').addEventListener('click', async (e) => { const b = e.currentTarget; b.disabled = true; await wayStep(b.dataset.step, b.dataset.model, agyLine); b.disabled = false; });
 async function loadEvs() {
   const r = await api.call('ev:list');
   if (!r || !r.ok) return;
@@ -1301,9 +1311,9 @@ async function loadEvs() {
     if (r.tokenSet) $('#evToken').placeholder = saved;
     if (r.aiKeySet) $('#evAiKey').placeholder = saved;
     if (r.aiServerKeySet) $('#evAiSKey').placeholder = saved;
-    evMode(s.evAiMode || 'openrouter');
+    evWay(s.way || 'openrouter');
     // не налаштовано - одразу показуємо, куди вставити ключ чи адресу
-    if (s.evAiMode === 'server' ? !s.evAiServerUrl || (s.evUpload && !r.tokenSet) : !r.aiKeySet) $('#evSettings').open = true;
+    if (s.way === 'server' ? !s.evAiServerUrl || (s.evUpload && !r.tokenSet) : s.way !== 'agy' && !r.aiKeySet) $('#evSettings').open = true;
   }
   renderEvs();
   loadStCards();
@@ -1392,24 +1402,37 @@ function sagaDialog(p, id) {
   if (id) $('#sagaModelNote').textContent = tr('Модель: {m}. Змінити її в сазі не можна: для іншої моделі створіть ще одну сагу з тієї самої папки.', { m: p.model }) + ' ' + tr('Гра й мова діють для наступних розпізнавань.');
   else {   // цю папку вже мали й прибрали - пропонуємо повернути саме ту сагу
     const h = p.same.find((x) => x.hidden);
-    $('#sagaMode').value = h ? h.mode : p.mode; $('#sagaModel').value = h ? h.model : p.models[p.mode]; sagaModelNote();
+    $('#sagaWay').value = h ? (h.mode === 'server' ? 'server' : p.way === 'server' ? 'openrouter' : p.way) : p.way; $('#sagaModel').value = h ? h.model : p.models[p.way]; sagaWayInfo();
   }
-  $('#sagaHide').hidden = !id; if (id) $('#sagaOk').textContent = tr('Зберегти'); $('#sagaErr').hidden = true;
+  $('#sagaHide').hidden = !id; if (id) { $('#sagaOk').textContent = tr('Зберегти'); $('#sagaOk').disabled = false; } $('#sagaErr').hidden = true;
   $('#sagaAsk').hidden = false; $('#sagaName').focus(); $('#sagaName').select();
 }
-// що вийде з вибраною моделлю: ціна, чи є ключ, чи немає вже такої саги
+// що вийде з вибраним режимом і моделлю: чи все готово, скільки коштує, чи немає вже такої саги
+let sagaWaySeq = 0;
+async function sagaWayInfo() {
+  const n = ++sagaWaySeq, w = $('#sagaWay').value; SG.way = null; sagaModelNote();
+  const r = await api.call('way:default', w, false, $('#sagaModel').value.trim()).catch(() => null);
+  if (n !== sagaWaySeq) return;
+  SG.way = r && r.ok ? r : { families: [], ready: false };
+  $('#sagaModels').innerHTML = (w === 'agy' && SG.way.families.length ? SG.way.families.map((f) => 'google/' + f) : ['google/gemini-4-carbon', 'google/gemini-3.5-flash-lite']).map((m) => `<option value="${esc(m)}"></option>`).join('');
+  sagaModelNote();
+}
 function sagaModelNote() {
-  const p = SG.p, mode = $('#sagaMode').value, m = $('#sagaModel').value.trim(), same = p.same, twins = same.filter((x) => x.model === m && x.mode === mode), twin = twins.find((x) => x.hidden) || twins[0], price = mode === 'openrouter' && EV_PRICE[m];
-  $('#sagaModelNote').textContent = twin ? (twin.hidden ? tr('Ви прибрали сагу «{n}» зі списку. Вона повернеться з усіма журналами, платити вдруге не треба.', { n: twin.name }) : tr('Така сага вже є: «{n}». Відкрию її.', { n: twin.name })) : [tr('Модель закріплюється за сагою назавжди.'), same.length ? tr('Для цієї папки вже є: {l}.', { l: same.map((x) => `«${x.name}» (${x.model.split('/').pop()})`).join(', ') }) : null].filter(Boolean).join(' ');
-  $('#sagaAi').disabled = !p.ready[mode]; $('#sagaAi').checked = p.ready[mode] && SG.ai; $('#sagaAiRow').hidden = !!twin;
+  const p = SG.p, way = $('#sagaWay').value, mode = way === 'server' ? 'server' : 'cloud', w = SG.way, m = $('#sagaModel').value.trim(), same = p.same, twins = same.filter((x) => x.model === m && x.mode === mode), twin = twins.find((x) => x.hidden) || twins[0], price = ['claude', 'openrouter'].includes(way) && EV_PRICE[m];
+  const has = way !== 'agy' || !!(w && (w.ready || w.families.includes(m.split('/').pop()))), ready = !!(w && (way === 'agy' ? has && !w.step : w.ready));
+  $('#sagaModelNote').textContent = twin ? (twin.hidden ? tr('Ви прибрали сагу «{n}» зі списку. Вона повернеться з усіма журналами, платити вдруге не треба.', { n: twin.name }) : tr('Така сага вже є: «{n}». Відкрию її.', { n: twin.name })) : [tr('Модель закріплюється за сагою назавжди, режим потім можна змінити.'), same.length ? tr('Для цієї папки вже є: {l}.', { l: same.map((x) => `«${x.name}» (${x.model.split('/').pop()})`).join(', ') }) : null].filter(Boolean).join(' ');
+  $('#sagaAi').disabled = !ready; $('#sagaAi').checked = ready && SG.ai; $('#sagaAiRow').hidden = !!twin;
   for (const x of $$('#sagaAsk .sg-new')) x.hidden = !!twin;
-  $('#sagaAiText').textContent = !p.ready[mode] ? tr('Розпізнавання подій можна запустити пізніше: спершу додайте ключ у налаштуваннях.') : price ? tr('Одразу розпізнавати події (платно: {m}, ≈ ${c} за годину відео)', { m: m.split('/').pop(), c: price }) : tr('Одразу розпізнавати події (платно: {m})', { m: m.split('/').pop() });
+  const nm = m.split('/').pop();
+  $('#sagaAiText').textContent = !w ? tr('Перевіряю…') : !ready ? (way === 'agy' && w.families.length && !has ? tr('На вашому плані Google немає {m}. Є: {l}.', { m: nm, l: w.families.join(', ') }) : tr('Режим ще не налаштовано: створіть сагу, і вгорі буде наступний крок. Розпізнати події можна потім.')) : way === 'agy' ? tr('Одразу розпізнавати події ({m}, за підпискою Google)', { m: nm }) : price ? tr('Одразу розпізнавати події (платно: {m}, ≈ ${c} за годину відео)', { m: nm, c: price }) : tr('Одразу розпізнавати події (платно: {m})', { m: nm });
+  $('#sagaOk').disabled = !w && !twin;   // поки перевіряємо режим, не знаємо, чи можна розпізнавати
   $('#sagaOk').textContent = !twin ? tr('Створити') : twin.hidden ? tr('Повернути') : tr('Відкрити');
   // друга сага з тієї ж папки: щоб назви не збіглись, додаємо модель
-  if (!SG.named) $('#sagaName').value = twin ? twin.name : p.name + (same.length && m ? ` (${m.split('/').pop()})` : '');
+  if (!SG.named) $('#sagaName').value = twin ? twin.name : p.name + (same.length && m ? ` (${nm})` : '');
 }
-$('#sagaModel').addEventListener('input', sagaModelNote);
-$('#sagaMode').addEventListener('change', () => { $('#sagaModel').value = SG.p.models[$('#sagaMode').value]; sagaModelNote(); });
+let sagaModelT = null;
+$('#sagaModel').addEventListener('input', () => { SG.way = null; sagaModelNote(); clearTimeout(sagaModelT); sagaModelT = setTimeout(sagaWayInfo, 500); });
+$('#sagaWay').addEventListener('change', () => { const w = $('#sagaWay').value; $('#sagaModel').value = SG.p.models[w]; sagaWayInfo(); });
 $('#sagaAi').addEventListener('change', (e) => { SG.ai = e.target.checked; });
 $('#sagaName').addEventListener('input', () => { SG.named = true; });
 const sagaClose = () => { $('#sagaAsk').hidden = true; };
@@ -1426,7 +1449,7 @@ $('#sagaForm').addEventListener('submit', async (e) => {
   if (!$('#sagaName').value.trim()) return $('#sagaName').focus();
   const v = { name: $('#sagaName').value, game: $('#sagaGame').value, language: $('#sagaLang').value };
   $('#sagaOk').disabled = true;
-  const r = await (SG.id ? api.call('saga:edit', SG.id, v) : api.call('saga:create', { ...v, folder: SG.p.folder, mode: $('#sagaMode').value, model: $('#sagaModel').value.trim(), ai: $('#sagaAi').checked && !$('#sagaAi').disabled })).catch((x) => ({ message: String(x.message || x) }));
+  const r = await (SG.id ? api.call('saga:edit', SG.id, v) : api.call('saga:create', { ...v, folder: SG.p.folder, way: $('#sagaWay').value, model: $('#sagaModel').value.trim(), ai: $('#sagaAi').checked && !$('#sagaAi').disabled })).catch((x) => ({ message: String(x.message || x) }));
   $('#sagaOk').disabled = false;
   if (!r.ok) { $('#sagaErr').hidden = false; $('#sagaErr').textContent = r.message || tr('Помилка'); return; }
   sagaClose(); await loadEvs();
@@ -1453,7 +1476,7 @@ function sagaTools(e) {
     return;
   }
   const d = ST.d, t = d.todo, m = String(t.model).split('/').pop(), c = t.mode === 'openrouter' ? evPrice(t.model, t.sec) : null;
-  $('#sagaAddNew').hidden = !d.newFiles; $('#sagaAddNew').textContent = S.settings.evAiAuto ? tr('Додати й розпізнати нові з папки: {n} (платно)', { n: d.newFiles }) : tr('Додати нові з папки: {n}', { n: d.newFiles });
+  $('#sagaAddNew').hidden = !d.newFiles; $('#sagaAddNew').textContent = S.settings.evAiAuto ? (t.mode === 'agy' ? tr('Додати й розпізнати нові з папки: {n}', { n: d.newFiles }) : tr('Додати й розпізнати нові з папки: {n} (платно)', { n: d.newFiles })) : tr('Додати нові з папки: {n}', { n: d.newFiles });
   $('#sagaRec').hidden = !t.n; $('#sagaRec').className = d.newFiles ? 'ghost' : 'primary'; $('#sagaRec').textContent = tr('Розпізнати ({m}): {n}', { m, n: t.n }) + (c ? ', ' + (t.unknown ? tr('від') + ' ' : '') + c : '');
   const make = techTodo(d);
   $('#sagaClean').hidden = !make.length; $('#sagaClean').textContent = tr('Чисті відео без технічного: {n}', { n: make.length });
@@ -1496,12 +1519,7 @@ for (const [sel, key, fn] of [['#evInterval', 'evInterval', (el) => Number(el.va
     renderEvs();
   });
 }
-$('#evMode').addEventListener('click', async (e) => {
-  const b = e.target.closest('button[data-v]'); if (!b) return;
-  evMode(b.dataset.v);
-  await saveSetting({ evAiMode: b.dataset.v });
-  renderEvs();
-});
+$('#evWay').addEventListener('change', async (e) => { await saveSetting({ way: e.target.value }); evWay(e.target.value); });
 $('#evTokenSave').addEventListener('click', async () => {
   const st = $('#evTokenStatus');
   st.className = ''; st.textContent = tr('Перевіряю…');
@@ -1573,7 +1591,7 @@ const techText = (t, s) => (s && s.busy ? techBusyText(s) : s && s.error ? tr('�
 function techAsk(list, t) {
   // модель дивиться не все: початок, кінець і підозрілі хвилини
   const c = t.mode === 'openrouter' ? evPrice(t.model, list.reduce((a, x) => a + Math.min(x.sec, Math.max(240, x.sec * 0.2)), 0)) : null;
-  return tr('Записів, де технічні моменти ще не шукали: {n}. Модель передивиться лише початок, кінець і підозрілі хвилини.', { n: list.length }) + ' ' + (c ? tr('Це коштуватиме приблизно {c}.', { c }) : tr('Це платно.')) + ' ' + tr('Почати?');
+  return tr('Записів, де технічні моменти ще не шукали: {n}. Модель передивиться лише початок, кінець і підозрілі хвилини.', { n: list.length }) + ' ' + (c ? tr('Це коштуватиме приблизно {c}.', { c }) : t.mode === 'agy' ? tr('Це витратить частину ліміту вашої підписки.') : tr('Це платно.')) + ' ' + tr('Почати?');
 }
 function evTab(t) { for (const b of $$('#evTabs button')) b.setAttribute('aria-checked', String(b.dataset.v === t)); $('#evPaneEvents').hidden = t !== 'events'; $('#evPaneTech').hidden = t !== 'tech'; }
 $('#evTabs').addEventListener('click', (e) => { const b = e.target.closest('[data-v]'); if (b) evTab(b.dataset.v); });
@@ -1635,7 +1653,7 @@ api.on('tech', (s) => {
   if (!s.busy && s.result === 'built') toast(tr('Чисте відео готове.'), 'ok');
 });
 // картинки ще немає на диску - порожнє місце замість зламаного значка
-document.addEventListener('error', (e) => { if (e.target.tagName === 'IMG' && e.target.closest('.ev-ev')) e.target.style.visibility = 'hidden'; }, true);
+document.addEventListener('error', (e) => { if (e.target.tagName === 'IMG' && e.target.closest('.ev-ev, .st-th')) e.target.style.visibility = 'hidden'; }, true);
 function renderEvEvents() {
   const r = EV.data;
   const box = $('#evEvents');
@@ -1765,17 +1783,17 @@ async function openSt(g, reload) {
   const top = $('#stStory').scrollTop;
   if (!same) stTab(d.story ? 'story' : 'videos');
   renderEvs(); sagaTools();
-  renderStTask(d.state); renderStory(); shTotal(); renderChat(); renderBy();
+  renderStTask(d.state); renderStory(); shTotal(); if (!same) trimClose(); renderTrim(); renderChat(); renderWay();
   if (!same) shBuf();
-  if (!same && S.settings.stTextBy === 'claude') agentCheck();
+  if (!same || !WAY.st || WAY.st.way !== d.way) { WAY.st = null; wayCheck(); }
   if (same) $('#stStory').scrollTop = top;
 }
 function stTab(t) {
   ST.tab = t;
   $$('#stTabs button').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.v === t)));
   $$('.st-pane').forEach((p) => { p.hidden = p.dataset.p !== t; });
-  $('#stBody').classList.toggle('wide', t === 'videos'); $('#stWho').hidden = t === 'videos';
-  if (t === 'videos') $('#stVideo').pause();
+  $('#stBody').classList.toggle('wide', t === 'videos');
+  if (t === 'videos') { ST.seq++; $('#stVideo').pause(); }
   if (t === 'chat') { const c = $('#stChat'); c.scrollTop = c.scrollHeight; }
 }
 $('#stTabs').addEventListener('click', (e) => { const b = e.target.closest('[data-v]'); if (b) stTab(b.dataset.v); });
@@ -1785,6 +1803,7 @@ function renderStTask(s) {
   $('#stErr').hidden = busy || !(s && s.error); $('#stErr').textContent = (s && s.error) || '';
   if (busy) { $('#stTaskText').textContent = stTaskText(s); $('#stBar').style.width = (s.total ? Math.round(s.done / s.total * 100) : 3) + '%'; }
   $('#stBuild').disabled = busy;
+  $('#trim').classList.toggle('busy', busy);
   $('#stStory').classList.toggle('busy', busy);   // читати й дивитись можна, а кнопки Shorts чекають
 }
 api.on('story', (s) => {
@@ -1814,7 +1833,7 @@ $('#stVideo').addEventListener('timeupdate', () => { const v = $('#stVideo'); if
 $('#stVideo').addEventListener('seeking', () => { const v = $('#stVideo'); if (ST.playing && v.currentTime > ST.playing.end + 1) ST.playing = null; });
 $('#stView').addEventListener('click', (e) => { const b = e.target.closest('.st-t'); if (b) stPlay(b.dataset.v, Number(b.dataset.ms)); });
 $('#stBack').addEventListener('click', () => {
-  shSave(); ST.seq++; ST.open++;
+  shSave(); trimClose(); ST.seq++; ST.open++;
   const v = $('#stVideo'); v.pause(); v.removeAttribute('src'); v.dataset.src = ''; v.load(); ST.playing = null;
   $('#stNow').hidden = true; $('#stHint').hidden = false; $('#stView').hidden = true; loadStCards();
 });
@@ -1830,7 +1849,7 @@ function renderStory() {
   $('#stBuild').className = !st || stStale(d) ? 'primary' : 'ghost';
   $('#stFresh').textContent = [st && d.fresh ? tr('нових або змінених відео: {n}', { n: d.fresh }) : null, d.waiting.length ? tr('ще не розпізнано: {n}', { n: d.waiting.length }) : null].filter(Boolean).join(', ');
   if (!st) {
-    box.innerHTML = `<div class="ev-empty">${esc(tr('Модель прочитає журнали всіх розпізнаних відео ({n}) і складе одну історію: розділи, як ріс персонаж, моменти на волосині, найкращі сцени для Shorts.', { n: d.ready.length }) + ' ' + (S.settings.stTextBy === 'claude' ? tr('Пише Claude за вашою підпискою: окремо платити не треба, але це витрачає її ліміт.') : tr('Коштує ≈ $0.2 за відео; вже прочитані вдруге не оплачуються.')))}</div>`;
+    box.innerHTML = `<div class="ev-empty">${esc(tr('Модель прочитає журнали всіх розпізнаних відео ({n}) і складе одну історію: розділи, як ріс персонаж, моменти на волосині, найкращі сцени для Shorts.', { n: d.ready.length }) + ' ' + (['claude', 'agy'].includes(d.way) ? tr('Пишеться за вашою підпискою: окремо платити не треба, але це витрачає її ліміт.') : tr('Коштує ≈ $0.2 за відео; вже прочитані вдруге не оплачуються.')))}</div>`;
     return;
   }
   const o = st.overall, hl = new Map(st.digests.flatMap((x) => x.highlights.map((h) => [h.hid, h]))), close = st.digests.flatMap((x) => x.close_calls);
@@ -1847,50 +1866,57 @@ function renderStory() {
     ${o.progress.length ? `<h3>${tr('Як ріс персонаж')}</h3><ul>${o.progress.map((p) => `<li>${stJump(p.video, 0, p.video)} ${esc(p.text)}</li>`).join('')}</ul>` : ''}
     <h3>${tr('Розділи')}</h3>${st.digests.map((x) => `<details${st.digests.length < 3 ? ' open' : ''}><summary>${esc(x.id)}: ${esc(x.title)}</summary>${x.chapters.map((c) => `<div class="st-ch">${stJump(c.video, c.start_ms)} <b>${esc(c.title)}</b>${c.location ? ` <span class="loc">${esc(c.location)}</span>` : ''}<p>${esc(c.summary)}</p></div>`).join('')}</details>`).join('')}`;
 }
-// хто пише текст: сервіс чи Claude Code за підпискою. Claude не готовий - показуємо один наступний крок
-const AG = { st: null, seq: 0 };
-function renderBy() {
-  const cl = S.settings.stTextBy === 'claude';
-  $('#stBy').value = cl ? 'claude' : 'service';
-  $('#stBy').options[0].textContent = ST.d && ST.d.todo.mode === 'server' ? tr('Свій сервер (RunPod)') : 'OpenRouter';
-  $('#stCModel').hidden = !cl; $('#stCModel').value = S.settings.stClaudeModel || '';
-  const a = AG.st, box = $('#stAgent');
-  box.hidden = !cl || !!(a && a.ready);
-  if (box.hidden) return;
-  $('#stAgentText').textContent = !a ? tr('Перевіряю Claude Code…') : !a.installed ? tr('Крок 1 з 2. Claude Code ще не встановлено. Потрібна підписка Pro або вища. Відкриється вікно з офіційним встановленням від Anthropic.') + (a.error ? ' ' + a.error : '')
-    : !a.loggedIn ? tr('Крок 2 з 2. Увійдіть у Claude Code: відкриється вікно, а потім браузер зі сторінкою Claude. Clean Video вашого пароля не бачить.')
-      : tr('У Claude Code вхід виконано з ключем API: запити оплачуватимуться окремо, а не підпискою. Увійдіть з обліковим записом Claude.');
-  $('#stAgentGo').hidden = !a; $('#stAgentGo').textContent = a && a.installed ? tr('Увійти') : tr('Встановити');
+// режим саги: хто дивиться відео і хто пише текст. Під перемикачем - що працює, або один наступний крок
+const WAY = { st: null, seq: 0, n: 0 };
+function renderWay() {
+  const d = ST.d, w = WAY.st; if (!d) return;
+  const own = d.way === 'server';
+  $('#stBy').value = d.way; $('#stBy').disabled = own;   // модель зі свого сервера в хмарі не працює
+  $('#stCModel').hidden = d.way !== 'claude'; $('#stCModel').value = S.settings.stClaudeModel || '';
+  const need = !!(w && w.step);
+  $('#stWay').classList.toggle('need', need);
+  $('#wayLine').textContent = !w ? tr('Перевіряю…') : need ? w.step.text : w.line || '';
+  $('#wayGo').hidden = !need; if (need) { $('#wayGo').textContent = w.step.btn; $('#wayGo').dataset.step = w.step.act; $('#wayGo').disabled = false; }
+  $('#wayCheck').hidden = !(w && w.again) && (!need || ['check', 'agy:test', 'settings'].includes(w.step.act));
 }
-async function agentCheck() {
-  const was = AG.st;
-  AG.st = await api.call('agent:status').catch(() => ({ installed: false }));
-  if (S.settings.stTextBy === 'claude' && AG.st.ready && !(was && was.ready)) toast(tr('Claude Code підключено.') + (AG.st.plan ? ' ' + tr('Підписка: {p}.', { p: AG.st.plan }) : ''), 'ok');
-  renderBy();
+async function wayCheck(force) {
+  const g = ST.g, n = ++WAY.n;
+  const r = await api.call('way:status', g, !!force).catch(() => null);
+  if (n !== WAY.n || ST.g !== g || !r || !r.ok) return;
+  WAY.st = r; renderWay();
 }
-// після «Встановити» чи «Увійти» самі стежимо, коли все готово
-function agentWatch() {
-  const n = ++AG.seq, until = Date.now() + 10 * 60e3;
-  const tick = async () => {
-    if (n !== AG.seq || $('#stView').hidden || S.settings.stTextBy !== 'claude' || Date.now() > until) return;
-    await agentCheck();
-    if (!AG.st.ready) setTimeout(tick, 4000);
-  };
-  setTimeout(tick, 4000);
+// виконати крок; після «Встановити» чи «Увійти» самі стежимо, коли все готово
+async function wayStep(act, model, again) {
+  if (act === 'settings') { const w = ST.d.way; $('#stBack').click(); $('#evSettings').open = true; evWay(w); const f = $(w === 'server' ? '#evAiServerUrl' : '#evAiKey'); f.scrollIntoView({ block: 'center' }); f.focus(); return; }
+  if (act === 'check') return again(true);
+  const r = await api.call(act, model);
+  if (!r.ok && r.message) toast(r.message, 'bad');
+  if (act === 'agy:test') { if (r.ok) toast(r.video ? tr('Antigravity бачить відео.') : tr('Antigravity не побачив пробного відео.'), r.video ? 'ok' : 'bad'); return again(); }
+  if (r.ok) wayWatch(again);
 }
-// вхід у Claude Code застарів - знову показуємо «Увійти»
-function agentAuth(r) { if (r && r.kind === 'auth') { AG.st = { ...(AG.st || {}), installed: true, loggedIn: false, ready: false }; renderBy(); } }
-$('#stBy').addEventListener('change', async (e) => { await saveSetting({ stTextBy: e.target.value }); AG.st = null; renderBy(); if (ST.d) renderStory(); if (e.target.value === 'claude') agentCheck(); });
-$('#stCModel').addEventListener('change', (e) => saveSetting({ stClaudeModel: e.target.value }));
-$('#stAgentCheck').addEventListener('click', () => { AG.st = null; renderBy(); agentCheck(); });
-$('#stAgentGo').addEventListener('click', async () => {
-  const r = await api.call(AG.st && AG.st.installed ? 'agent:login' : 'agent:install');
-  if (!r.ok) return toast(r.message, 'bad');
-  agentWatch();
+function wayWatch(again) {
+  const n = ++WAY.seq, until = Date.now() + 10 * 60e3;
+  const tick = async () => { if (n !== WAY.seq || Date.now() > until) return; if ((await again(true)) !== false) setTimeout(tick, 5000); };
+  setTimeout(tick, 5000);
+}
+const wayAgain = async (force) => { if ($('#stView').hidden) return false; const act = WAY.st && WAY.st.step && WAY.st.step.act; await wayCheck(force); return !!(WAY.st && WAY.st.step && WAY.st.step.act === act); };   // крок зроблено - далі не стежимо
+$('#wayGo').addEventListener('click', async (e) => {
+  const act = e.currentTarget.dataset.step;
+  if (act === 'agy:test') { $('#wayGo').disabled = true; $('#wayLine').textContent = tr('Показую Antigravity пробне відео…'); }
+  await wayStep(act, ST.d.todo.model, wayAgain);
 });
+$('#wayCheck').addEventListener('click', () => { WAY.st = null; renderWay(); wayCheck(true); });
+// вхід застарів - знову показуємо наступний крок
+function agentAuth(r) { if (r && r.kind === 'auth') wayCheck(true); }
+$('#stBy').addEventListener('change', async (e) => {
+  const r = await api.call('saga:way', ST.g, e.target.value);
+  if (!r.ok) { $('#stBy').value = ST.d.way; return toast(r.message || tr('Помилка'), 'bad'); }
+  S.settings.way = e.target.value; evWay(e.target.value); WAY.seq++; WAY.st = null; await openSt(ST.g, true);
+});
+$('#stCModel').addEventListener('change', (e) => saveSetting({ stClaudeModel: e.target.value }));
 $('#stBuild').addEventListener('click', async () => {
   const g = ST.g, d = ST.d, again = !!d.story && !stStale(d);
-  if (again && !confirm(tr('Нових відео немає. Переписати хроніку заново? Модель ще раз прочитає всі журнали: {n}.', { n: d.ready.length }) + ' ' + (S.settings.stTextBy === 'claude' ? tr('Це витратить частину ліміту вашої підписки Claude.') : d.todo.mode === 'server' ? '' : tr('Це коштуватиме ≈ ${c}.', { c: (d.ready.length * 0.2).toFixed(1) })))) return;
+  if (again && !confirm(tr('Нових відео немає. Переписати хроніку заново? Модель ще раз прочитає всі журнали: {n}.', { n: d.ready.length }) + ' ' + (['claude', 'agy'].includes(d.way) ? tr('Це витратить частину ліміту вашої підписки.') : d.todo.mode === 'server' ? '' : tr('Це коштуватиме ≈ ${c}.', { c: (d.ready.length * 0.2).toFixed(1) })))) return;
   await shSave();
   const r = await api.call('st:build', g, again);
   if (!r.ok && r.message) toast(r.message, 'bad');
@@ -1962,7 +1988,7 @@ $('#shChan').addEventListener('change', async (e) => { const c = (SH.chans || []
 $('#shPriv').addEventListener('change', (e) => saveSetting({ stShortPrivacy: e.target.value }));
 $('#shOff').addEventListener('click', async () => { await api.call('buf:off'); SH.chans = null; shBuf(); });
 async function shPublish(uids) {
-  if (!SH.buf || !SH.buf.connected) { $('#shConn').hidden = false; $('#shKey').focus(); return toast(tr('Спершу підключіть YouTube: два кроки вгорі.')); }
+  if (!SH.buf || !SH.buf.connected) { stTab('story'); $('#shConn').hidden = false; $('#shKey').focus(); return toast(tr('Спершу підключіть YouTube: два кроки вгорі.')); }
   const r = await shRun('st:shorts-publish', uids, shEdit());
   if (r.warn) toast(r.warn, 'bad');
   if (r.ok && r.published) toast(tr('Відправлено на YouTube: {n}. Посилання зʼявиться тут за кілька хвилин.', { n: r.published }), 'ok');
@@ -1975,7 +2001,7 @@ api.on('short-post', ({ group, uid, post }) => {
   const old = row.querySelector('[data-post]'), b = row.querySelector('[data-pub]');
   if (old) old.outerHTML = shPost(x); else row.querySelector('.sh-act').insertAdjacentHTML('afterend', shPost(x));
   b.disabled = post.state === 'sending'; b.className = shOut(x) ? 'ghost' : 'primary'; b.textContent = shOut(x) ? tr('Опублікувати ще раз') : tr('Опублікувати');
-  shTotal();
+  shTotal(); if (TR.uid === uid) renderTrim();
 });
 async function shSave() {
   clearTimeout(SH.saveT);
@@ -2001,7 +2027,7 @@ $('#stStory').addEventListener('click', async (e) => {
   const b = e.target.closest('[data-short]'); if (!b || (ST.d.state && ST.d.state.busy)) return;
   b.disabled = true; b.textContent = tr('Роблю Short…');
   const r = await shRun('st:short-make', b.dataset.short);
-  if (r.ok) toast(tr('Short готовий. Перегляньте його й натисніть «Опублікувати».'), 'ok'); else if (b.isConnected) { b.disabled = false; b.textContent = tr('Зробити Short'); }
+  if (r.ok) { toast(tr('Short готовий. Перегляньте його й натисніть «Опублікувати».'), 'ok'); const x = SH.items.find((y) => y.uid === r.uid); if (x) { trimOpen(x.uid); shPlay(x); } } else if (b.isConnected) { b.disabled = false; b.textContent = tr('Зробити Short'); }
   if (r.warn) toast(r.warn, 'bad');
 });
 $('#stStory').addEventListener('input', (e) => {
@@ -2013,14 +2039,11 @@ $('#stStory').addEventListener('input', (e) => {
 $('#stStory').addEventListener('click', async (e) => {
   const [row, x] = shRow(e); if (!x || (ST.d.state && ST.d.state.busy)) return;
   const hit = (a) => e.target.closest(`[data-${a}]`);
-  if (hit('play')) return x.url && x.fresh ? stPlayFilm(x.url) : stPlay(x.video, x.start_ms, x.end_ms, x.name);
+  if (hit('play')) { trimOpen(x.uid); return shPlay(x); }
   const nb = hit('n');
   if (nb) {
     const [side, dir] = nb.dataset.n, dd = dir === '+' ? 1000 : -1000;
-    if (side === 's') x.start_ms = Math.max(0, x.end_ms - 180000, Math.min(x.end_ms - 3000, x.start_ms + dd)); else x.end_ms = Math.min(x.start_ms + 180000, Math.max(x.start_ms + 3000, x.end_ms + dd));
-    const tm = row.querySelectorAll('.tm'); tm[0].textContent = stTime(x.start_ms); tm[1].textContent = stTime(x.end_ms);
-    row.querySelector('.st-th i').textContent = `${Math.round((x.end_ms - x.start_ms) / 1000)} ${tr('с')}`;
-    shStale(row, x); shTouch();
+    shRange(x, side === 's' ? x.start_ms + dd : x.start_ms, side === 's' ? x.end_ms : x.end_ms + dd, side); trimOpen(x.uid);
     return stPlay(x.video, side === 's' ? x.start_ms : Math.max(x.start_ms, x.end_ms - 2500), x.end_ms, x.name);
   }
   if (hit('make')) return shRun('st:shorts-render', shEdit(), x.uid);
@@ -2032,6 +2055,92 @@ $('#stStory').addEventListener('click', async (e) => {
     return shPublish([x.uid]);
   }
 });
+
+// ---- краї Short на самому відео: дві ручки під плеєром; середину можна посунути цілою
+const TR = { uid: null, a: 0, b: 0, src: null, srcOf: null, drag: null };
+const SH_MIN = 3000, SH_MAX = 180000;
+const shPlay = (x) => (x.url && x.fresh ? stPlayFilm(x.url) : stPlay(x.video, x.start_ms, x.end_ms, x.name));
+const trimItem = () => SH.items.find((x) => x.uid === TR.uid);
+const trimDur = (x) => { const e = EV.list.get(x.video); return e && e.duration ? Math.round(e.duration * 1000) : Infinity; };
+// нові межі: коротше за 3 с і довше за 3 хв YouTube Shorts не буває. side - який край рухають: другий лишається на місці
+function shRange(x, s, e, side) {
+  const max = trimDur(x);
+  if (side === 's') s = Math.max(0, x.end_ms - SH_MAX, Math.min(x.end_ms - SH_MIN, s)), e = x.end_ms;
+  else if (side === 'e') e = Math.min(max, x.start_ms + SH_MAX, Math.max(x.start_ms + SH_MIN, e)), s = x.start_ms;
+  else { const len = x.end_ms - x.start_ms; s = Math.max(0, Math.min(max - len, s)); e = s + len; }
+  if (s === x.start_ms && e === x.end_ms) return;
+  x.start_ms = Math.round(s); x.end_ms = Math.round(e);
+  const row = $$('#stStory .sh-it').find((r) => r.dataset.u === x.uid);
+  if (row) { const tm = row.querySelectorAll('.tm'); tm[0].textContent = stTime(x.start_ms); tm[1].textContent = stTime(x.end_ms); row.querySelector('.st-th i').textContent = `${Math.round((x.end_ms - x.start_ms) / 1000)} ${tr('с')}`; shStale(row, x); }
+  shTouch();
+}
+function trimWindow(x) { const pad = Math.max(15000, (x.end_ms - x.start_ms) / 2); TR.a = Math.max(0, x.start_ms - pad); TR.b = Math.min(trimDur(x), x.end_ms + pad); }
+function trimOpen(uid) { const x = SH.items.find((y) => y.uid === uid); if (!x) return; if (TR.uid !== uid || x.start_ms < TR.a || x.end_ms > TR.b) { TR.uid = uid; trimWindow(x); } renderTrim(); }
+function trimClose() { TR.uid = null; TR.drag = null; $('#trim').hidden = true; }
+function renderTrim() {
+  const x = trimItem(); $('#trim').hidden = !x; if (!x) return;
+  const pct = (ms) => (100 * (ms - TR.a) / Math.max(1, TR.b - TR.a)) + '%';
+  $('#trimName').textContent = x.title || x.name; $('#trimT').textContent = `${tcMs(x.start_ms)}–${tcMs(x.end_ms)}, ${tcDur(x.end_ms - x.start_ms)}`;
+  $('#trimS').style.left = pct(x.start_ms); $('#trimE').style.left = pct(x.end_ms); $('#trimSel').style.left = pct(x.start_ms); $('#trimSel').style.width = `calc(${pct(x.end_ms)} - ${pct(x.start_ms)})`;
+  $('#trimA').textContent = stTime(TR.a); $('#trimB').textContent = stTime(TR.b);
+  for (const [el, v] of [['#trimS', x.start_ms], ['#trimE', x.end_ms]]) { $(el).setAttribute('aria-valuemin', TR.a); $(el).setAttribute('aria-valuemax', TR.b); $(el).setAttribute('aria-valuenow', v); $(el).setAttribute('aria-valuetext', tcMs(v)); }
+  $('#trimUp').textContent = shOut(x) ? tr('Опублікувати ще раз') : tr('Опублікувати'); $('#trimUp').className = shOut(x) ? 'ghost' : 'primary';
+  $('#trimUp').disabled = !!(x.post && x.post.state === 'sending'); $('#trim').classList.toggle('busy', !!(ST.d.state && ST.d.state.busy));
+  trimPos();
+}
+function trimPos() {
+  const v = $('#stVideo'), x = trimItem(), t = v.currentTime * 1000, on = !!x && !!TR.src && v.dataset.src === TR.src && TR.srcOf === x.video && t >= TR.a && t <= TR.b;
+  $('#trimPos').hidden = !on; if (on) $('#trimPos').style.left = (100 * (t - TR.a) / (TR.b - TR.a)) + '%';
+}
+$('#stVideo').addEventListener('timeupdate', trimPos); $('#stVideo').addEventListener('seeked', trimPos);
+// показати кадр оригіналу там, де зараз край (без програвання)
+// -> true, якщо за цей час не відкрили нічого іншого. Лічильник спільний з stPlay: останній клік перемагає
+async function trimSeek(x, ms) {
+  const v = $('#stVideo'), n = ++ST.seq;
+  ST.playing = null; v.pause(); $('#stNow').hidden = true;
+  if (TR.srcOf !== x.video || v.dataset.src !== TR.src) {
+    const r = await api.call('st:play', x.video); if (n !== ST.seq) return false;
+    if (!r.ok) { toast(r.message || tr('Не вдалося відкрити'), 'bad'); return false; }
+    TR.src = r.url; TR.srcOf = x.video;
+    if (v.dataset.src !== r.url) { v.dataset.src = r.url; v.src = r.url; }
+    $('#stHint').hidden = true;
+  }
+  const go = () => { if (n === ST.seq) v.currentTime = ms / 1000; };
+  if (v.readyState >= 1) go(); else v.addEventListener('loadedmetadata', go, { once: true });
+  return true;
+}
+async function trimRun(x, from) { if (!(await trimSeek(x, from))) return; const v = $('#stVideo'); ST.playing = { end: x.end_ms / 1000 }; v.play().catch(() => {}); }
+const trimBusy = () => !!(ST.d && ST.d.state && ST.d.state.busy);
+$('#trimBar').addEventListener('pointerdown', (e) => {
+  const x = trimItem(); if (!x || e.button || trimBusy()) return;
+  const side = e.target.id === 'trimS' ? 's' : e.target.id === 'trimE' ? 'e' : e.target.id === 'trimSel' ? 'm' : null;
+  TR.drag = { side, x0: e.clientX, s: x.start_ms, e: x.end_ms, moved: false }; $('#trimBar').setPointerCapture(e.pointerId);
+});
+const trimAt = (cx) => { const r = $('#trimBar').getBoundingClientRect(); return TR.a + (TR.b - TR.a) * Math.max(0, Math.min(1, (cx - r.left) / r.width)); };
+$('#trimBar').addEventListener('pointermove', (e) => {
+  const d = TR.drag, x = trimItem(); if (!d || !x) return;
+  if (!d.moved && Math.abs(e.clientX - d.x0) < 3) return;
+  d.moved = true; if (!d.side) return;
+  const dx = (e.clientX - d.x0) / $('#trimBar').getBoundingClientRect().width * (TR.b - TR.a);
+  const s = d.side === 'e' ? d.s : Math.max(TR.a, d.s + dx), t = d.side === 's' ? d.e : Math.min(TR.b, d.e + dx);
+  if (d.side === 'm') shRange(x, dx < 0 ? s : t - (d.e - d.s), 0, 'm'); else shRange(x, s, t, d.side);
+  renderTrim(); trimSeek(x, d.side === 'e' ? x.end_ms : x.start_ms);
+});
+function trimDrop(e) {
+  const d = TR.drag, x = trimItem(); TR.drag = null; if (!d || !x) return;
+  if (!d.moved) { if (e.type === 'pointerup' && d.side !== 's' && d.side !== 'e') trimRun(x, trimAt(e.clientX)); return; }
+  if (!d.side) return;
+  trimWindow(x); renderTrim();   // край біля межі шкали - шкала відсувається, і можна тягнути далі
+  trimRun(x, d.side === 'e' ? Math.max(x.start_ms, x.end_ms - 2500) : x.start_ms);
+}
+$('#trimBar').addEventListener('pointerup', trimDrop); $('#trimBar').addEventListener('pointercancel', trimDrop);
+for (const [id, side] of [['#trimS', 's'], ['#trimE', 'e']]) $(id).addEventListener('keydown', (e) => {
+  const x = trimItem(), k = { ArrowLeft: -1, ArrowRight: 1 }[e.key]; if (!x || !k || trimBusy()) return;
+  e.preventDefault(); const dd = k * (e.shiftKey ? 1000 : 100);
+  shRange(x, x.start_ms + dd, x.end_ms + dd, side); trimOpen(x.uid); trimSeek(x, side === 's' ? x.start_ms : x.end_ms);
+});
+$('#trimPlay').addEventListener('click', () => { const x = trimItem(); if (x) trimRun(x, x.start_ms); });
+$('#trimUp').addEventListener('click', () => { const x = trimItem(); if (!x) return; if (shOut(x) && !confirm(tr('Цей Short уже відправлено на YouTube. Опублікувати ще один такий самий?'))) return; shPublish([x.uid]); });
 
 function renderChat() {
   const box = $('#stChat'), msgs = ST.d.chat, asking = ST.asking.get(ST.g);
