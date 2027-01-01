@@ -537,6 +537,15 @@
     <div class="ask-btns"><button type="button" class="link" id="sagaHide">Прибрати сагу зі списку</button><span class="grow"></span><button type="button" class="ghost" id="sagaCancel">Скасувати</button><button type="submit" class="primary" id="sagaOk"></button></div>
   </form>
 </div>
+<div class="ask-wrap" id="sndAsk" hidden>
+  <form class="ask" role="dialog" aria-modal="true" aria-labelledby="sndTitle" id="sndForm">
+    <h2 id="sndTitle">Додати звук у Short</h2>
+    <p class="ask-sub">Пісня з YouTube, YouTube Music або файл з компʼютера. З відео візьметься лише звук.</p>
+    <div class="ytm-f"><label>Посилання<input id="sndUrl" type="text" maxlength="2000" spellcheck="false" placeholder="https://www.youtube.com/watch?v=…"></label></div>
+    <p class="ask-note">Чужа пісня може отримати претензію на авторські права. Спершу завантажте Short на YouTube як «Приватне» і подивіться крок «Перевірки».</p>
+    <div class="ask-btns"><button type="button" class="ghost" id="sndFile">Вибрати файл…</button><span class="grow"></span><button type="button" class="ghost" id="sndCancel">Скасувати</button><button type="submit" class="primary">Додати</button></div>
+  </form>
+</div>
 <div class="ask-wrap" id="ytmAsk" hidden>
   <form class="ask" role="dialog" aria-modal="true" aria-labelledby="ytmTitle" id="ytmForm">
     <h2 id="ytmTitle">У бібліотеку YouTube Music</h2>
@@ -596,6 +605,7 @@
 <script src="i18n-ru.js"></script>
 <script src="i18n-en.js"></script>
 <script src="i18n.js"></script>
+<script src="ytitle.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

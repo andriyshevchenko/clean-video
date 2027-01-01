@@ -53,7 +53,8 @@ function toast(text, kind, act) {
 function modal(box, focus) {
   const was = document.activeElement, dead = box.inert, behind = [...document.body.children].filter((x) => x !== box && !x.inert && !['SCRIPT'].includes(x.tagName) && x.id !== 'toasts');
   for (const x of behind) x.inert = true;
-  box.inert = false; box.hidden = false;   // могло бути неживим під іншим вікном if (focus) focus.focus();
+  box.inert = false; box.hidden = false;   // могло бути неживим під іншим вікном
+  if (focus) focus.focus();
   return () => { box.hidden = true; box.inert = dead; for (const x of behind) x.inert = false; if (was && was.isConnected && was.focus) try { was.focus(); } catch { } };
 }
 // питання з двома кнопками: дія названа своїм іменем. -> true / false. info - лише прочитати
@@ -1893,6 +1894,7 @@ const stTaskText = (s) => {
   if (s.stage === 'overall') return tr('Складаю загальну історію…') + usd;
   if (s.stage === 'refine') return (s.total ? tr('Передивляюсь кліпи: {a} з {b}', { a: s.done, b: s.total }) : tr('Передивляюсь кліпи…')) + usd;
   if (s.stage === 'shorts') return tr('Вибираю моменти для Shorts…') + usd;
+  if (s.stage === 'sound') return tr('Додаю звук: {p}%', { p: s.done || 0 });
   if (s.stage === 'short') return tr('Збираю Shorts: {a} з {b}', { a: Math.min(s.total / 100, Math.floor(s.done / 100) + 1), b: s.total / 100 });
   return tr('Готую…');
 };
@@ -2113,31 +2115,89 @@ function stPlayFilm(url) {
 
 // ---------------- Shorts: картка на кожен - відео, текст на екрані, назва, опис, хештеги, залив
 const SH = { items: [], dirty: false, saveT: null };
-const shEdit = () => SH.items.map((x) => ({ uid: x.uid, start_ms: x.start_ms, end_ms: x.end_ms, caption: x.caption, title: x.title, description: x.description, tags: x.tags, layout: x.layout }));
+const shEdit = () => SH.items.map((x) => ({ uid: x.uid, start_ms: x.start_ms, end_ms: x.end_ms, caption: x.caption, title: x.title, description: x.description, tags: x.tags, layout: x.layout, ...(x.mine ? { mine: x.mine } : {}), ...(x.sound ? { sound: { file: x.sound.file, from_ms: x.sound.from_ms, mix: x.sound.mix } } : {}) }));
 // підказка після «Завантажити на YouTube»; старі публікації - з посиланням
 function shPost(x) {
   const p = x.post;
   if (p && p.state === 'sent') return `<div class="sh-post ok">${esc(tr('Опубліковано.'))}${p.url ? ` <button type="button" class="link" data-href="${esc(p.url)}">${tr('Відкрити на YouTube')}</button>` : ''}</div>`;
-  return x.went ? `<div class="sh-post">${esc(tr('Перетягніть файл з папки у вікно YouTube. Назва підставиться сама, опис із хештегами вже скопійовано: вставте його (Ctrl+V).'))}</div>` : '';
+  return x.went ? `<div class="sh-post">${esc(tr('Перетягніть файл з папки у вікно YouTube. Назва підставиться сама, опис уже скопійовано: вставте його (Ctrl+V). Якщо в назві зникли якісь знаки, вставте її з іконки копіювання.'))}</div>` : '';
 }
 const shOpen = new Set();   // картки з розгорнутими полями
+// ---- пісня у Short: звідки почати і що гучніше - гра чи вона
+const SND = { uid: null, a: new Audio() };
+const sndPlayText = (x) => (SND.uid === x.uid ? tr('Стоп') : tr('Слухати'));
+function shSound(x) {
+  const s = x.sound;
+  if (!s) return `<div><button type="button" class="ghost sh-snd-add" data-snd-add>♪ ${tr('Додати звук…')}</button></div>`;
+  return `<div class="sh-snd"><div class="sh-snd-h"><b title="${esc(s.name)}">♪ ${esc(s.name)}</b><button type="button" class="icon-btn" data-snd-del title="${esc(tr('Прибрати звук'))}" aria-label="${esc(tr('Прибрати звук'))}">×</button></div>
+    ${s.url ? `<label><span>${tr('Почати пісню з')} <b data-snd-t>${stTime(s.from_ms)}</b></span><input type="range" data-s="from_ms" min="0" max="${Math.max(0, s.dur_ms - 1000)}" step="100" value="${s.from_ms}"></label>
+    <div class="sh-snd-b"><button type="button" class="ghost" data-snd-play>${sndPlayText(x)}</button><button type="button" class="ghost" data-snd-here${SND.uid === x.uid ? '' : ' hidden'}>${tr('Почати звідси')}</button></div>
+    <label><span>${tr('Що гучніше')}</span><span class="sh-mix"><i>${tr('Гра')}</i><input type="range" data-s="mix" min="0" max="100" step="5" value="${s.mix}" aria-label="${esc(tr('Гучність: гра чи пісня'))}"><i>${tr('Пісня')}</i></span></label>` : `<div class="meta">${tr('Файл звуку зник. Додайте його ще раз.')}</div>`}</div>`;
+}
+const shRowOf = (uid) => $$('#stStory .sh-it').find((r) => r.dataset.u === uid);
+function sndUi() { for (const r of $$('#stStory .sh-it')) { const on = r.dataset.u === SND.uid, p = r.querySelector('[data-snd-play]'); if (p) { p.textContent = on ? tr('Стоп') : tr('Слухати'); r.querySelector('[data-snd-here]').hidden = !on; } } }
+function sndStop(free) { SND.a.pause(); SND.uid = null; if (free) { SND.a.removeAttribute('src'); SND.a.load(); } sndUi(); }   // free: відпускаємо файл, його можуть видалити
+function sndPlay(x) {
+  const a = SND.a, go = () => { if (SND.uid === x.uid) { a.currentTime = x.sound.from_ms / 1000; a.play().catch(() => sndStop()); } };
+  $('#stVideo').pause(); SND.uid = x.uid; sndUi();
+  if (a.src !== x.sound.url) a.src = x.sound.url;
+  if (a.readyState >= 1) go(); else a.addEventListener('loadedmetadata', go, { once: true });
+}
+SND.a.addEventListener('ended', () => sndStop());
+SND.a.addEventListener('timeupdate', () => { const r = SND.uid && shRowOf(SND.uid), b = r && r.querySelector('[data-snd-here]'); if (b) b.textContent = tr('Почати з {t}', { t: stTime(SND.a.currentTime * 1000) }); });
+$('#stVideo').addEventListener('play', () => sndStop());
+function sndFrom(row, x, ms) {
+  x.sound.from_ms = Math.max(0, Math.min(Math.max(0, x.sound.dur_ms - 1000), Math.round(ms)));
+  row.querySelector('[data-s="from_ms"]').value = x.sound.from_ms; row.querySelector('[data-snd-t]').textContent = stTime(x.sound.from_ms);
+  shStale(row, x); shTouch();
+}
+// вікно: посилання або файл -> { url } | { file } | null
+let sndDone = null;
+function sndAsk() {
+  const box = $('#sndAsk');
+  return new Promise((resolve) => {
+    const close = modal(box, $('#sndUrl'));
+    sndDone = (v) => { sndDone = null; close(); resolve(v); };
+  });
+}
+$('#sndForm').addEventListener('submit', (e) => { e.preventDefault(); const url = $('#sndUrl').value.trim(); if (!url) return $('#sndUrl').focus(); sndDone && sndDone({ url }); });
+$('#sndFile').addEventListener('click', async () => { const file = await api.call('st:sound-pick'); if (file && sndDone) sndDone({ file }); });
+$('#sndCancel').addEventListener('click', () => sndDone && sndDone(null));
+$('#sndAsk').addEventListener('mousedown', (e) => { if (e.target === $('#sndAsk') && sndDone) sndDone(null); });
+document.addEventListener('keydown', (e) => { if (!sndDone || askDone) return; e.stopPropagation(); if (e.key === 'Escape') { e.preventDefault(); sndDone(null); } }, true);
+async function sndAdd(x) {
+  const g = ST.g, from = await sndAsk(); if (!from || ST.g !== g) return;
+  const r = await shRun('st:short-sound', x.uid, from); if (!r.ok) return;
+  $('#sndUrl').value = '';
+  if (ST.g === g) sndSet(x.uid, r.sound);
+  toast(tr('Звук додано. Виберіть, звідки почати, і натисніть «Оновити відео».'), 'ok');
+}
+// картку могли саме правити, тоді список не перечитано - ставимо звук самі
+function sndSet(uid, sound) { const y = SH.items.find((z) => z.uid === uid); if (!y || ((y.sound && y.sound.file) || null) === ((sound && sound.file) || null)) return; if (sound) y.sound = sound; else delete y.sound; y.fresh = false; renderStory(); }
+const shAlts = (x) => [...(x.alts || []), ...(x.mine && !(x.alts || []).includes(x.mine) ? [x.mine] : [])];
+const altBtns = (x) => shAlts(x).map((t, i) => `<button type="button" data-alt="${i}" aria-pressed="${t === x.title}">${esc(YTITLE.split(t).base)}</button>`).join('');
+const copyBtn = (k, t) => `<button type="button" class="icon-btn sh-cp" data-copy="${k}" title="${esc(t)}" aria-label="${esc(t)}"><svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M9 9h10v11H9zM5 15V4h10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/></svg></button>`;
+// як назва виглядатиме на YouTube: окремого поля хештегів там немає
+function shFull(x) { const f = YTITLE.full(x.title, x.tags); return `${esc(tr('На YouTube:'))} <b>${esc(f.text)}</b> <span class="${f.left.length ? 'bad' : ''}">${f.text.length}/${YTITLE.MAX}${f.left.length ? '. ' + esc(tr('Не влізло: {t}', { t: f.left.join(' ') })) : ''}</span>`; }
 function shCard(x) {
   const fr = stFrame(x.video, x.frame), sec = Math.round((x.end_ms - x.start_ms) / 1000);
   const opt = [['mid', tr('Крупно, фон розмитий')], ['fit', tr('Весь кадр, фон розмитий')], ['fill', tr('На весь екран, краї обрізано')]].map(([v, t]) => `<option value="${v}"${x.layout === v ? ' selected' : ''}>${esc(t)}</option>`).join('');
   return `<div class="sh-it" data-u="${esc(x.uid)}">
     <button type="button" class="st-th sh-th" data-play title="${esc(tr('Переглянути й підправити краї'))}">${fr ? `<img loading="lazy" src="${esc(fr)}" alt="">` : ''}<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z" fill="currentColor"/></svg><i>${sec} ${tr('с')}</i></button>
     <div class="st-ib">
-      <label>${tr('Назва')}<input data-f="title" value="${esc(x.title)}" maxlength="100"></label>
+      <div class="sh-f"><label>${tr('Назва')}<input data-f="title" value="${esc(x.title)}" maxlength="100"></label>${copyBtn('title', tr('Скопіювати назву з хештегами'))}</div>
+      ${shAlts(x).length > 1 ? `<div class="sh-alts" role="group" aria-label="${esc(tr('Варіанти назви'))}">${altBtns(x)}</div>` : ''}
+      <label>${tr('Хештеги')}<input data-f="tags" value="${esc(x.tags)}" maxlength="300"></label>
+      <div class="sh-full" data-full>${shFull(x)}</div>
+      <div class="sh-f"><label>${tr('Опис')}<textarea data-f="description" rows="3" maxlength="4000">${esc(x.description)}</textarea></label>${copyBtn('description', tr('Скопіювати опис'))}</div>
       <label>${tr('Текст на самому відео')}<span class="sh-cap"><input data-f="caption" value="${esc(x.caption)}" maxlength="60" placeholder="${esc(tr('без тексту'))}"><button type="button" class="ghost" data-make${x.fresh ? ' hidden' : ''}>${x.url ? tr('Оновити відео') : tr('Зібрати')}</button></span></label>
+      ${shSound(x)}
       ${x.note && x.off ? `<div class="meta">${esc(tr('Модель радить пропустити: {t}', { t: x.note }))}</div>` : ''}
-      <details class="sh-more"${shOpen.has(x.uid) ? ' open' : ''}><summary>${tr('Опис, хештеги, кадр')}</summary>
-        <label>${tr('Опис')}<textarea data-f="description" rows="3" maxlength="4000">${esc(x.description)}</textarea></label>
-        <label>${tr('Хештеги')}<input data-f="tags" value="${esc(x.tags)}" maxlength="300"></label>
-        <label>${tr('Кадр')}<select data-f="layout">${opt}</select></label></details>
+      <details class="sh-more"${shOpen.has(x.uid) ? ' open' : ''}><summary>${tr('Кадр')}</summary>
+        <label><select aria-label="${esc(tr('Кадр'))}" data-f="layout">${opt}</select></label></details>
       <div class="sh-act"><button type="button" class="${x.went ? 'ghost' : 'primary'}" data-go>${tr('Завантажити на YouTube')}</button><span class="grow"></span>
         <div class="more"><button type="button" class="icon-btn" data-menu aria-haspopup="menu" aria-expanded="false" aria-label="${esc(tr('Ще'))}">⋯</button><div class="menu fixed" role="menu" hidden>
           <button type="button" role="menuitem" data-show${x.url ? '' : ' hidden'}>${tr('Показати в папці')}</button><button type="button" role="menuitem" class="danger" data-del>${tr('Видалити Short…')}</button></div></div></div>
-      <div class="sh-copy"><button type="button" class="link" data-copy="all">${tr('Скопіювати опис і хештеги')}</button><button type="button" class="link" data-copy="title">${tr('Скопіювати назву')}</button></div>
       ${shPost(x)}
     </div></div>`;
 }
@@ -2152,9 +2212,11 @@ async function shSave() {
 }
 const shTouch = () => { SH.dirty = true; clearTimeout(SH.saveT); SH.saveT = setTimeout(shSave, 800); };
 const shRow = (e) => { const row = e.target.closest('.sh-it'); return row ? [row, SH.items.find((x) => x.uid === row.dataset.u)] : []; };
+function shTitle(row, x) { if (TR.uid === x.uid) $('#trimName').textContent = x.title || x.name; row.querySelector('[data-full]').innerHTML = shFull(x); for (const b of row.querySelectorAll('[data-alt]')) b.setAttribute('aria-pressed', shAlts(x)[b.dataset.alt] === x.title); }
 // змінили те, що видно у відео, - файл треба зібрати знову
 function shStale(row, x) { x.fresh = false; const b = row.querySelector('[data-make]'); b.hidden = false; b.textContent = x.url ? tr('Оновити відео') : tr('Зібрати'); }
 async function shRun(ch, ...a) {   // завдання з правками: спершу забираємо незбережене
+  sndStop(true);
   const v = $('#stVideo'); if (SH.items.some((x) => x.url && x.url === v.dataset.src)) { v.pause(); v.removeAttribute('src'); v.dataset.src = ''; v.load(); }   // відпускаємо файл: його можуть замінити
   await shSave();
   const g = ST.g, r = await api.call(ch, g, ...a);
@@ -2170,8 +2232,11 @@ $('#stStory').addEventListener('click', async (e) => {
   if (r.warn) toast(r.warn, 'bad');
 });
 $('#stStory').addEventListener('input', (e) => {
-  const [row, x] = shRow(e), f = e.target.dataset.f; if (!x || !f) return;
+  const [row, x] = shRow(e), f = e.target.dataset.f, s = e.target.dataset.s;
+  if (x && s && x.sound) { if (s === 'from_ms') return sndFrom(row, x, Number(e.target.value)); x.sound[s] = Number(e.target.value); shStale(row, x); return shTouch(); }
+  if (!x || !f) return;
   x[f] = e.target.value;
+  if (f === 'title' || f === 'tags') shTitle(row, x);
   if (f === 'caption' || f === 'layout') shStale(row, x);
   shTouch();
 });
@@ -2179,12 +2244,26 @@ $('#stStory').addEventListener('click', async (e) => {
   const [row, x] = shRow(e); if (!x || (ST.d.state && ST.d.state.busy)) return;
   const hit = (a) => e.target.closest(`[data-${a}]`);
   if (hit('play')) { trimOpen(x.uid); return shPlay(x); }
-  if (hit('make')) return shRun('st:shorts-render', shEdit(), x.uid);
-  if (hit('show')) return api.call('st:short-show', ST.g, x.uid);
+  if (hit('snd-add')) return sndAdd(x);
+  if (hit('snd-del')) { const r = await shRun('st:short-sound', x.uid, null); if (r.ok) sndSet(x.uid, null); return; }
+  if (hit('snd-play')) return SND.uid === x.uid ? sndStop() : sndPlay(x);
+  if (hit('snd-here')) { const t = SND.a.currentTime * 1000; sndStop(); return sndFrom(row, x, t); }
+  if (hit('make')) {   // зібрали - одразу показуємо, що вийшло
+    const g = ST.g, n = ST.seq, r = await shRun('st:shorts-render', shEdit(), x.uid), y = r.ok && n === ST.seq && ST.g === g && !$('#stView').hidden && ST.tab === 'story' && SH.items.find((z) => z.uid === x.uid);
+    if (y) { trimOpen(y.uid); shPlay(y); }
+    return;
+  }
+  if (hit('show')) { const g = ST.g; if (x.url && x.fresh) await shRun('st:shorts-render', shEdit(), x.uid); return api.call('st:short-show', g, x.uid); }   // назву могли змінити: файл спершу перейменовуємо
   if (hit('del')) { if (!(await ask(tr('Видалити цей Short?'), tr('Файл теж буде видалено. Момент у хроніці лишиться.'), tr('Видалити'), { danger: true }))) return; await shSave(); return shRun('st:short-del', x.uid); }
-  const cp = hit('copy'); if (cp) { await api.call('st:copy', cp.dataset.copy === 'title' ? x.title : [x.description, x.tags].filter(Boolean).join('\n\n')); return toast(tr('Скопійовано'), 'ok'); }
+  const cp = hit('copy'); if (cp) { await api.call('st:copy', cp.dataset.copy === 'title' ? YTITLE.full(x.title, x.tags).text : x.description); return toast(tr('Скопійовано'), 'ok'); }
+  const al = hit('alt'); if (al) { const was = x.title.trim(), l = shAlts(x), pick = l[al.dataset.alt];
+    x.title = pick; row.querySelector('[data-f="title"]').value = pick;
+    if (was && !l.includes(was)) { x.mine = was; row.querySelector('.sh-alts').innerHTML = altBtns(x); row.querySelectorAll('[data-alt]')[al.dataset.alt]?.focus(); }   // власна назва лишається серед варіантів
+    shTitle(row, x); return shTouch(); }
   if (hit('go')) return shGo(x);
 });
+
+$('#stStory').addEventListener('change', (e) => { const [, x] = shRow(e); if (x && e.target.dataset.s === 'from_ms') sndPlay(x); });   // відпустили повзунок - чути, з чого почнеться
 
 // ---- краї Short на самому відео: дві ручки під плеєром; середину можна посунути цілою
 const TR = { uid: null, a: 0, b: 0, src: null, srcOf: null, drag: null };
@@ -2206,7 +2285,7 @@ function shRange(x, s, e, side) {
 }
 function trimWindow(x) { const pad = Math.max(15000, (x.end_ms - x.start_ms) / 2); TR.a = Math.max(0, x.start_ms - pad); TR.b = Math.min(trimDur(x), x.end_ms + pad); }
 function trimOpen(uid) { const x = SH.items.find((y) => y.uid === uid); if (!x) return; if (TR.uid !== uid || x.start_ms < TR.a || x.end_ms > TR.b) { TR.uid = uid; trimWindow(x); } renderTrim(); }
-function trimClose() { TR.uid = null; TR.drag = null; $('#trim').hidden = true; }
+function trimClose() { sndStop(true); TR.uid = null; TR.drag = null; $('#trim').hidden = true; }
 function renderTrim() {
   const x = trimItem(); $('#trim').hidden = !x; if (!x) return;
   const pct = (ms) => (100 * (ms - TR.a) / Math.max(1, TR.b - TR.a)) + '%';
@@ -2270,7 +2349,7 @@ for (const [id, side] of [['#trimS', 's'], ['#trimE', 'e']]) $(id).addEventListe
 });
 $('#trimPlay').addEventListener('click', () => { const x = trimItem(); if (x) trimRun(x, x.start_ms); });
 $('#trimUp').addEventListener('click', () => { const x = trimItem(); if (x) shGo(x); });
-async function shGo(x) { const r = await shRun('st:short-youtube', shEdit(), x.uid); if (r.ok) toast(tr('Опис і хештеги скопійовано. Перетягніть файл з папки у вікно YouTube.'), 'ok'); }
+async function shGo(x) { const r = await shRun('st:short-youtube', shEdit(), x.uid); if (r.ok) toast(tr('Опис скопійовано. Перетягніть файл з папки у вікно YouTube.'), 'ok'); }
 
 function renderChat() {
   const box = $('#stChat'), msgs = ST.d.chat, asking = ST.asking.get(ST.g);
@@ -2961,6 +3040,7 @@ window.addEventListener('dragover', (e) => e.preventDefault());
 window.addEventListener('drop', (e) => {
   e.preventDefault(); dragDepth = 0; $('#drop').hidden = true;
   const paths = [...e.dataTransfer.files].map((f) => api.filePath(f)).filter(Boolean);
+  if (sndDone) { if (paths[0]) sndDone({ file: paths[0] }); return; }   // кинули файл у вікно «Додати звук»
   if (paths.length) addFiles(paths, !!S.settings.autoClean);
 });
 

@@ -2596,11 +2596,12 @@ H('st:play', async (id) => {
 const stShortsDir = (g) => path.join(stDir(g), 'Shorts');
 const stShorts = (g) => { const j = readJsonFile(stFile(g, 'shorts.json')); return j && Array.isArray(j.items) ? j : { v: 1, items: [] }; };
 const stSaveShorts = (g, j) => writeAtomic(stFile(g, 'shorts.json'), JSON.stringify(j, null, 1));
+const soundView = (g, s) => { const f = path.join(clips.soundDir(stDir(g)), s.file); return { ...s, url: fs.existsSync(f) ? pathToFileURL(f).href : null }; };
 function stShortsView(g) {
   const src = stSources(g), dir = stShortsDir(g);
   return stShorts(g).items.map((x) => {
     const have = !!(x.file && fs.existsSync(path.join(dir, x.file)));
-    return { ...x, fresh: clips.isFresh(x, src.get(x.video), dir), url: have ? pathToFileURL(path.join(dir, x.file)).href + '?v=' + x.key : null };
+    return { ...x, ...(x.sound ? { sound: soundView(g, x.sound) } : {}), fresh: clips.isFresh(x, src.get(x.video), dir), url: have ? pathToFileURL(path.join(dir, x.file)).href + '?v=' + x.key : null };
   });
 }
 function stEditShorts(g, edit) {
@@ -2631,6 +2632,8 @@ async function stRenderShorts(g, r, uids, quiet) {
   if (failed && !quiet) throw failed;
   return failed;
 }
+// правки назв з усіх саг: модель вчиться на них
+const stTitleStyle = (g) => clips.titleStyle(sagas.flatMap((s) => stShorts(s.id).items), (sagaBy(g) || {}).game, stShorts(g).items);
 // Short з одного моменту хроніки: тексти, точні межі, вертикальне відео
 H('st:short-make', async (g, hid) => {
   if (okGroup(g)) await sagaWarm(g);
@@ -2642,7 +2645,7 @@ H('st:short-make', async (g, hid) => {
   if (m && stShorts(g).items.some((x) => x.video === m.video && x.at_ms && x.at_ms[0] === m.start_ms && x.at_ms[1] === m.end_ms)) return { ok: false, message: tr('З цього моменту Short уже є.') };
   return stTask(g, 'shorts', async (r) => {
     stUpdate(g, { stage: 'shorts' });
-    const skip = techSkip(g), { item, usage } = await clips.one(stTextAi(g, r), st, String(hid), { layout: settings.stShortLayout, skip });
+    const skip = techSkip(g), { item, usage } = await clips.one(stTextAi(g, r), st, String(hid), { layout: settings.stShortLayout, skip, style: stTitleStyle(g) });
     const save = (x) => { const j = stShorts(g), i = j.items.findIndex((y) => y.uid === x.uid); if (i < 0) j.items.unshift(x); else j.items[i] = x; stSaveShorts(g, j); };
     save(item);
     let warn = null;
@@ -2677,8 +2680,54 @@ H('st:short-del', (g, uid) => {
   const j = stShorts(g), x = j.items.find((y) => y.uid === uid);
   if (!x) return { ok: false };
   if (x.file) { try { fs.rmSync(path.join(stShortsDir(g), x.file), { force: true }); } catch { } }
-  j.items = j.items.filter((y) => y !== x); stSaveShorts(g, j);
+  j.items = j.items.filter((y) => y !== x); stSaveShorts(g, j); clips.pruneSounds(stDir(g), j.items);
   return { ok: true };
+});
+// чужий звук у Short: from - { file } (пісня чи відео з диска), { url } (YouTube чи YouTube Music) або null (прибрати)
+H('st:sound-pick', async () => {
+  const r = await dialog.showOpenDialog(win, { title: tr('Виберіть пісню або відео'), properties: ['openFile'],
+    filters: [{ name: tr('Звук і відео'), extensions: ['mp3', 'm4a', 'wav', 'flac', 'ogg', 'opus', 'aac', 'wma', 'mp4', 'mkv', 'mov', 'webm', 'avi', 'm4v', 'ts'] }] });
+  return r.canceled ? null : r.filePaths[0];
+});
+H('st:short-sound', (g, uid, from) => {
+  const no = stIdle(g); if (no) return no;
+  uid = String(uid);
+  const set = (sound) => { const j = stShorts(g), x = j.items.find((y) => y.uid === uid); if (!x) return false; if (sound) x.sound = sound; else delete x.sound; stSaveShorts(g, j); clips.pruneSounds(stDir(g), j.items); return true; };
+  if (!from) return { ok: set(null) };
+  let url = null, at = 0;
+  if (from.url != null) {
+    try { const u = new URL(String(from.url).trim()); if (/^https?:$/.test(u.protocol)) url = u.href; const m = /^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s?)?$/.exec(u.searchParams.get('t') || ''); if (m) at = ((Number(m[1]) || 0) * 3600 + (Number(m[2]) || 0) * 60 + (Number(m[3]) || 0)) * 1000; } catch { }
+    if (!url) return { ok: false, message: tr('Вставте посилання на відео (починається з https://).') };
+    const mus = ytmusic.parse(url), yt1 = /^https?:\/\/([\w-]+\.)*(youtube\.com|youtu\.be)\//i.test(url);
+    if (mus ? !mus.vid : yt1 && !/(?:[?&]v=|youtu\.be\/|\/(?:live|shorts|embed)\/)[\w-]{11}/.test(url)) return { ok: false, message: tr('Це посилання не на одну пісню. Відкрийте саму пісню чи відео і скопіюйте посилання звідти.') };   // плейлист чи канал
+    if (mus) url = mus.url;
+  } else if (typeof from.file !== 'string' || !fs.existsSync(from.file)) return { ok: false, message: tr('Файл не знайдено.') };
+  if (!tools.status(HOME).core) return { ok: false, message: tr('Інструменти ще завантажуються.') };
+  return stTask(g, 'shorts', async (r) => {
+    const o = { dir: stDir(g), ffmpeg: tp().ffmpeg, ffprobe: tp().ffprobe, signal: r.abort.signal, register: (k) => r.children.add(k) };
+    let last = 0; const prog = (p) => { if (Date.now() - last < 300) return; last = Date.now(); stUpdate(g, { stage: 'sound', done: Math.round(p * 100), total: 100 }); };
+    stUpdate(g, { stage: 'sound', done: 0, total: 100 });
+    const work = path.join(stDir(g), '.state', 'sound-get'); fs.rmSync(work, { recursive: true, force: true, maxRetries: 3 });   // лишки після аварійного закриття
+    const tmp = url ? work : null; if (tmp) fs.mkdirSync(tmp, { recursive: true });
+    try {
+      let file = from.file, name = file && path.basename(file).replace(/\.[^.]+$/, '');
+      if (url) {
+        const t = tp(), proxy = await proxyFor(), ctx = { proxy, profile: P.profile };
+        if (r.stopped) throw new ai.Stop('stopped');
+        const p = run(t.ytdlp, yt.soundArgs(t, settings, ctx, url, tmp), { cwd: HOME, onLine: (l) => { const x = yt.parseProgress(l); if (x) prog(x.pct / 100 * 0.9); } });
+        r.children.add(p.child);
+        const res = await p.done, val = (k) => { const l = res.lines.find((z) => z.startsWith(k + '\t')); return l && l.slice(k.length + 1); };
+        if (r.stopped) throw new ai.Stop('stopped');
+        file = val('CVFILE'); name = val('CVSOUND');
+        if (!file && !res.code) throw new Error(tr('Це трансляція або відео, довше за 2 години. Виберіть коротше.'));
+        if (!file || !fs.existsSync(file)) { log('story', g, 'sound', res.code, res.lines.slice(-4).join(' | ')); throw new Error(yt.explain(res.lines, res.code)); }
+      }
+      const s = await clips.addSound({ ...o, onProgress: (p) => prog(url ? 0.9 + p / 10 : p) }, file, name);
+      if (at && at < s.dur_ms - 1000) s.from_ms = at;
+      if (!set(s)) return { ok: false };
+      return { sound: soundView(g, s) };
+    } finally { if (tmp) try { await fs.promises.rm(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { } }
+  });
 });
 H('st:short-show', (g, uid) => {
   const x = okGroup(g) && stShorts(g).items.find((y) => y.uid === uid), f = x && x.file && path.join(stShortsDir(g), x.file);
@@ -2702,7 +2751,7 @@ H('st:short-youtube', (g, edit, uid) => {
   return stTask(g, 'shorts', async (r) => {
     await stRenderShorts(g, r, [uid]);   // змінили краї чи назву - спершу оновлюємо файл
     const j = stShorts(g), x = j.items.find((y) => y.uid === uid); if (!x || !x.file) return { ok: false };
-    await toYouTube(path.join(stShortsDir(g), x.file), clips.fullDescription(x));
+    await toYouTube(path.join(stShortsDir(g), x.file), x.description);
     x.went = Date.now(); stSaveShorts(g, j);
   });
 });

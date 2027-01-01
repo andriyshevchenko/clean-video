@@ -77,6 +77,12 @@ function chanAudioArgs(t, s, ctx, url, dir, skip) {
   return a.concat(['--no-simulate', '--no-quiet', '-O', 'before_dl:' + meta, '-O', 'after_move:CVFILE\t%(filepath)s', '--', url]);
 }
 
+// звук для Short: лише доріжка, не трансляція і не довше 2 годин (тоді файла просто не буде)
+function soundArgs(t, s, ctx, url, dir) {
+  return baseArgs(t, s, ctx).concat(['-I', '1', '-f', 'ba[ext=m4a]/ba/b', '-o', path.join(dir, 'audio.%(ext)s'), '--match-filter', 'live_status!=?is_live & live_status!=?is_upcoming & duration<?7200',
+    '--no-simulate', '--no-quiet', '-O', 'before_dl:CVSOUND\t%(title)s', '-O', 'after_move:CVFILE\t%(filepath)s', '--', url]);
+}
+
 function loginArgs(t, s, ctx) {
   return baseArgs(t, s, ctx).concat(['--flat-playlist', '-I', '1', '--print', 'id', ':ytsubs']);
 }
@@ -128,4 +134,4 @@ async function netDiag(lines) {
   return out;
 }
 
-module.exports = { downloadArgs, checkArgs, loginArgs, chanListArgs, chanAudioArgs, playlistArgs, probeArgs, feedArgs, baseArgs, parseProgress, explain, netDiag };
+module.exports = { downloadArgs, checkArgs, loginArgs, chanListArgs, chanAudioArgs, soundArgs, playlistArgs, probeArgs, feedArgs, baseArgs, parseProgress, explain, netDiag };

@@ -27,8 +27,35 @@ const h = (k, a, b, x = {}) => ({ hid: 'v1#' + k, video: 'v1', start_ms: a, end_
   const e = C.applyEdits(picks, [{ uid: picks[0].uid, start_ms: -5, end_ms: 9e9, title: ' ', description: 'a<b', tags: 'один, два', layout: 'хто', caption: null }, { uid: 'чужий' }, null], new Map([['v1', 600000]]));
   assert.deepStrictEqual([e[0].start_ms, e[0].end_ms, e[0].title, e[0].description, e[0].tags, e[0].layout, e[0].caption], [0, 180000, 'Назва b', 'ab', '#один #два', 'mid', 'Чи <виживу>?']);
   assert.strictEqual(e[1], picks[1]);
-  assert.strictEqual(C.fullDescription(e[0]), 'ab\n\n#один #два');
+  assert.strictEqual(C.fullTitle(e[0]), 'Назва b #один #два');
   assert.deepStrictEqual(['Чи: виживу? "Так" #1...', 'con', '  ', 'a/b\\c'].map(C.fileName), ["Чи виживу 'Так' #1", 'Short con', 'Short', 'a b c']);
+
+  // назва для YouTube: хештеги в кінці, не довше 100; гра дописується раз
+  const Y = require('../app/ui/ytitle.js'), GT = 'S.T.A.L.K.E.R DEAD AIR';
+  assert.deepStrictEqual(Y.full('ПСИХ С НОЖОМ | ' + GT, '#stalker  gaming'), { text: 'ПСИХ С НОЖОМ | ' + GT + ' #stalker #gaming', left: [] });
+  assert.deepStrictEqual(Y.full('я'.repeat(90) + ' #a', '#a #stalker #b'), { text: 'я'.repeat(90) + ' #a #b', left: ['#stalker'] });
+  assert.deepStrictEqual([Y.withTail('Два пса', GT), Y.withTail('ЧУТЬ НЕ СДОХ В S.T.A.L.K.E.R. Dead Air ОДНА ЖИЗНЬ', GT), Y.withTail('x', ''), Y.withTail('я'.repeat(90), GT).length], ['Два пса | ' + GT, 'ЧУТЬ НЕ СДОХ В S.T.A.L.K.E.R. Dead Air ОДНА ЖИЗНЬ', 'x', 90]);
+  assert.deepStrictEqual([Y.split('А | Б | В'), Y.split('| x'), Y.split('a|b')], [{ base: 'А | Б', tail: 'В' }, { base: '| x', tail: '' }, { base: 'a', tail: 'b' }]);
+  assert.strictEqual(C.fileName('Псих | ' + GT + ' #a'), 'Псих ｜ ' + GT + ' #a');
+  // три варіанти від моделі; правки автора - приклади на потім
+  const v3 = C.cleanPicks({ shorts: [{ id: 'V1H2', titles: ['Один нож #shorts', 'ПСИХ', 'ПСИХ', null, 'x'], title: 'старе' }] }, ix, dur, [], 1, 'mid', new Map(), GT)[0];
+  assert.deepStrictEqual([v3.title, v3.draft, v3.alts], ['Один нож | ' + GT, 'Один нож', ['Один нож | ' + GT, 'ПСИХ | ' + GT, 'x | ' + GT]]);
+  const ttl = (x, title) => C.applyEdits([x], [{ uid: x.uid, title }], new Map())[0], mine = ttl(v3, 'ПСИХ С НОЖОМ | STALKER');
+  assert(mine.titled > 0 && !ttl(v3, v3.title).titled && C.applyEdits([mine], [{ uid: mine.uid, tags: '#a' }], new Map())[0].titled === mine.titled);
+  const TS = C.titleStyle, tail = (g) => TS([], g).tail, it = (uid, title, x = {}) => ({ uid, title, titled: Number(uid), ...x });
+  assert.deepStrictEqual(['S.T.A.L.K.E.R.: Call of Pripyat — Dead Air', 'S.T.A.L.K.E.R. Dead Air (мод)', 'S.T.A.L.K.E.R.: Dead Air — мод на хардкор', 'Fallout: New Vegas', 'Metro — Exodus', 'STALKER 2', '', 'я'.repeat(60)].map(tail), [GT, GT, GT, 'FALLOUT NEW VEGAS', 'METRO EXODUS', 'STALKER 2', '', '']);
+  assert.deepStrictEqual(TS([mine, v3], 'S.T.A.L.K.E.R. Dead Air, мод', [mine]), { tail: 'STALKER', edits: [['Один нож', 'ПСИХ С НОЖОМ', false]] });
+  // з іншої саги - лише якщо гра точно та сама; «| ЧАСТЬ 2» не приписка; двічі прибрав - не дописуємо; смайлик не збігається з усім
+  const A1 = it('1', 'A | ' + GT), P = it('2', 'B | ЧАСТЬ 2'), no = [it('3', 'B'), it('4', 'C')], twice = [it('5', 'B | ОДНА ЖИЗНЬ'), it('6', 'C | ОДНА ЖИЗНЬ')];
+  assert.deepStrictEqual([TS([A1], 'S.T.A.L.K.E.R.: Anomaly').tail, TS([A1], 'S.T.A.L.K.E.R.: Dead Air').tail, TS([A1, P], 'S.T.A.L.K.E.R.: Dead Air', [A1, P]).tail, TS(no, 'Metro', no).tail, TS([no[0]], 'Metro', [no[0]]).tail, TS(twice, 'Metro', twice).tail, TS([it('7', 'x | 🔥')], 'Metro').tail], ['S.T.A.L.K.E.R ANOMALY', GT, GT, '', 'METRO', 'ОДНА ЖИЗНЬ', 'METRO']);
+  // хештеги й приписка самої моделі - не правки; вибраний варіант моделі позначено
+  assert.deepStrictEqual(TS([it('1', 'Чуть не сдох #stalker', { draft: 'Чуть не сдох' }), it('2', 'ПСИХ', { draft: 'ПСИХ | STALKER' }), it('3', 'ЧУТЬ | STALKER', { draft: 'сухо', alts: ['сухо', 'ЧУТЬ'] })], 'STALKER').edits, [['сухо', 'ЧУТЬ', true]]);
+  // відповіді, що майже правильні
+  const names = (x) => { const r = C.cleanPicks({ shorts: [{ id: 'V1H2', ...x }] }, ix, dur, [], 1, 'mid'); return r && r[0].alts; };
+  assert.deepStrictEqual([names({ titles: 'А' }), names({ titles: [], title: 'Б' }), names({ titles: [{ title: 'В' }, { x: 1 }, 5] }), names({ title: 'ОДИН < ДВА' }), names({ titles: [] })], [['А'], ['Б'], ['В'], ['ОДИН ДВА'], null]);
+  // картка, буфер і файл бачать ті самі хештеги
+  for (const [a, b] of [['#stalker #rpg gaming', '#stalker #rpg #gaming'], ['#dead air', '#dead #air'], ['#a#b, в', '#a #b #в'], ['#dead-air', '#deadair']]) assert.deepStrictEqual([C.cleanTags(a), Y.full('x', a).text, Y.full('x', C.cleanTags(a)).text], [b, 'x ' + b, 'x ' + b]);
+  assert.strictEqual(C.applyEdits([mine], [{ uid: mine.uid, title: 'x', mine: 'Моя <b> назва' }], new Map())[0].mine, 'Моя b назва');
 
   // збірка: три види кадру, без звуку, 4:3; розмір і довжина точні
   const A = path.join(TMP, "а'б.mp4"), B = path.join(TMP, 'b.mkv'), out = path.join(TMP, 'Shorts');
@@ -57,6 +84,35 @@ const h = (k, a, b, x = {}) => ({ hid: 'v1#' + k, video: 'v1', start_ms: a, end_
   await assert.rejects(C.render(ro, { ...items[0], caption: 'x' }, '/немає.mp4'), /Не знайдено/);
   fs.rmSync(path.join(out, 'Тихий.mp4')); assert.strictEqual((await C.render(ro, mk({ title: 'Тихий' }), A, [quiet])).file, 'Тихий (2).mp4');
 
+  {
+  // пісня у Short: копія поруч із сагою, звідки почати, що гучніше; гра - тон 300 Гц, пісня - 2000 Гц після 5 с тиші
+  const G = path.join(TMP, 'гра.mp4'), song = path.join(TMP, "пі'сня.wav"), so = { ...ro, dir: path.join(TMP, 'snd'), out: path.join(TMP, 'snd', 'Shorts') };
+  execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=640x360:r=30:d=12', '-f', 'lavfi', '-i', 'sine=300:d=12', '-c:v', 'libx264', '-preset', 'ultrafast', '-c:a', 'aac', '-shortest', G]);
+  execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'sine=2000:d=12', '-af', 'volume=enable=lt(t\\,5):volume=0,volume=-20dB', song]);
+  const snd = await C.addSound(so, song, 'Пісня');
+  assert(snd.from_ms === 0 && snd.mix === 75 && Math.abs(snd.dur_ms - 12000) < 100 && /^[0-9a-f]{16}\.m4a$/.test(snd.file), JSON.stringify(snd));
+  assert.strictEqual((await C.addSound(so, song, 'x')).file, snd.file, 'the same song is stored once');
+  await assert.rejects(C.addSound(so, B, 'x'), /немає звуку/);
+  const level = (f, hz, at, d) => Number(/mean_volume: (-?[\d.]+)/.exec(require('child_process').spawnSync('ffmpeg', ['-hide_banner', '-nostats', '-ss', String(at), '-t', String(d), '-i', f, '-af', `bandpass=f=${hz}:w=100,bandpass=f=${hz}:w=100,volumedetect`, '-f', 'null', '-']).stderr.toString())[1]);
+  const mix = async (sound, x = {}, src = G) => { const it = mk({ title: 'З піснею', caption: '', start_ms: 1000, end_ms: 7000, ...x, sound }), r = await C.render(so, it, src, []); return [path.join(so.out, r.file), { ...it, ...r }]; };
+  // різниця 7.7 дБ на слух; LUFS рахує 2000 Гц гучнішим за 300 Гц на ~3.5 дБ, тож за рівнем це ~4 дБ
+  let [f] = await mix({ ...snd, from_ms: 5000 }); let gm = level(f, 300, 1, 3), sg = level(f, 2000, 1, 3);
+  assert(sg - gm > 2.5 && sg - gm < 6, 'the song is in front, the game is still heard: ' + [gm, sg]);
+  assert(Math.abs(Number(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', f])) - 6) < 0.1);
+  assert(level(f, 2000, 5.8, 0.15) < sg - 8, 'the song fades out');
+  [f] = await mix({ ...snd, from_ms: 5000, mix: 20 }); assert(level(f, 300, 1, 3) - level(f, 2000, 1, 3) > 5, 'the game is in front');
+  [f] = await mix({ ...snd, from_ms: 3000 }); assert(level(f, 2000, 0.3, 1) < -50 && level(f, 2000, 2.5, 2) > -30, 'starts from the chosen place');
+  [f] = await mix({ ...snd, from_ms: 9000 }); assert(level(f, 2000, 0.5, 1) > -30 && level(f, 2000, 3.5, 2) < -50 && level(f, 300, 3.5, 2) > -35, 'the song is shorter than the Short');
+  const [f2, it2] = await mix({ ...snd, from_ms: 5000 }, { start_ms: 0, end_ms: 4000 }, B); assert(level(f2, 2000, 1, 2) > -30, 'a recording without sound');
+  // готовий файл старіє від зміни звуку, а Shorts без звуку - як і раніше
+  assert(C.isFresh(it2, B, so.out) && !C.isFresh({ ...it2, sound: { ...it2.sound, mix: 50 } }, B, so.out) && !C.isFresh({ ...it2, sound: undefined }, B, so.out));
+  const ed = (y) => C.applyEdits([{ ...items[0], uid: 'u', sound: snd }], [{ uid: 'u', sound: y }], new Map())[0].sound;
+  assert.deepStrictEqual([ed({ file: snd.file, from_ms: 9e9, mix: 400 }), ed(null), ed({ file: '../../x', from_ms: 1, mix: 1 })].map((z) => [z.file, z.from_ms, z.mix]), [[snd.file, snd.dur_ms - 1000, 100], [snd.file, 0, 75], [snd.file, 0, 75]]);
+  C.pruneSounds(so.dir, [{ sound: snd }]); assert(fs.existsSync(path.join(C.soundDir(so.dir), snd.file)));
+  C.pruneSounds(so.dir, [{}]); assert.deepStrictEqual(fs.readdirSync(C.soundDir(so.dir)), []);
+  await assert.rejects(mix({ ...snd, from_ms: 1 }), /Не знайдено звук/);
+  }
+
   // вибір через модель: текст від сервісу; уже зроблені моменти в запит не йдуть
   let sent = '';
   const srv = http.createServer((q, r) => { let b = ''; q.on('data', (c) => (b += c)); q.on('end', () => { sent = b; r.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ shorts: [{ id: 'V1H1', title: 'Т' }] }) } }], usage: { cost: 0.1 } })); }); });
@@ -68,6 +124,7 @@ const h = (k, a, b, x = {}) => ({ hid: 'v1#' + k, video: 'v1', start_ms: a, end_
   // момент вибрав користувач: лише він у запиті, і Short саме з нього, хоч би який номер назвала модель
   const hx = st.digests[0].highlights[1], w = await C.one(o, st, hx.hid, {});
   assert(w.item.hid === hx.hid && w.item.title === 'Т' && /V1H2 \(/.test(sent) && !/V1H1 \(/.test(sent), JSON.stringify(w.item));
+  const w2 = await C.one(o, st, hx.hid, { style: { tail: 'ГРА', edits: [['сухо', 'ЖИВО']] } }); assert(w2.item.title === 'Т | ГРА' && /сухо\\" -> rewrote as \\"ЖИВО/.test(sent.replace(/\\+/g, '\\')), sent.slice(-900));
   sent = ''; await assert.rejects(C.one(o, st, hx.hid, { skip: new Map([[hx.video, [[0, 9e9]]]]) }), /технічний/); assert.strictEqual(sent, '');
   srv.close();
 

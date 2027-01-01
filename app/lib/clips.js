@@ -3,11 +3,14 @@
 // Як і в ролику, моменти - лише з журналів: модель називає номер (V1H3), а не час.
 const fs = require('fs');
 const os = require('os');
+const crypto = require('crypto');
 const path = require('path');
 const { run } = require('./proc');
 const ai = require('./ai');
 const story = require('./story');
 const tech = require('./tech');
+const { t: tr } = require('../ui/i18n');
+const ytitle = require('../ui/ytitle');
 const { str, text, clamp, sha, uid, langName, metered, zero, assText, assTime } = story._;
 
 const RENDER_V = 1, W = 1080, H = 1920;
@@ -20,40 +23,59 @@ function pickPrompt(lang, game, count) {
   return [
     `You make YouTube Shorts from a gameplay playthrough${game ? ' of ' + game : ''} (the player tries to finish without dying). From the list of moments choose the ${count} best for separate Shorts, strongest first.`,
     'A good Short works alone, for a person who never saw this playthrough: something is at stake or surprising in the first seconds, and there is a clear outcome. Skip moments that need the previous story to be understood. Take different kinds of moments.',
-    'Use only facts from the list. The title must be honest: promise only what is really in the clip.',
+    'Use only facts from the list. The titles must be honest: promise only what is really in the clip.',
     `Write all texts in ${langName(lang)}. Keep names from the game.`,
     'Answer with JSON only:',
-    '{"shorts":[{"id":"V1H3","seconds":25,"hook":"","title":"","description":"","hashtags":["#gaming"]}]}',
+    '{"shorts":[{"id":"V1H3","seconds":25,"hook":"","titles":["","",""],"description":"","hashtags":["#gaming"]}]}',
     '- id: a moment id from the list, each only once.',
     '- seconds: 12-55. Usually 15-35: only as long as it stays interesting.',
     '- hook: text on the screen during the clip, up to 40 characters. It makes people stay: a question, a stake, a situation. Not a retelling of the end.',
-    '- title: up to 70 characters, catchy and specific, without hashtags.',
+    '- titles: three different titles for the same clip, the strongest first, each up to 45 characters. Write them the way a YouTuber shouts about it to a friend, not the way an editor sums it up:',
+    '  one - what it felt like, short and emotional, in the first person (in the manner of «ЧУТЬ НЕ СДОХ»); one - the hero or the situation as one striking image (in the manner of «ПСИХ С НОЖОМ»); one - calm, two or three very short sentences (in the manner of «Одна жизнь. Монтировка. Два пса»).',
+    '  The examples show only the manner: never reuse their words unless the clip is really about that. Capitals are welcome in the first two. Do not retell the clip and do not list what was in it («one knife and two jerboas» is a bad title). No hashtags and no name of the game: the program adds them itself.',
     '- description: 1-3 sentences: what happens, the game and that this is a no-death run.',
-    '- hashtags: 3-5, the most specific first: the game (its common name), the genre, the kind of moment.',
+    '- hashtags: 2-4 short ones, the most important first: the game (its common name), the genre, the kind of moment. They go to the end of the title, where there is little room.',
   ].join('\n');
 }
 
 // YouTube не приймає < і > у назві та описі
 const plain = (s) => s.replace(/[<>]/g, '');
-const cleanTitle = (s) => plain(str(s, 100));
-// «stalker anomaly», ["#stalker", "gaming"] -> «#stalkeranomaly», «#stalker #gaming»
-function cleanTags(x) {
-  const list = Array.isArray(x) ? x : /#/.test(String(x || '')) ? String(x).split('#') : String(x || '').split(/[\s,]+/);
-  const out = [];
-  for (const t of list) {
-    const w = String(t == null ? '' : t).normalize('NFC').replace(/[^\p{L}\p{M}\p{N}_]/gu, '').slice(0, 40);
-    if (w && !out.some((y) => y.toLowerCase() === w.toLowerCase())) out.push(w);
-  }
-  return out.slice(0, 10).map((w) => '#' + w).join(' ');
+const cleanTitle = (s) => str(plain(String(s == null ? '' : s)), 100);
+const cleanTags = (x) => ytitle.tags(x).join(' ');
+// приписка з грою: «S.T.A.L.K.E.R.: Call of Pripyat — Dead Air (мод)» -> «S.T.A.L.K.E.R DEAD AIR»: серія і те, у що справді грають
+function gameTail(game) {
+  const [a, ...rest] = String(game || '').split(/[,;(\n|]/)[0].split(/\s[-–—]\s/), [series, sub] = a.split(/:\s*/), mod = rest.filter((x) => !/^\s*(мод|mod)(?!\p{L})/iu.test(x)).pop();
+  const nice = (...x) => str(x.filter(Boolean).join(' '), 200).replace(/\.(?=\s|$)/g, '').toUpperCase();
+  return [nice(series, mod || sub), nice(series)].find((x) => x && x.length <= 40) || '';
 }
+const noTags = (s) => String(s || '').replace(/(^|\s)#[^\s#]+/g, ' ').replace(/\s+/g, ' ').trim();
+// Чого вчать правки автора: items - усі Shorts усіх саг, own - цієї саги. tail - як він дописує гру, edits - [чернетка моделі, що стало, чи це вибраний варіант моделі]
+function titleStyle(items, game, own = []) {
+  const base = (t) => ytitle.split(noTags(t)).base, tailOf = (x) => ytitle.split(noTags(x.title)).tail, norm = ytitle.norm;
+  const mine = items.filter((x) => x && x.titled && x.title).sort((a, b) => b.titled - a.titled), edits = [], std = gameTail(game), g = norm(std);
+  for (const x of mine) { const from = base(x.draft), to = base(x.title); if (from && to && norm(to) + to !== norm(from) + from && !edits.some((y) => y[1] === to)) edits.push([from, to, (x.alts || []).some((t) => base(t) === to)]); }
+  // приписка - як він писав у цій сазі: про цю гру або щось постійне (двічі). «| ЧАСТЬ 2» в одній назві - не приписка. В інших сагах гра інша
+  const ids = new Set(own.map((x) => x.uid)), here = mine.filter((x) => ids.has(x.uid)), words = std.split(' ').map(norm).filter((w) => w.length > 2);
+  const about = (t) => words.some((w) => norm(t).includes(w)), same = (t) => here.filter((x) => norm(tailOf(x)) === norm(t)).length > 1;
+  if (here.length > 1 && here.slice(0, 2).every((x) => !tailOf(x) && !about(x.title))) return { tail: '', edits: edits.slice(0, 12) };   // двічі прибрав - більше не дописуємо
+  const last = here.map(tailOf).find((t) => norm(t) && (about(t) || same(t))) || mine.map(tailOf).find((t) => g && norm(t) === g);
+  return { tail: last || std, edits: edits.slice(0, 12) };
+}
+const styleText = (s) => (s && s.edits && s.edits.length ? 'What the author did with your earlier titles. Learn the manner and write the new ones so that there is nothing to rewrite; do not reuse the words:\n' + s.edits.map(([a, b, picked]) => `${JSON.stringify(a)} -> ${picked ? 'preferred your other option ' : 'rewrote as '}${JSON.stringify(b)}`).join('\n') : '');
 // той самий момент: перекриваються щонайменше наполовину. Номер моменту не годиться: з іншим журналом він означає інше
 const overlap = (h, x) => { const a = x.at_ms || [x.start_ms, x.end_ms], c = Math.min(h.end_ms, a[1]) - Math.max(h.start_ms, a[0]); return h.video === x.video && c > 0 && c * 2 >= Math.min(h.end_ms - h.start_ms, a[1] - a[0]); };
 const wasUsed = (h, used) => used.some((x) => overlap(h, x));
-function cleanPicks(j, ix, durations, used, count, layout, skip = new Map()) {
+// модель інколи дає один рядок замість списку, обʼєкти чи старе поле title
+function titlesOf(x) {
+  const clean = (l) => [...new Set([].concat(l == null ? [] : l).map((t) => (t && typeof t === 'object' ? t.title || t.text : t)).filter((t) => typeof t === 'string').map((t) => cleanTitle(noTags(t))).filter(Boolean))].slice(0, 3);
+  const l = clean(x.titles); return l.length ? l : clean(x.title);
+}
+function cleanPicks(j, ix, durations, used, count, layout, skip = new Map(), tail = '') {
   const out = [], seen = new Set();
   for (const x of j && Array.isArray(j.shorts) ? j.shorts : []) {
     const h = x && ix.h.get(String(x.id || '').trim());
-    if (!h || seen.has(h.hid) || wasUsed(h, used) || !cleanTitle(x.title)) continue;
+    if (!h || seen.has(h.hid) || wasUsed(h, used)) continue;
+    const titles = titlesOf(x); if (!titles.length) continue;
     seen.add(h.hid);
     const dur = durations.get(h.video) || Infinity;
     // дивитись і різати можна трохи ширше за сам момент
@@ -63,13 +85,13 @@ function cleanPicks(j, ix, durations, used, count, layout, skip = new Map()) {
     const clear = tech.avoid(a, b, skip.get(h.video), MIN); if (!clear) continue;
     [a, b] = clear;
     out.push({ uid: uid(), type: 'clip', hid: h.hid, video: h.video, start_ms: Math.round(a), end_ms: Math.round(b), from_ms: wide.start_ms, to_ms: wide.end_ms, at_ms: [h.start_ms, h.end_ms], frame: h.frame, name: h.title, why: h.why, kind: h.kind, score: h.score,
-      caption: str(x.hook, 60), title: cleanTitle(x.title), description: plain(text(x.description, 1500)), tags: cleanTags(x.hashtags), layout, keepCaption: true, at: Date.now() });
+      caption: str(x.hook, 60), title: ytitle.withTail(titles[0], tail), draft: titles[0], alts: titles.map((t) => ytitle.withTail(t, tail)), description: plain(text(x.description, 1500)), tags: cleanTags(x.hashtags), layout, keepCaption: true, at: Date.now() });
     if (out.length >= count) break;
   }
   return out.length ? out : null;
 }
 // used - Shorts, які вже є: з тих самих моментів вдруге не робимо
-async function pick(o, st, used, { count = 5, wish = '', layout = 'mid', skip } = {}) {
+async function pick(o, st, used, { count = 5, wish = '', layout = 'mid', skip, style = {} } = {}) {
   const ix = story.index(st.digests), usage = zero(), oo = metered(o, usage), top = new Set(st.overall.top);
   const all = [...ix.h].filter(([, h]) => !wasUsed(h, used));
   if (!ix.h.size) throw new Error('У хроніці немає моментів для Shorts. Додайте більше відео й оновіть хроніку.');
@@ -77,21 +99,21 @@ async function pick(o, st, used, { count = 5, wish = '', layout = 'mid', skip } 
   const rank = ([, h]) => h.score + (top.has(h.hid) ? 3 : 0);
   const best = new Set([...all].sort((a, b) => rank(b) - rank(a)).slice(0, MAX_LIST).map(([k]) => k));
   const lines = all.filter(([k]) => best.has(k)).map(([k, h]) => `${k} (${Math.round((h.end_ms - h.start_ms) / 1000)} s, ${h.kind}, score ${h.score}${top.has(h.hid) ? ', one of the best' : ''}) ${h.title}: ${h.why}`);
-  const user = [`Playthrough: ${st.overall.title}. ${st.overall.logline}`, wish && `The author's wishes (most important): ${text(wish, 1500)}`, 'Moments:\n' + lines.join('\n')].filter(Boolean).join('\n\n');
+  const user = [`Playthrough: ${st.overall.title}. ${st.overall.logline}`, styleText(style), wish && `The author's wishes (most important): ${text(wish, 1500)}`, 'Moments:\n' + lines.join('\n')].filter(Boolean).join('\n\n');
   const durations = new Map(st.digests.map((d) => [d.id, d.duration_ms]));
-  const items = await ai.askJson(oo, [{ role: 'system', content: pickPrompt(o.lang, o.game, count) }, { role: 'user', content: user }], { maxTokens: 12000, check: (j) => cleanPicks(j, ix, durations, used, count, layout, skip) });
+  const items = await ai.askJson(oo, [{ role: 'system', content: pickPrompt(o.lang, o.game, count) }, { role: 'user', content: user }], { maxTokens: 12000, check: (j) => cleanPicks(j, ix, durations, used, count, layout, skip, style.tail) });
   return { items, usage };
 }
 
 // Short з моменту, який вибрав користувач: модель пише лише тексти й довжину
-async function one(o, st, hid, { layout = 'mid', skip } = {}) {
+async function one(o, st, hid, { layout = 'mid', skip, style = {} } = {}) {
   const ix = story.index(st.digests), found = [...ix.h].find(([, h]) => h.hid === hid);
   if (!found) throw new Error('Цього моменту вже немає в хроніці. Відкрийте сагу ще раз.');
   const [k, h] = found, usage = zero(), oo = metered(o, usage), durations = new Map(st.digests.map((d) => [d.id, d.duration_ms])), d = st.digests.find((x) => x.id === h.video);
-  const probe = (j) => cleanPicks({ shorts: (j && Array.isArray(j.shorts) ? j.shorts : []).slice(0, 1).map((x) => ({ ...x, id: k })) }, ix, durations, [], 1, layout, skip);
+  const probe = (j) => cleanPicks({ shorts: (j && Array.isArray(j.shorts) ? j.shorts : []).slice(0, 1).map((x) => ({ ...x, id: k })) }, ix, durations, [], 1, layout, skip, style.tail);
   if (!probe({ shorts: [{ id: k, title: 'x' }] })) throw new Error('Цей момент позначено як технічний, Short з нього не зробити.');   // до запиту: даремно не платимо
   const near = (d.chapters || []).filter((c) => c.start_ms < h.end_ms && c.end_ms > h.start_ms).map((c) => `[${c.location}] ${c.title}: ${c.summary}`).join('\n');
-  const user = [`Playthrough: ${st.overall.title}. ${st.overall.logline}`, near && 'What was going on:\n' + near, `Moments:\n${k} (${Math.round((h.end_ms - h.start_ms) / 1000)} s, ${h.kind}) ${h.title}: ${h.why}`].filter(Boolean).join('\n\n');
+  const user = [`Playthrough: ${st.overall.title}. ${st.overall.logline}`, near && 'What was going on:\n' + near, styleText(style), `Moments:\n${k} (${Math.round((h.end_ms - h.start_ms) / 1000)} s, ${h.kind}) ${h.title}: ${h.why}`].filter(Boolean).join('\n\n');
   const items = await ai.askJson(oo, [{ role: 'system', content: pickPrompt(o.lang, o.game, 1) + '\nThe author has already chosen the moment: the list has only one. Always return it.' }, { role: 'user', content: user }], { maxTokens: 6000, check: probe });
   return { item: items[0], usage };
 }
@@ -104,20 +126,20 @@ function applyEdits(items, edits, durations) {
     if (!y) return x;
     const dur = durations.get(x.video) || Infinity, n = (v, d) => (Number.isFinite(Number(v)) && v != null ? Math.round(Number(v)) : d);
     const s = clamp(n(y.start_ms, x.start_ms), 0, Math.max(0, dur - MIN)), e = clamp(n(y.end_ms, x.end_ms), s + MIN, Math.min(dur, s + MAX));
-    const has = (k) => typeof y[k] === 'string';
+    const has = (k) => typeof y[k] === 'string', title = (has('title') && cleanTitle(y.title)) || x.title;
     return { ...x, start_ms: s, end_ms: Math.max(e, s + 1000), caption: has('caption') ? str(y.caption, 60) : x.caption,
-      title: has('title') ? cleanTitle(y.title) || x.title : x.title, description: has('description') ? plain(text(y.description, 4000)) : x.description, tags: has('tags') ? cleanTags(y.tags) : x.tags,
-      layout: LAYOUTS.includes(y.layout) ? y.layout : x.layout };
+      title, ...(title !== x.title ? { titled: Date.now() } : {}), ...(has('mine') && cleanTitle(y.mine) ? { mine: cleanTitle(y.mine) } : {}), description: has('description') ? plain(text(y.description, 4000)) : x.description, tags: has('tags') ? cleanTags(y.tags) : x.tags,
+      layout: LAYOUTS.includes(y.layout) ? y.layout : x.layout, ...(x.sound && y.sound && y.sound.file === x.sound.file ? { sound: cleanSound(x.sound, y.sound) } : {}) };
   });
 }
-// опис, як він іде на YouTube: перші хештеги з опису YouTube показує над назвою
-const fullDescription = (x) => [x.description, x.tags].filter(Boolean).join('\n\n');
+// назва, як вона йде на YouTube: з хештегами в кінці
+const fullTitle = (x) => ytitle.full(x.title, x.tags).text;
 
 // ---------------------------------------------------------------- збірка
 // YouTube бере назву відео з імені файла, тож файл називаємо так само (без символів, яких Windows не дозволяє)
 function fileName(title) {
-  let s = String(title || '').replace(/["“”„]/g, "'").replace(/[<>:/\\|?*\x00-\x1f]/g, ' ').replace(/\s+/g, ' ').trim();
-  s = [...s].slice(0, 90).join('').replace(/[. ]+$/, '');
+  let s = String(title || '').replace(/["“”„]/g, "'").replace(/\|/g, '｜').replace(/[<>:/\\?*\x00-\x1f]/g, ' ').replace(/\s+/g, ' ').trim();
+  s = [...s].slice(0, 100).join('').replace(/[. ]+$/, '');
   if (!s || /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(s)) s = ('Short ' + s).trim();
   return s;
 }
@@ -125,8 +147,15 @@ function freeName(dir, title, own, taken) {   // taken - назви інших S
   const base = fileName(title), busy = new Set([...taken].map((x) => x.toLowerCase()));
   for (let i = 1; ; i++) { const f = base + (i > 1 ? ` (${i})` : '') + '.mp4'; if ((own && f.toLowerCase() === own.toLowerCase()) || (!busy.has(f.toLowerCase()) && !fs.existsSync(path.join(dir, f)))) return f; }
 }
+// чужий звук у Short (пісня): файл лежить поруч із сагою під іменем зі свого вмісту; mix: 0 - лише гра, 100 - лише пісня
+const MIX = 75;
+const cleanSound = (s, y = {}) => {
+  const n = (v, d) => (Number.isFinite(Number(v)) && v != null && v !== '' ? Number(v) : d);
+  return { ...s, from_ms: Math.round(clamp(n(y.from_ms, s.from_ms || 0), 0, Math.max(0, s.dur_ms - 1000))), mix: Math.round(clamp(n(y.mix, s.mix == null ? MIX : s.mix), 0, 100)) };
+};
+const soundDir = (dir) => path.join(dir, '.state', 'sounds');
 const keyOf = (x, src) => { let st = null; try { st = fs.statSync(src); } catch { }   // оригінал прибрали - звіряємо з його запамʼятаним розміром
-  return sha([RENDER_V, x.layout, x.video, st ? st.size : x.src_size || null, x.start_ms, x.end_ms, x.caption]); };
+  return sha([RENDER_V, x.layout, x.video, st ? st.size : x.src_size || null, x.start_ms, x.end_ms, x.caption, ...(x.sound ? [[x.sound.file, x.sound.from_ms, x.sound.mix]] : [])]); };
 // чи готовий файл відповідає тому, що зараз на картці
 const isFresh = (x, src, dir) => !!(x.file && x.key === keyOf(x, src) && fs.existsSync(path.join(dir, x.file)));
 
@@ -154,12 +183,58 @@ function graph(layout, fps, ass) {
   return `${src},split[a][b];[a]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,gblur=sigma=9,scale=${W}:${H},eq=brightness=-0.16:saturation=0.85[bg];[b]${front}[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1,format=yuv420p${ass}[v]`;
 }
 
+const ffRun = async (o, args, cwd, onSec) => {
+  if (o.signal && o.signal.aborted) throw new ai.Stop('stopped');
+  const r = run(o.ffmpeg, ['-hide_banner', '-nostdin', '-y', ...args], { cwd, onLine: (l) => { const m = onSec && /time=(\d+):(\d+):([\d.]+)/.exec(l); if (m) onSec(Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3])); } });
+  try { os.setPriority(r.child.pid, os.constants.priority.PRIORITY_BELOW_NORMAL); } catch { }
+  o.register && o.register(r.child);
+  const res = await r.done;
+  if (o.signal && o.signal.aborted) throw new ai.Stop('stopped');
+  return res;
+};
+// Бере звук з будь-якого файлу (пісня чи відео) -> { file, name, dur_ms, from_ms, mix }. Власна копія: оригінал можна прибрати, а грає вона в будь-якому вікні
+const SOUND_MAX = 2 * 3600;
+async function addSound(o, src, name) {
+  const dir = soundDir(o.dir), part = path.join(dir, uid() + '.part.m4a');
+  fs.mkdirSync(dir, { recursive: true });
+  try {
+    const p = await run(o.ffprobe, ['-v', 'error', '-select_streams', 'a:0', '-show_entries', 'stream=codec_type:format=duration', '-of', 'json', src]).done;
+    let j = null; try { j = JSON.parse(p.lines.join('\n')); } catch { }
+    if (!j || !(j.streams || []).length) throw new Error(tr('У цьому файлі немає звуку.'));
+    const total = Math.min(SOUND_MAX, Number(j.format && j.format.duration) || 0);
+    const res = await ffRun(o, ['-i', src, '-map', '0:a:0', '-vn', '-sn', '-dn', '-map_metadata', '-1', '-t', String(SOUND_MAX), '-c:a', 'aac', '-b:a', '192k', '-ar', '48000', '-ac', '2', '-movflags', '+faststart', part], dir, (t) => o.onProgress && total && o.onProgress(Math.min(1, t / total)));
+    if (res.code !== 0) throw new Error('ffmpeg: ' + res.lines.slice(-3).join(' | '));
+    const q = await run(o.ffprobe, ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', part]).done, dur = Math.round(Number(q.lines[0]) * 1000);
+    if (!(dur >= 1000)) throw new Error(tr('Звук коротший за секунду.'));
+    const h = crypto.createHash('sha1'); for await (const b of fs.createReadStream(part)) h.update(b);
+    const file = h.digest('hex').slice(0, 16) + '.m4a', to = path.join(dir, file);
+    if (!fs.existsSync(to)) fs.renameSync(part, to);
+    return cleanSound({ file, name: str(name, 120) || 'audio', dur_ms: dur, from_ms: 0, mix: MIX });
+  } finally { try { fs.rmSync(part, { force: true }); } catch { } }
+}
+// звук, який більше не потрібен жодному Short
+function pruneSounds(dir, items) {
+  const keep = new Set(items.map((x) => x.sound && x.sound.file).filter(Boolean));
+  let l = []; try { l = fs.readdirSync(soundDir(dir)); } catch { }
+  for (const f of l) if (!keep.has(f)) { try { fs.rmSync(path.join(soundDir(dir), f), { force: true }); } catch { } }   // саме грає у вікні - приберемо наступного разу
+}
+// Гра і пісня спершу однакової гучності (-14 LUFS), тоді повзунок: одне тихіше, друге гучніше, разом - так само гучно
+async function soundGraph(o, x, sec, game, idx) {
+  const s = cleanSound(x.sound), file = path.join(soundDir(o.dir), s.file), left = Math.min(sec, (s.dur_ms - s.from_ms) / 1000);
+  if (!fs.existsSync(file)) throw new Error(tr('Не знайдено звук «{n}». Додайте його ще раз.', { n: s.name }));
+  const from = (s.from_ms / 1000).toFixed(3), m = await ffRun(o, ['-ss', from, '-t', left.toFixed(3), '-i', file, '-af', 'ebur128', '-f', 'null', '-'], soundDir(o.dir));
+  const I = Number((m.lines.join('\n').match(/^\s*I:\s+(-?[\d.]+) LUFS/gm) || []).map((l) => /-?[\d.]+/.exec(l)[0]).pop());
+  const a = s.mix / 100 * Math.PI / 2, db = (v) => (v < 0.001 ? '0' : v.toFixed(4)), gain = clamp(-14 - (Number.isFinite(I) ? I : -14), -30, 24), out = Math.min(1.5, left / 3);
+  return { input: ['-ss', from, '-i', file],
+    graph: `;${game},volume=${db(Math.cos(a))}[g];[${idx}:a:0]aresample=48000,aformat=channel_layouts=stereo,volume=${gain.toFixed(2)}dB,volume=${db(Math.sin(a))},afade=t=in:d=0.15,afade=t=out:st=${Math.max(0, left - out).toFixed(3)}:d=${out.toFixed(3)},apad[s];[g][s]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.84:level=0[ao]` };
+}
+
 // Збирає один Short. o: { dir, out, ffmpeg, ffprobe, fonts, signal, register, onProgress(частка) } -> { file, key }
 async function render(o, x, src, others = []) {
   fs.mkdirSync(o.out, { recursive: true });
   const key = keyOf(x, src), taken = new Set(others.map((y) => y.file).filter(Boolean)), own = x.file && !taken.has(x.file) ? x.file : null;
   if (own && isFresh(x, src, o.out)) {   // змінили лише назву - перейменовуємо, не перекодовуємо
-    const want = freeName(o.out, x.title, own, taken);
+    const want = freeName(o.out, fullTitle(x), own, taken);
     if (want !== own) { try { fs.renameSync(path.join(o.out, own), path.join(o.out, want)); return { file: want, key }; } catch { } }   // файл зайнятий (саме заливається) - лишаємо як є
     return { file: own, key };
   }
@@ -169,11 +244,12 @@ async function render(o, x, src, others = []) {
   for (const [name, buf] of o.fonts || []) { const f = path.join(work, 'fonts', name); if (!fs.existsSync(f)) fs.writeFileSync(f, buf); }
   const info = await story.probeSource(o.ffprobe, src), fps = info.fps > 45 ? 60 : 30;
   const n = Math.max(1, Math.round((x.end_ms - x.start_ms) / 1000 * fps)), sec = n / fps, part = key + '.part.mp4', sub = key + '.ass';
-  if (x.caption) fs.writeFileSync(path.join(work, sub), assFile(x, sec * 1000, info));
   // гучність - як радить YouTube (-14 LUFS): записи гри часто тихі
   const af = `aresample=48000:async=1:first_pts=0,loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000,afade=t=in:d=0.08,afade=t=out:st=${Math.max(0, sec - 0.25).toFixed(3)}:d=0.25,apad`;
-  const args = ['-hide_banner', '-nostdin', '-y', '-ss', (x.start_ms / 1000).toFixed(3), '-i', src, ...(info.audio ? [] : ['-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo']),
-    '-filter_complex', graph(x.layout, fps, x.caption ? `,ass=f=${sub}:fontsdir=fonts` : ''), '-map', '[v]', '-map', info.audio ? '0:a:0' : '1:a', ...(info.audio ? ['-af', af] : []),
+  const snd = x.sound ? await soundGraph(o, x, sec, info.audio ? `[0:a:0]${af}` : '[1:a]anull', info.audio ? 1 : 2) : null;
+  if (x.caption) fs.writeFileSync(path.join(work, sub), assFile(x, sec * 1000, info));
+  const args = ['-hide_banner', '-nostdin', '-y', '-ss', (x.start_ms / 1000).toFixed(3), '-i', src, ...(info.audio ? [] : ['-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo']), ...(snd ? snd.input : []),
+    '-filter_complex', graph(x.layout, fps, x.caption ? `,ass=f=${sub}:fontsdir=fonts` : '') + (snd ? snd.graph : ''), '-map', '[v]', '-map', snd ? '[ao]' : info.audio ? '0:a:0' : '1:a', ...(info.audio && !snd ? ['-af', af] : []),
     '-t', sec.toFixed(5), '-frames:v', String(n), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-r', String(fps), '-g', String(fps * 2), '-c:a', 'aac', '-b:a', '192k', '-ar', '48000', '-ac', '2', '-movflags', '+faststart', part];
   try {
     if (o.signal && o.signal.aborted) throw new ai.Stop('stopped');
@@ -184,10 +260,10 @@ async function render(o, x, src, others = []) {
     if (o.signal && o.signal.aborted) throw new ai.Stop('stopped');
     if (res.code !== 0) throw new Error('ffmpeg: ' + res.lines.filter((l) => !/^frame=/.test(l)).slice(-3).join(' | '));
     if (own) { try { fs.rmSync(path.join(o.out, own), { force: true }); } catch { } }   // старий файл зайнятий - новий ляже поруч
-    const file = freeName(o.out, x.title, null, taken);
+    const file = freeName(o.out, fullTitle(x), null, taken);
     fs.renameSync(path.join(work, part), path.join(o.out, file));
     return { file, key, src_size: fs.statSync(src).size };
   } finally { for (const f of [part, sub]) { try { fs.rmSync(path.join(work, f), { force: true }); } catch { } } }
 }
 
-module.exports = { one, pick, applyEdits, render, isFresh, fullDescription, fileName, cleanTags, cleanPicks, LAYOUTS };
+module.exports = { addSound, pruneSounds, soundDir, one, pick, applyEdits, render, isFresh, fullTitle, titleStyle, fileName, cleanTags, cleanPicks, LAYOUTS };
