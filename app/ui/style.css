@@ -10,7 +10,9 @@
   --text: #eeedf6;
   --text-2: #b9b8d3;
   --text-3: #a09fc0;        /* найтихіший текст: 4.5:1 на всіх трьох фонах */
-  --field: #7376a6;         /* рамки полів: 3:1 */
+  --fill: #2a2d4c;          /* поля й другорядні кнопки - заливкою, без рамок */
+  --fill-2: #353961;        /* вони ж під мишею та вибрані */
+  --field: transparent;
   --time: #b4b8ff;          /* час, на який можна клацнути */
   --rail: 212px;
   --amber: #f5b841;
@@ -738,3 +740,21 @@ input[type=checkbox] { accent-color: var(--amber); }
 .sh-full { font-size: 12.5px; line-height: 1.45; color: var(--text-3); overflow-wrap: anywhere; } .sh-full b { color: var(--text-2); font-weight: 600; } .sh-full .bad { color: var(--red); }
 .sh-post { line-height: 1.5; }
 .sh-cap { display: flex; gap: 8px; } .sh-cap input { flex: 1; min-width: 0; } .sh-cap .ghost { flex: none; }
+
+/* ================= без рамок (0.7.42) =================
+   Поле видно за світлішою заливкою, вибране - за ще світлішою, активне - за бурштиновим контуром. Рамок навколо кожного елемента немає.
+   :not(#_) лише піднімає вагу правила над розкиданими вище */
+:is(input:is([type=text], [type=password], [type=search], [type=number], :not([type])), select, textarea):not(#url):not(#_) { background-color: var(--fill); border-color: transparent; }
+:is(input:is([type=text], [type=password], [type=search], [type=number], :not([type])), select, textarea):not(#url):not(#_):hover:not(:focus):not(:disabled) { background-color: var(--fill-2); }
+:is(.ghost, .chip, .way-chip, .ev-tags button, .mom-chips button, .mc-btn, .sh-alts button, .ask-langs button):not(.on, [aria-pressed=true], [aria-checked=true], #_) { background-color: var(--fill); border-color: transparent; }
+:is(.ghost, .chip, .way-chip, .ev-tags button, .mom-chips button, .mc-btn, .sh-alts button, .ask-langs button):not(.on, [aria-pressed=true], [aria-checked=true], #_):hover:not(:disabled) { background-color: var(--fill-2); color: var(--text); }
+.url-row { background: var(--fill); }
+:is(.sh-alts, .ev-tags) button[aria-pressed=true]:not(#_) { background-color: var(--amber-soft); border-color: transparent; color: var(--amber); }
+.st-mom > .sh-it, .st-story > .sh-it { border: 0; background: var(--ink-2); border-radius: 14px; padding: 16px; }
+.sh-snd { border: 0; padding: 0; } .sh-it .st-ib { gap: 12px; }
+.opt { border-color: transparent; background: var(--fill); }
+.job + .job, .rec + .rec { box-shadow: none; }   /* рядки розділяє відстань, а не лінія: зі скругленими кутами вона загиналась */
+select { color-scheme: dark; }
+input[type=range] { appearance: none; height: 20px; background: none; cursor: pointer; }
+input[type=range]::-webkit-slider-runnable-track { height: 6px; border-radius: 3px; background: var(--fill-2); }
+input[type=range]::-webkit-slider-thumb { appearance: none; width: 16px; height: 16px; margin-top: -5px; border-radius: 50%; background: var(--amber); }
