@@ -48,6 +48,8 @@ const h = (k, a, b, x = {}) => ({ hid: 'v1#' + k, video: 'v1', start_ms: a, end_
   // з іншої саги - лише якщо гра точно та сама; «| ЧАСТЬ 2» не приписка; двічі прибрав - не дописуємо; смайлик не збігається з усім
   const A1 = it('1', 'A | ' + GT), P = it('2', 'B | ЧАСТЬ 2'), no = [it('3', 'B'), it('4', 'C')], twice = [it('5', 'B | ОДНА ЖИЗНЬ'), it('6', 'C | ОДНА ЖИЗНЬ')];
   assert.deepStrictEqual([TS([A1], 'S.T.A.L.K.E.R.: Anomaly').tail, TS([A1], 'S.T.A.L.K.E.R.: Dead Air').tail, TS([A1, P], 'S.T.A.L.K.E.R.: Dead Air', [A1, P]).tail, TS(no, 'Metro', no).tail, TS([no[0]], 'Metro', [no[0]]).tail, TS(twice, 'Metro', twice).tail, TS([it('7', 'x | 🔥')], 'Metro').tail], ['S.T.A.L.K.E.R ANOMALY', GT, GT, '', 'METRO', 'ОДНА ЖИЗНЬ', 'METRO']);
+  // жодної вшитої гри: ні в налаштуваннях за замовчуванням, ні в запитах
+  for (const f of ['main.js', 'lib/clips.js', 'lib/story.js', 'lib/ai.js', 'lib/tech.js', 'ui/app.js', 'ui/index.html', 'ui/ytitle.js']) assert(!/s\.?t\.?a\.?l\.?k\.?e\.?r|сталкер|dead air/i.test(fs.readFileSync(path.join(__dirname, '..', 'app', f), 'utf8')), 'a game is hardcoded in ' + f);
   // хештеги й приписка самої моделі - не правки; вибраний варіант моделі позначено
   assert.deepStrictEqual(TS([it('1', 'Чуть не сдох #stalker', { draft: 'Чуть не сдох' }), it('2', 'ПСИХ', { draft: 'ПСИХ | STALKER' }), it('3', 'ЧУТЬ | STALKER', { draft: 'сухо', alts: ['сухо', 'ЧУТЬ'] })], 'STALKER').edits, [['сухо', 'ЧУТЬ', true]]);
   // відповіді, що майже правильні

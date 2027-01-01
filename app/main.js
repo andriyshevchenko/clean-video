@@ -100,7 +100,7 @@ const DEFAULTS = {
   way: '', agyTests: {},   // чим обробляти нові саги: agy | claude | openrouter | server; чи бачить Antigravity відео на цьому компʼютері
   stTextBy: 'service', stClaudeModel: '',   // stTextBy - до 0.7.38: хто пише текст; тепер це частина режиму саги
   evInterval: 2000, evPrefix: 'da', evUpload: true, evRepo: '',   // датасет: «користувач/назва», вводить користувач
-  evGame: 'S.T.A.L.K.E.R.: Call of Pripyat — Dead Air', evLanguage: 'ru',   // «Транскрипти каналу»: останній вибір у формі
+  evGame: '', evLanguage: 'ru',   // «Транскрипти каналу»: останній вибір у формі
   uiLang: '',   // порожньо: за мовою Windows
 };
 let settings = { ...DEFAULTS };

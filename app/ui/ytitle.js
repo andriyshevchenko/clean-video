@@ -4,12 +4,12 @@
   'use strict';
   const MAX = 100;
   const norm = (s) => String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
-  // «Псих з ножем | S.T.A.L.K.E.R» -> назва і приписка
+  // «Назва | Гра» -> назва і приписка
   function split(title) {
     const m = /^(.*\S)\s*[|｜]\s*(\S.*)$/su.exec(String(title || '').trim());
     return m ? { base: m[1], tail: m[2] } : { base: String(title || '').trim(), tail: '' };
   }
-  // Хештеги: у рядку їх ділять пробіли, коми й «#»; у списку від моделі «stalker anomaly» - один хештег
+  // Хештеги: у рядку їх ділять пробіли, коми й «#»; у списку від моделі «open world» - один хештег
   function tags(x) {
     const out = [];
     for (const t of Array.isArray(x) ? x : String(x == null ? '' : x).split(/[\s,#]+/)) {

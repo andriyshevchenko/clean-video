@@ -1081,6 +1081,7 @@
   "Варіанти назви": "Title options",
   "Скопіювати опис": "Copy the description",
   "Опис скопійовано. Перетягніть файл з папки у вікно YouTube.": "Description copied. Drag the file from the folder into the YouTube window.",
+  "Стоятиме в кінці назв Shorts": "Goes at the end of Short titles",
 };
   if (typeof module !== 'undefined' && module.exports) module.exports = D;
   else root.CV_EN = D;

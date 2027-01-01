@@ -31,8 +31,8 @@ function pickPrompt(lang, game, count) {
     '- seconds: 12-55. Usually 15-35: only as long as it stays interesting.',
     '- hook: text on the screen during the clip, up to 40 characters. It makes people stay: a question, a stake, a situation. Not a retelling of the end.',
     '- titles: three different titles for the same clip, the strongest first, each up to 45 characters. Write them the way a YouTuber shouts about it to a friend, not the way an editor sums it up:',
-    '  one - what it felt like, short and emotional, in the first person (in the manner of «ЧУТЬ НЕ СДОХ»); one - the hero or the situation as one striking image (in the manner of «ПСИХ С НОЖОМ»); one - calm, two or three very short sentences (in the manner of «Одна жизнь. Монтировка. Два пса»).',
-    '  The examples show only the manner: never reuse their words unless the clip is really about that. Capitals are welcome in the first two. Do not retell the clip and do not list what was in it («one knife and two jerboas» is a bad title). No hashtags and no name of the game: the program adds them itself.',
+    '  one - what it felt like, short and emotional, in the first person (in the manner of «ЕЛЕ УНЁС НОГИ»); one - the hero or the situation as one striking image (in the manner of «БЕЗУМЕЦ С ЛОПАТОЙ»); one - calm, two or three very short sentences (in the manner of «Последний патрон. Тёмный подвал. Шаги»).',
+    '  The examples are from other games and show only the manner: never reuse their words. Capitals are welcome in the first two. Do not retell the clip and do not list what was in it (a list of objects or enemies is a bad title). No hashtags and no name of the game: the program adds them itself.',
     '- description: 1-3 sentences: what happens, the game and that this is a no-death run.',
     '- hashtags: 2-4 short ones, the most important first: the game (its common name), the genre, the kind of moment. They go to the end of the title, where there is little room.',
   ].join('\n');
@@ -42,7 +42,7 @@ function pickPrompt(lang, game, count) {
 const plain = (s) => s.replace(/[<>]/g, '');
 const cleanTitle = (s) => str(plain(String(s == null ? '' : s)), 100);
 const cleanTags = (x) => ytitle.tags(x).join(' ');
-// приписка з грою: «S.T.A.L.K.E.R.: Call of Pripyat — Dead Air (мод)» -> «S.T.A.L.K.E.R DEAD AIR»: серія і те, у що справді грають
+// приписка з поля «Гра» цієї саги: «Серія: Частина — Мод (версія)» -> «СЕРІЯ МОД», тобто серія і те, у що справді грають. Своїх назв ігор програма не знає
 function gameTail(game) {
   const [a, ...rest] = String(game || '').split(/[,;(\n|]/)[0].split(/\s[-–—]\s/), [series, sub] = a.split(/:\s*/), mod = rest.filter((x) => !/^\s*(мод|mod)(?!\p{L})/iu.test(x)).pop();
   const nice = (...x) => str(x.filter(Boolean).join(' '), 200).replace(/\.(?=\s|$)/g, '').toUpperCase();
