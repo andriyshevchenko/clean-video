@@ -24,7 +24,9 @@ function info(dir, id) {
   const j = readJson(f);
   if (!j || !Array.isArray(j.events)) return null;
   const v = { id, model: j.model ? String(j.model).slice(0, 100) : null, events: j.events.length, done: j.minutes_done != null ? j.minutes_done - (j.minutes_failed || 0) : null, total: j.minutes_total != null ? j.minutes_total : null,
-    failed: j.minutes_failed || 0, usage: j.usage || null, at: Date.parse(j.created_at) || Math.round(st.mtimeMs) };
+    failed: j.minutes_failed || 0, usage: j.usage || null,
+    // 0.7.37-0.7.38 питали модель про події й технічне разом, і події виходили менш точні
+    mixed: j.minutes_total > 0 && Array.isArray(j.technical_unknown) && j.technical_unknown.length < j.minutes_total * 0.8, at: Date.parse(j.created_at) || Math.round(st.mtimeMs) };
   cache.set(f, { key, v });
   return v;
 }
@@ -41,6 +43,14 @@ function add(dir, j, base) {
   let id = base; for (let i = 2; fs.existsSync(file(dir, id)); i++) id = base + '-' + i;
   writeAtomic(file(dir, id), JSON.stringify(j, null, 1));
   return id;
+}
+// журнал моделі перейменовуємо (<модель>-old), її відповіді теж відкладаємо: модель дивитиметься запис з нуля. -> назва відкладеного або null
+function setAside(dir, id) {
+  const j = read(dir, id); let old = null;
+  if (j && Array.isArray(j.events)) { old = id + '-old'; for (let i = 2; fs.existsSync(file(dir, old)); i++) old = id + '-old-' + i; writeAtomic(file(dir, old), JSON.stringify(j, null, 1)); }
+  ai.setAside(dir, id);
+  remove(dir, id);
+  return old;
 }
 function remove(dir, id) { if (okId(id)) fs.rmSync(file(dir, id), { force: true }); }
 
@@ -66,4 +76,4 @@ function migrate(dir) {
   return active;
 }
 
-module.exports = { list, read, file, main, activate, add, remove, migrate, complete, best };
+module.exports = { list, read, file, main, activate, add, remove, migrate, complete, best, setAside };

@@ -71,41 +71,6 @@ const h = (k, a, b, x = {}) => ({ hid: 'v1#' + k, video: 'v1', start_ms: a, end_
   sent = ''; await assert.rejects(C.one(o, st, hx.hid, { skip: new Map([[hx.video, [[0, 9e9]]]]) }), /технічний/); assert.strictEqual(sent, '');
   srv.close();
 
-  // ---- Buffer: частинами й одним запитом, помилки, обрив публікації не повторюється
-  const calls = [], got = []; let mode = 'ok';
-  const bs = http.createServer((q, r) => { const c = []; q.on('data', (x) => c.push(x)); q.on('end', () => {
-    const b = Buffer.concat(c), J = (code, x, hd = {}) => { r.writeHead(code, { 'Content-Type': 'application/json', ...hd }); r.end(JSON.stringify(x)); };
-    if (q.url.startsWith('/uploads')) {
-      calls.push([q.method, q.headers['upload-length'] || null, q.headers['upload-offset'] || null, b.length]); got.push(b);
-      if (q.method === 'POST') { const m = Object.fromEntries(q.headers['upload-metadata'].split(',').map((x) => { const [k, v] = x.split(' '); return [k, Buffer.from(v, 'base64').toString()]; })); assert(m.organizationId === 'o1' && m.filename, JSON.stringify(m)); return Number(q.headers['upload-length']) > b.length ? J(201, {}, { Location: '/uploads/77' }) : J(201, { id: 'as1', status: 'ready' }); }
-      return J(200, { id: 'as2' });
-    }
-    if (q.headers.authorization !== 'Bearer good') return J(200, { data: null, errors: [{ message: 'Not authorized', extensions: { code: 'UNAUTHORIZED' } }] });
-    const { query, variables } = JSON.parse(b);
-    if (/account/.test(query)) return J(200, { data: { account: { organizations: [{ id: 'o1', name: 'O' }] } } });
-    if (/channels/.test(query)) return J(200, { data: { channels: [{ id: 'c0', service: 'instagram' }, { id: 'c1', name: 'Канал', service: 'youtube' }] } });
-    if (/createPost/.test(query)) { calls.push(['post', variables.input]); if (mode === 'drop') return q.socket.destroy(); return J(200, { data: { createPost: mode === 'odd' ? { __typename: 'UnexpectedError', message: 'hm' } : mode === 'bad' ? { __typename: 'InvalidInputError', message: 'No title' } : { post: { id: 'p1', status: 'sending' } } } }); }
-    return J(200, { data: { post: mode === 'err' ? { status: 'error', error: { message: 'Too long' } } : { status: 'sent', externalLink: 'https://www.youtube.com/watch?v=abc' } } });
-  }); });
-  await new Promise((r) => bs.listen(0, '127.0.0.1', r));
-  process.env.CV_BUFFER_API = `http://127.0.0.1:${bs.address().port}`; process.env.CV_BUFFER_UP = process.env.CV_BUFFER_API + '/uploads';
-  const Bf = require('../app/lib/buffer.js'), bo = { key: 'good' };
-  assert.deepStrictEqual(await Bf.channels(bo), [{ id: 'c1', org: 'o1', name: 'Канал' }]);
-  await assert.rejects(Bf.channels({ key: 'x' }), (e) => e.kind === 'key' && /не прийняв ключ/.test(e.message));
-  assert.strictEqual(await Bf.upload(bo, path.join(out, 'Два.mp4'), 'o1'), 'as1');
-  const big = path.join(TMP, 'big.mp4'); fs.writeFileSync(big, Buffer.alloc(95 * 1024 * 1024, 7)); calls.length = got.length = 0;
-  assert.strictEqual(await Bf.upload(bo, big, 'o1'), 'as2');
-  assert.deepStrictEqual(calls, [['POST', String(95 * 1048576), null, 90 * 1048576], ['PATCH', null, String(90 * 1048576), 5 * 1048576]]);
-  const post = { channelId: 'c1', assetId: 'as1', title: 'Т<b>' + '😀'.repeat(60), text: 'Опис', privacy: 'unlisted' };
-  assert.deepStrictEqual(await Bf.publish(bo, post), { id: 'p1', status: 'sending' });
-  const inp = calls.pop()[1];
-  assert(inp.mode === 'shareNow' && inp.metadata.youtube.privacy === 'unlisted' && inp.metadata.youtube.categoryId === '20' && inp.metadata.youtube.title.length <= 100 && !/[<>]/.test(inp.metadata.youtube.title) && inp.assets[0].video.id === 'as1');
-  mode = 'bad'; await assert.rejects(Bf.publish(bo, post), (e) => !e.sent && /No title/.test(e.message));
-  mode = 'odd'; await assert.rejects(Bf.publish(bo, post), (e) => e.sent === true, 'unclear answer - may be out');
-  mode = 'drop'; calls.length = 0; await assert.rejects(Bf.publish(bo, post), (e) => e.sent === true); assert.strictEqual(calls.length, 1, 'never published twice');
-  mode = 'ok'; assert.deepStrictEqual(await Bf.status(bo, 'p1'), { state: 'sent', url: 'https://www.youtube.com/watch?v=abc', error: null });
-  mode = 'err'; assert.deepStrictEqual(await Bf.status(bo, 'p1'), { state: 'error', url: null, error: 'Too long' });
-  bs.close();
 
   // ---- журнали: запис зі старої версії, де Xiaomi недороблений затер готовий журнал Gemini
   const d = path.join(TMP, 'da_1'), state = (m, n) => { for (let k = 0; k < n; k++) { const f = path.join(d, '.state', 'ai-' + ai.logId(m) + '-v2'); fs.mkdirSync(f, { recursive: true }); fs.writeFileSync(path.join(f, k + '.json'), JSON.stringify({ k, events: [{ t_start_ms: k * 60000, t_end_ms: k * 60000 + 5000, summary: m, tags: [], importance: 3 }], usage: { prompt: 1, completion: 1, cost: 0.5 } })); } };
@@ -121,6 +86,13 @@ const h = (k, a, b, x = {}) => ({ hid: 'v1#' + k, video: 'v1', start_ms: a, end_
   assert(L.activate(d, 'xiaomi_mimo-v2.6-pro') && m().model === 'xiaomi/mimo-v2.6-pro' && L.list(d).length === 3);
   assert.strictEqual(L.migrate(d) && L.list(d).length, 3, 'a repeated migration adds nothing');
   assert.strictEqual(L.add(d, { events: [] }, 'imported'), 'imported'); assert.strictEqual(L.add(d, { events: [] }, 'imported'), 'imported', 'same content - no copy'); L.remove(d, 'imported'); L.remove(d, '../events'); assert.strictEqual(L.list(d).length, 3); assert(fs.existsSync(L.main(d)));
+  // розпізнати заново: попередній журнал поруч, відповіді відкладено, збирати їх назад ніхто не буде
+  const sd = path.join(d, '.state'), g4 = 'google_gemini-4-carbon', was = L.read(d, g4); assert.strictEqual(L.setAside(d, g4), g4 + '-old');
+  assert.deepStrictEqual([L.read(d, g4), L.read(d, g4 + '-old'), fs.existsSync(path.join(sd, 'ai-' + g4 + '-v2')), fs.existsSync(path.join(sd, 'ai-' + g4 + '-v2-old')), ai.savedModels(d).some((x) => x.id === g4)], [null, was, false, true, false]);
+  assert.strictEqual(L.setAside(d, 'немає'), null);
+  // журнали, складені запитом 0.7.37-0.7.38, видно
+  const mix = (unknown) => { fs.writeFileSync(L.file(d, 'mix'), JSON.stringify({ events: [], minutes_total: 10, minutes_done: 10, technical_unknown: unknown, x: unknown.length })); return L.list(d).find((x) => x.id === 'mix').mixed; };
+  assert.deepStrictEqual([mix([]), mix([0, 1, 2, 3, 4, 5, 6, 7, 8, 9])], [true, false]); L.remove(d, 'mix');
   assert.strictEqual(L.read(d, '../events'), null); assert.strictEqual(L.migrate(path.join(TMP, 'нема')), null);
 
   fs.rmSync(TMP, { recursive: true, force: true });

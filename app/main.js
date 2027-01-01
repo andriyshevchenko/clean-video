@@ -21,7 +21,6 @@ const story = require('./lib/story');
 const clips = require('./lib/clips');
 const evlogs = require('./lib/evlogs');
 const sagaLib = require('./lib/sagas');
-const buffer = require('./lib/buffer');
 const ytmusic = require('./lib/ytmusic');
 const tech = require('./lib/tech');
 const agent = require('./lib/agent');
@@ -38,7 +37,6 @@ const P = {
   settings: path.join(HOME, 'settings.json'),
   jobs: path.join(HOME, 'work', 'jobs.json'),
   chans: path.join(HOME, 'work', 'channels.json'),   // «Транскрипти каналу»
-  bufferKey: path.join(HOME, 'buffer-key.bin'),   // ключ Buffer, зашифрований
   evlog: path.join(HOME, 'work', 'evlog.json'),   // відео всіх саг
   sagas: path.join(HOME, 'work', 'sagas.json'),
   hfToken: path.join(HOME, 'hf-token.bin'),
@@ -94,9 +92,9 @@ const DEFAULTS = {
   chanLang: 'auto', chanSpeakers: false, chanDir: '', chanKeepAudio: false,
   // «Журнал подій»: кадри для моделі
   // розпізнавання подій: OpenRouter (хмара, оплата за кадри) або свій сервер (vLLM на RunPod: оплата погодинна)
-  evAiMode: 'openrouter', evAiModel: 'google/gemini-4-carbon', evAiServerUrl: '', evAiServerModel: '', evAiAuto: true, evModelMigrated: true, evMimoReset: true,
+  evAiMode: 'openrouter', evAiModel: 'google/gemini-4-carbon', evAiServerUrl: '', evAiServerModel: '', evModelMigrated: true, evMimoReset: true,
   // «Проходження»: мова хроніки й підписів ('' - мова програми)
-  stLang: '', stShortLayout: 'mid', stShortPrivacy: 'public', bufferChannel: null,
+  stLang: '', stShortLayout: 'mid',
   ytmPlaylists: {},   // акаунт YouTube Music -> плейлист «Clean Video»
   ytmAuto: false,   // пісні з посилань YouTube Music після очищення - одразу в бібліотеку
   way: '', agyTests: {},   // чим обробляти нові саги: agy | claude | openrouter | server; чи бачить Antigravity відео на цьому компʼютері
@@ -788,7 +786,6 @@ H('settings:set', (patch) => {
   fixWay();
   if (!agent.MODELS.includes(settings.stClaudeModel)) settings.stClaudeModel = '';
   if (!clips.LAYOUTS.includes(settings.stShortLayout)) settings.stShortLayout = DEFAULTS.stShortLayout;
-  if (!buffer.PRIVACY.includes(settings.stShortPrivacy)) settings.stShortPrivacy = 'public';
   // свій ключ для кожного сервісу: ключ Groq не має піти в DeepInfra, коли перемкнули сервіс
   if (before.asrUrl !== settings.asrUrl && !('groqKey' in (patch || {}))) {
     settings.asrKeys = { ...(settings.asrKeys || {}), [before.asrUrl]: before.groqKey };
@@ -1613,7 +1610,7 @@ const aiReady = (mode = settings.evAiMode) => mode === 'server' ? !!aiTarget('se
 const aiNotReady = (mode = settings.evAiMode) => mode === 'server' ? tr('Вкажіть адресу свого сервера (налаштування вгорі).') : tr('Спершу збережіть ключ сервісу розпізнавання (налаштування вгорі).');
 let evs = [];
 try { evs = JSON.parse(fs.readFileSync(P.evlog, 'utf8')); } catch { }
-for (const e of evs) { e.only = null; if (['extracting', 'uploading', 'recognizing', 'queued'].includes(e.status)) { e.status = 'stopped'; e.wait = null; } }
+for (const e of evs) { e.only = null; delete e.flow; if (['extracting', 'uploading', 'recognizing', 'queued'].includes(e.status)) { e.status = 'stopped'; e.wait = null; } }
 const evRoot = () => path.join(settings.outDir, tr('Журнал подій'));
 // ---- саги (sagas.js): { id, name ('' - з хроніки), folder, game, language, hidden }
 let sagas = sagaLib.load(P.sagas, (...a) => log('sagas', ...a));
@@ -1649,7 +1646,7 @@ function sagaTarget(g) {
     try { saveSagas(); } catch (e) { log('sagas', e.message); }
   }
   const way = s ? wayOf(s) : settings.way, mode = way === 'agy' ? 'agy' : way === 'server' ? 'server' : 'openrouter', model = s ? s.model : aiTarget().model;
-  return { mode, way, url: mode === 'agy' ? 'agy:' : aiTarget(mode).url, model };
+  return { mode, way, url: mode === 'agy' ? 'agy:' : aiTarget(mode).url, model, textModel: way === 'openrouter' && s && s.textModel ? s.textModel : null };
 }
 // Режим саги - хто дивиться відео і хто пише текст. Модель, що дивиться відео, від режиму не залежить: журнали ті самі.
 // Сага зі своїм сервером іншого режиму не має: її моделі в хмарі немає
@@ -1736,7 +1733,7 @@ async function evRun(e) {
     else if (evSync(e).aiDone && e.status !== 'recognized') evUpdate(e, { status: 'recognized' });
   } catch (err) {
     if (r.stopped || err instanceof prep.Stop || err instanceof hf.Stop || err instanceof ai.Stop) evUpdate(e, { status: 'stopped', wait: null });
-    else { log('ev', e.id, 'error', err.stack || err); evUpdate(e, { status: 'error', error: String(err.message || err), wait: null }); }
+    else { delete e.flow; log('ev', e.id, 'error', err.stack || err); evUpdate(e, { status: 'error', error: String(err.message || err), wait: null }); }
   } finally { e.only = null; untrack('ev:' + e.id, r); if (evs.includes(e)) evUpdate(evSync(e), {}); saveEvs(); }
 }
 async function evUpload(e, r, token) {
@@ -1749,7 +1746,13 @@ async function evUpload(e, r, token) {
   evUpdate(e, { status: e.aiDone ? 'recognized' : 'uploaded', wait: null, upload: { ...e.upload, url: out.url, at: Date.now() } });
 }
 // журнали запису: у кожної моделі свій (evlogs.js); e.log - основний
+// розпізнавали заново: щойно новий журнал повний, він стає основним
+function evPromote(e) {
+  const x = e.redo && evlogs.list(e.dir).find((y) => y.id === e.redo); if (!x || !evlogs.complete(x) || x.failed) return;
+  if (evlogs.activate(e.dir, e.redo)) { e.log = e.redo; delete e.redo; }
+}
 function evSync(e) {
+  if (e.redo && !running.has('ev:' + e.id)) evPromote(e);
   const none = !evlogs.list(e.dir).length;
   if (e.logsV ? none && fs.existsSync(evlogs.main(e.dir)) : fs.existsSync(e.dir)) {
     try { e.log = evlogs.migrate(e.dir); e.logsV = 1; clearTimeout(evSaveT); evSaveT = setTimeout(saveEvs, 500); } catch (err) { log('ev', e.id, 'logs migrate', err.stack || err); }
@@ -1794,10 +1797,12 @@ async function evRecognize(e, r) {
     onProgress: (p) => evUpdate(e, { wait: null, progress: { done: p.done, total: p.total, stage: 'ai' }, aiUsage: p.usage }),
     onWait: (sec, msg) => { if (sec) log('ev', e.id, 'ai retry in', sec, 's:', String(msg).slice(0, 200)); evUpdate(e, { wait: sec ? { until: Date.now() + sec * 1000 } : null }); },
   });
+  evPromote(e);   // новий журнал повний - основний уже він, навіть якщо картинки зупинять
   await evThumbs(e, id, r);
   log('ev', e.id, 'recognized', out.events, 'events', JSON.stringify(out.usage), 'failed minutes', out.failed);
   e.status = 'recognized'; evSync(e);
   evUpdate(e, { ai: false, aiAt: Date.now(), progress: null, wait: null });
+  if (e.flow) { if (!out.failed) setTimeout(() => evFlow(e), 0); else { delete e.flow; saveEvs(); } }   // хвилини не розпізнано - далі вирішує користувач
 }
 H('ev:list', () => ({ ok: true, list: evs.filter((e) => !(sagaOf(e) || {}).hidden).map(evSync), root: evRoot(), tokenSet: !!hfToken.get(), aiKeySet: !!aiKey.get('openrouter'), aiServerKeySet: !!aiKey.get('server'), encrypted: safeStorage.isEncryptionAvailable() }));
 // залишок на рахунку OpenRouter - для вкладки «Витрати»
@@ -1822,6 +1827,28 @@ H('ev:recognize', async (id) => {
   e.ai = true; if (!busy) e.only = 'ai';   // уже йде - розпізнавання просто додається до поточного запуску
   return ipcResume(id);
 });
+// Розпізнати ще раз з нуля: попередній журнал лишається поруч («попередній») і основним, поки новий не готовий
+H('ev:again', async (id) => {
+  const e = evs.find((x) => x.id === id), g = story.groupOf(String(id));
+  if (!e || !sagaBy(g)) return { ok: false };
+  await sagaWarm(g);
+  if (running.has('ev:' + id) || evQueue.includes(id) || techActive(id)) return { ok: false, message: tr('Зачекайте: цей запис саме обробляється.') };
+  if (sagaOffline(g)) return { ok: false, message: offlineText() };
+  if (!sagaReady(g)) return { ok: false, message: sagaNotReady(g) };
+  if (!fs.existsSync(e.source)) return { ok: false, message: tr('Файл відео не знайдено: {f}', { f: path.basename(e.source) }) };
+  evSync(e);
+  const lid = ai.logId(sagaTarget(g).model), was = e.log === lid;
+  try {
+    const t = techOf(e), old = evlogs.setAside(e.dir, lid);
+    if (old && was) {
+      e.log = old; e.redo = lid; evlogs.activate(e.dir, old);
+      // технічні моменти, які вже знайдено по всьому запису, не втрачаємо: їх не треба шукати (й оплачувати) знову
+      if (t.known && !(readJsonFile(techFile(e)) || {}).scan) techSave(e, { scan: { items: t.found } });
+    }
+  } catch (err) { log('ev', id, 'set aside', err.stack || err); return { ok: false, message: tr('Не вдалося відкласти попередній журнал: {e}', { e: err.message }) }; }
+  e.ai = true; e.only = 'ai';
+  return ipcResume(id);
+});
 H('ai:set-key', async (arg) => {
   const mode = arg && arg.mode === 'server' ? 'server' : 'openrouter';
   const key = String((arg && typeof arg === 'object' ? arg.key : arg) || '').trim();
@@ -1842,7 +1869,7 @@ H('ev:pick', async (kind) => {
     filters: kind === 'folder' ? undefined : [{ name: tr('Відео'), extensions: ['mp4', 'mkv', 'mov', 'webm', 'avi', 'flv', 'ts', 'm4v'] }] });
   return r.canceled ? null : r.filePaths;
 });
-function evAdd(paths, { saga, ai: recognize } = {}) {
+function evAdd(paths, { saga, ai: recognize, flow } = {}) {
   if (!tools.status(HOME).core) return { ok: false, message: tr('Інструменти ще завантажуються.') };
   const files = [];
   for (const p of Array.isArray(paths) ? paths : []) {
@@ -1854,7 +1881,7 @@ function evAdd(paths, { saga, ai: recognize } = {}) {
   try { for (const d of fs.readdirSync(evRoot())) taken.add(d); } catch { }
   // те саме відео може бути в кількох сагах: у кожної своя модель
   const have = new Set(evs.filter((x) => !saga || story.groupOf(x.id) === saga.id).map((x) => sagaLib.norm(x.source))), mode = saga ? sagaTarget(saga.id).mode : settings.evAiMode, model = saga ? sagaTarget(saga.id).model : null;
-  const wantAi = !!((recognize == null ? settings.evAiAuto : recognize) && (saga ? sagaReady(saga.id) : aiReady(mode)));
+  const wantAi = !!(recognize === true && (saga ? sagaReady(saga.id) : aiReady(mode)));
   let added = 0, skipped = 0;
   for (const f of files) {
     if (have.has(sagaLib.norm(f))) { skipped++; continue; }
@@ -1863,13 +1890,13 @@ function evAdd(paths, { saga, ai: recognize } = {}) {
     if (home) {
       const old = home.gone.find((x) => sagaLib.norm(x.source) === sagaLib.norm(f));
       home.gone = home.gone.filter((x) => x !== old); saveSagas();
-      if (fs.existsSync(old.dir) && !evs.some((x) => x.id === old.id)) { evs.push({ ...old, ai: wantAi && !old.aiDone, status: 'queued', createdAt: Date.now() }); added++; continue; }
+      if (fs.existsSync(old.dir) && !evs.some((x) => x.id === old.id)) { evs.push({ ...old, flow: undefined, ai: wantAi && !old.aiDone, status: 'queued', createdAt: Date.now() }); added++; continue; }
     }
     const id = prep.makeVideoId(f, saga ? saga.id : settings.evPrefix, taken);
     taken.add(id);
     const e = { id, source: f, dir: path.join(evRoot(), id), intervalMs: [500, 1000, 2000].includes(Number(settings.evInterval)) ? Number(settings.evInterval) : 2000,
       // копія на Hugging Face потрібна лише для свого сервера (RunPod забирає кадри звідти)
-      upload: mode === 'server' && !!settings.evUpload, ai: wantAi, status: 'queued', createdAt: Date.now() };
+      upload: mode === 'server' && !!settings.evUpload, ai: wantAi, status: 'queued', createdAt: Date.now(), ...(wantAi && flow === true ? { flow: true } : {}) };
     // це відео вже є в іншій сазі: кадри беремо звідти, а якщо там є журнал нашої моделі - і його, вдруге не платимо
     const twin = saga && [...evs, ...sagas.flatMap((x) => x.gone || [])].filter((x) => sagaLib.norm(x.source) === sagaLib.norm(f)).sort((x, y) => sagaLib.hasModel(y.dir, ai.logId(model)) - sagaLib.hasModel(x.dir, ai.logId(model)))[0];
     if (twin) e.from = twin.dir;
@@ -1891,7 +1918,8 @@ function sagaPreview(folder) {
   if (!list || !list.length) return { ok: false, message: tr('У цій папці немає відео.') };
   let bytes = 0; for (const f of list) try { bytes += fs.statSync(f).size; } catch { }
   const same = sagas.filter((s) => s.folder && sagaLib.norm(s.folder) === sagaLib.norm(folder)).map((s) => ({ id: s.id, name: sagaTitle(s), hidden: !!s.hidden, model: sagaTarget(s.id).model, mode: s.mode === 'server' ? 'server' : 'cloud' }));
-  return { ok: true, folder, count: list.length, bytes, name: path.basename(folder) || folder, game: settings.evGame || '', language: settings.evLanguage || '', ai: !!settings.evAiAuto,
+  return { ok: true, folder, count: list.length, bytes, name: path.basename(folder) || folder, game: settings.evGame || '', language: settings.evLanguage || '', ai: false,   // платне - лише якщо поставлять галочку
+   
     way: settings.way, models: { agy: aiTarget('openrouter').model, claude: aiTarget('openrouter').model, openrouter: aiTarget('openrouter').model, server: aiTarget('server').model }, same };
 }
 const sagaTitle = (s) => { const st = readJsonFile(stFile(s.id, 'story.json')); return sagaName(s, st && st.overall && st.overall.title); };
@@ -1964,7 +1992,7 @@ function sagaFresh(s) {
 const sagaOffers = new Map();   // сага -> [{ file, sec }]
 const sagaProbed = new Map();   // файл -> { key, sec }
 const sagaTold = new Set();     // про ці вже показали сповіщення Windows
-const offerList = () => sagas.filter((s) => !s.hidden && (sagaOffers.get(s.id) || []).length).map((s) => { const l = sagaOffers.get(s.id), t = sagaTarget(s.id); return { id: s.id, name: sagaTitle(s), n: l.length, file: path.basename(l[0].file), sec: l.reduce((a, x) => a + x.sec, 0), model: t.model, mode: t.mode, ready: targetReady(t) }; });
+const offerList = () => sagas.filter((s) => !s.hidden && (sagaOffers.get(s.id) || []).length).map((s) => { const l = sagaOffers.get(s.id), t = sagaTarget(s.id); return { id: s.id, name: sagaTitle(s), n: l.length, files: l.map((x) => x.file), fresh: stFresh(readJsonFile(stFile(s.id, 'story.json')), stVideos(s.id).ready), file: path.basename(l[0].file), sec: l.reduce((a, x) => a + x.sec, 0), model: t.model, mode: t.mode, way: t.way, textModel: t.textModel, story: fs.existsSync(stFile(s.id, 'story.json')), ready: targetReady(t) }; });
 async function sagaReadySec(f, st) {
   let slow = false;
   const key = st.size + ':' + st.mtimeMs, c = sagaProbed.get(f);
@@ -2005,15 +2033,15 @@ async function sagaWatch() {
   } catch (e) { log('saga watch', e.stack || e); } finally { sagaWatching = false; send('saga-offers', offerList()); }
 }
 H('saga:offers', () => offerList());
-H('saga:offer', async (id, act) => {
+H('saga:offer', async (id, act, files) => {
   if (sagaBy(id)) await sagaWarm(id);
-  const s = sagaBy(id), list = (sagaOffers.get(id) || []).map((x) => x.file);
+  const s = sagaBy(id), list = (sagaOffers.get(id) || []).map((x) => x.file).filter((f) => !Array.isArray(files) || files.includes(f));   // рівно ті, чию ціну показали
   if (!s) return { ok: false };
   let r = { ok: true };
   if (act === 'later') { s.later = [...new Set([...(s.later || []), ...list.map(sagaLib.norm)])]; saveSagas(); }   // кнопка в самій сазі лишається
   else {
     if (!sagaReady(id)) return { ok: false, message: sagaNotReady(id) };
-    r = evAdd(list, { saga: s, ai: true }); if (!r.ok) return r;
+    stHeld.delete(id); r = evAdd(list, { saga: s, ai: true, flow: true }); if (!r.ok) return r;
   }
   sagaOffers.delete(id); send('saga-offers', offerList());
   return r;
@@ -2022,13 +2050,14 @@ setTimeout(sagaWatch, process.env.CV_WATCH_MS ? 500 : 15e3); setInterval(sagaWat
 H('saga:add-new', async (id, opts) => { const s = sagaBy(id); if (s) await sagaWarm(id); const list = sagaFresh(s); return !s ? { ok: false } : list.length ? evAdd(list, { saga: s, ai: !!(opts && opts.ai) }) : { ok: true, added: 0 }; });
 // усі відео саги, яких її модель ще не дивилась
 const evTodo = (g) => { const id = ai.logId(sagaTarget(g).model); return evs.filter((e) => story.groupOf(e.id) === g && !techActive(e.id) && !running.has('ev:' + e.id) && !evQueue.includes(e.id)).filter((e) => { const l = (evSync(e).logs || []).find((x) => x.id === id); return !l || l.failed || !evlogs.complete(l); }); };
-H('saga:recognize', async (g, ids) => {
+H('saga:recognize', async (g, ids, flow) => {
   if (!sagaBy(g)) return { ok: false };
   await sagaWarm(g);
   if (sagaOffline(g)) return { ok: false, message: offlineText() };
   if (!sagaReady(g)) return { ok: false, message: sagaNotReady(g) };
   const list = evTodo(g).filter((e) => !Array.isArray(ids) || ids.includes(e.id)).sort(story.byOrder);   // рівно ті, на які погодились
-  for (const e of list) { e.ai = true; e.only = 'ai'; ipcResume(e.id); }
+  if (flow) stHeld.delete(g);
+  for (const e of list) { e.ai = true; e.only = 'ai'; if (flow) e.flow = true; else delete e.flow; ipcResume(e.id); }
   return { ok: true, n: list.length };
 });
 H('ev:resume', (id) => {
@@ -2040,6 +2069,7 @@ H('ev:resume', (id) => {
   return { ok: true };
 });
 H('ev:stop', (id) => {
+  stHold(story.groupOf(String(id))); const x = evs.find((y) => y.id === id); if (x) delete x.flow;   // зупинили - далі нічого саме не запускається
   const i = evQueue.indexOf(id);
   if (i >= 0) { evQueue.splice(i, 1); const e = evs.find((x) => x.id === id); if (e) evUpdate(e, { status: 'stopped' }); }
   const r = running.get('ev:' + id);
@@ -2053,11 +2083,12 @@ H('ev:remove', (id) => {   // лише зі списку: кадри на дис
   const i = evQueue.indexOf(id); if (i >= 0) evQueue.splice(i, 1);
   const e = evs.find((x) => x.id === id), s = e && sagaOf(e);
   // памʼятаємо прибране: у «нових з папки» його не показуємо, а додане знову повертається зі своїм журналом
-  if (s) { s.gone = [...(s.gone || []).filter((x) => x.id !== id), { ...e, only: null, status: 'stopped', progress: null, wait: null }]; saveSagas(); }
+  if (s) { s.gone = [...(s.gone || []).filter((x) => x.id !== id), { ...e, flow: undefined, only: null, status: 'stopped', progress: null, wait: null }]; saveSagas(); }
   evs = evs.filter((x) => x.id !== id); saveEvs();
   return { ok: true };
 });
 H('saga:open-folder', (g) => { const s = sagaBy(g); if (s && s.folder && fs.existsSync(s.folder)) shell.openPath(s.folder); return { ok: !!s }; });
+H('ev:reveal', (id) => { const e = evs.find((x) => x.id === id), ok = !!e && fs.existsSync(e.source); if (ok) shell.showItemInFolder(e.source); return ok ? { ok } : { ok, message: tr('Файлу зараз немає на місці.') }; });
 H('ev:open-root', () => { fs.mkdirSync(evRoot(), { recursive: true }); shell.openPath(evRoot()); return { ok: true }; });
 H('ev:open', (id) => { const e = evs.find((x) => x.id === id); if (e) { fs.mkdirSync(e.dir, { recursive: true }); shell.openPath(e.dir); } return { ok: !!e }; });
 // «Завантажити»: розмір перед завантаженням, потім саме завантаження в черзі
@@ -2147,7 +2178,7 @@ H('ev:events', async (id, { refresh, log: want } = {}) => {
 // зробити основним: з нього складаються хроніка і Shorts. all - і в інших записах, де цей журнал теж є
 H('ev:log-main', (id, logId, all) => {
   const list = evs.filter((e) => (e.id === id || (all && story.groupOf(e.id) === story.groupOf(id))) && evSync(e).logs.some((x) => x.id === logId && (e.id === id || evlogs.complete(x))) && e.log !== logId);
-  for (const e of list) if (evlogs.activate(e.dir, logId)) { e.log = logId; evUpdate(evSync(e), {}); }
+  for (const e of list) if (evlogs.activate(e.dir, logId)) { e.log = logId; delete e.redo; evUpdate(evSync(e), {}); }
   saveEvs();
   const rest = evs.filter((e) => e.id !== id && story.groupOf(e.id) === story.groupOf(id) && e.log !== logId && (e.logs || []).some((x) => x.id === logId && evlogs.complete(x))).length;
   return { ok: true, rest };
@@ -2240,6 +2271,14 @@ function stVideos(g) {
   return { ready, waiting };
 }
 // ---- технічні моменти запису (tech.js): що вирізати, пошук моделлю в старих журналах, копія без них
+// картинка запису: найважливіша подія, до якої є кадр
+const coverCache = new Map();
+function evCover(e) {
+  const c = stLog(e); if (!c || !c.events) return null;
+  const k = c.key, was = coverCache.get(e.id); if (was && was.k === k && (was.f ? fs.existsSync(was.f) : Date.now() - was.at < 30e3)) return was.f && pathToFileURL(was.f).href;
+  const x = c.events.filter((v) => v.frame).sort((a, b) => (b.importance || 0) - (a.importance || 0)).slice(0, 40).map((v) => path.join(e.dir, String(v.frame))).find((f) => f.startsWith(e.dir) && fs.existsSync(f)) || null;
+  coverCache.set(e.id, { k, f: x, at: Date.now() }); return x && pathToFileURL(x).href;
+}
 const techFile = (e) => path.join(e.dir, 'tech.json');
 const durMs = (e) => Math.round((e.duration || 0) * 1000);
 // tech.json: { scan: { items } - окремий пошук моделлю, user: { items, base } - правки, out: { file, key, ms, cut_ms } }
@@ -2329,12 +2368,17 @@ H('tech:run', (ids, { scan, build } = {}) => {
 // програму закрили посеред збірки: тимчасові шматки важать як саме відео
 setTimeout(() => { for (const s of sagas) { const d = path.join(stDir(s.id), 'clean'); fs.promises.readdir(d).then((l) => { for (const f of l) if (/^\..+\.tmp$/.test(f) && !techActive(f.slice(1, -4))) fs.promises.rm(path.join(d, f), { recursive: true, force: true }).catch(() => {}); }).catch(() => {}); } }, 5000);
 H('tech:stop', (id) => { techStop(id); return { ok: true }; });
+H('tech:youtube', async (id) => {
+  const e = evs.find((x) => x.id === id), t = e && techOf(e); if (!t || !t.out) return { ok: false, message: tr('Файлу зараз немає на місці.') };
+  const st = readJsonFile(stFile(story.groupOf(id), 'story.json')), d = st && (st.digests || []).find((x) => x.id === id);
+  await toYouTube(t.out.file, d ? [d.title, d.summary].filter(Boolean).join('\n\n') : ''); return { ok: true, text: !!d };
+});
 H('tech:show', (id) => { const e = evs.find((x) => x.id === id), t = e && techOf(e); if (t && t.out) shell.showItemInFolder(t.out.file); return { ok: !!(t && t.out) }; });
 
 const stLang = () => settings.stLang || I18N.lang();
 const stState = new Map();   // група -> що зараз робиться або чим скінчилось
 function stUpdate(g, patch) { const s = { ...(stState.get(g) || { group: g }), ...patch }; stState.set(g, s); send('story', s); }
-const stFresh = (st, ready) => { const have = new Map(((st && st.videos) || []).map((v) => [v.id, v.hash])); return ready.filter((v) => have.get(v.id) !== v.hash).length + [...have.keys()].filter((id) => !ready.some((v) => v.id === id)).length; };
+const stFresh = (st, ready) => { const mine = new Set(evs.map((e) => e.id)); const have = new Map(((st && st.videos) || []).map((v) => [v.id, v.hash])); return ready.filter((v) => have.get(v.id) !== v.hash).length + [...have.keys()].filter((id) => !mine.has(id)).length; };
 const stSources = (g) => new Map(evs.filter((e) => story.groupOf(e.id) === g).map((e) => [e.id, e.source]));
 const stDurations = (g) => new Map(evs.filter((e) => story.groupOf(e.id) === g && e.duration).map((e) => [e.id, Math.round(e.duration * 1000)]));
 function stAi(g, r, extra = {}) {
@@ -2354,7 +2398,10 @@ function stTextAi(g, r, extra = {}) {
     const m = agyTextModel(t.model), model = 'antigravity:' + agy.family(m || '').replace(/-(xhigh|high|medium|low)$/, '');
     return { ...stAi(g, r), model, agy: { ...agyFor(t.model), model: m }, onUsage: (u) => usageLog.record({ s: 'events', mode: 'agy', job: 'story:' + g, model, tin: u.prompt, tout: u.completion, usd: 0 }), ...extra };
   }
-  if (!stByClaude(g)) return stAi(g, r, extra);
+  if (!stByClaude(g)) {   // OpenRouter: текст може писати інша модель, відео й далі дивиться та, що закріплена за сагою
+    const model = t.textModel; if (!model) return stAi(g, r, extra);
+    return { ...stAi(g, r), model, onUsage: (u) => usageLog.record({ s: 'events', mode: t.mode, job: 'story:' + g, model, tin: u.prompt, tout: u.completion, usd: u.cost }), ...extra };
+  }
   const m = agent.MODELS.includes(settings.stClaudeModel) ? settings.stClaudeModel : '', model = 'claude-code' + (m ? ':' + m : '');
   return { ...stAi(g, r), model, agent: { exe: agent.find(), model: m },
     onUsage: (u) => usageLog.record({ s: 'events', mode: 'claude', job: 'story:' + g, model, tin: u.prompt, tout: u.completion, usd: 0 }), ...extra };
@@ -2372,7 +2419,7 @@ async function agentWindow(name, lines) {
 }
 // ---- стан режиму: один рядок «що працює» і один наступний крок, якщо чогось бракує
 const modelNice = (m) => (/gemini/.test(m) ? agy.nice(m) : String(m).split('/').pop());
-async function wayStatus(way, model, force) {
+async function wayStatus(way, model, force, textModel) {
   const v = modelNice(model), step = (text, btn, act) => ({ way, model, ready: false, text: false, step: { text, btn, act } });
   if (way === 'agy') {
     const a = await agyCheck(force);
@@ -2390,6 +2437,7 @@ async function wayStatus(way, model, force) {
   }
   if (way === 'server') return aiReady('server') ? { way, model, ready: true, text: true, line: tr('Відео дивиться й хроніку пише {m} на вашому сервері.', { m: v }) } : step(tr('Вкажіть адресу свого сервера.'), tr('Відкрити налаштування'), 'settings');
   if (!aiReady('openrouter')) return step(way === 'claude' ? tr('Крок 1. Відео дивиться OpenRouter: збережіть його ключ у налаштуваннях.') : tr('Збережіть ключ OpenRouter у налаштуваннях.'), tr('Відкрити налаштування'), 'settings');
+  if (way !== 'claude' && textModel) return { way, model, ready: true, text: true, line: tr('Відео дивиться {m}, хроніку пише {t}. Обидві через OpenRouter, платите за кожен запит.', { m: v, t: modelNice(textModel) }) };
   if (way !== 'claude') return { way, model, ready: true, text: true, line: tr('Відео дивиться й хроніку пише {m} через OpenRouter, платите за кожен запит.', { m: v }) };
   const c = await agent.status(); agentApiKey = !!c.apiKey;
   const st = (text, btn, act) => ({ ...step(text, btn, act), ready: true });   // відео розпізнавати вже можна
@@ -2398,7 +2446,7 @@ async function wayStatus(way, model, force) {
   if (c.apiKey) return st(tr('У Claude Code вхід виконано з ключем API: запити оплачуватимуться окремо, а не підпискою. Увійдіть з обліковим записом Claude.'), tr('Увійти'), 'agent:login');
   return { way, model, ready: true, text: true, line: tr('Відео дивиться {m} через OpenRouter (платно). Хроніку пише Claude за вашою підпискою.', { m: v }) };
 }
-H('way:status', async (g, force) => { if (!okGroup(g)) return { ok: false }; const t = sagaTarget(g); return { ok: true, ...(await wayStatus(t.way, t.model, !!force)) }; });
+H('way:status', async (g, force) => { if (!okGroup(g)) return { ok: false }; const t = sagaTarget(g); return { ok: true, ...(await wayStatus(t.way, t.model, !!force, t.textModel)) }; });
 // для нової саги й налаштувань: режим за замовчуванням
 H('way:default', async (way, force, model) => (WAYS.includes(way) ? { ok: true, ...(await wayStatus(way, String(model || '') || (way === 'server' ? aiTarget('server').model : aiTarget('openrouter').model), !!force)), families: way === 'agy' ? agy.families(agySt.models) : [] } : { ok: false }));
 const sagaBusy = (g) => evs.some((e) => story.groupOf(e.id) === g && (running.has('ev:' + e.id) || evQueue.includes(e.id) || techActive(e.id))) || running.has('st:' + g) || running.has('stc:' + g);
@@ -2407,6 +2455,14 @@ H('saga:way', (g, way) => {
   if (sagaBusy(g)) return { ok: false, message: tr('Спершу зупиніть завдання цієї саги.') };
   s.way = settings.way = way; saveSagas(); saveSettings();
   return { ok: true };
+});
+// хто пише хроніку, Shorts і відповіді в режимі OpenRouter; порожньо - та сама модель, що дивиться відео
+H('saga:text-model', (g, model) => {
+  const s = sagaBy(g), m = String(model || '').trim(); if (!s || s.mode === 'server') return { ok: false };
+  if (m && !/^[\w.-]+\/[\w.:-]+$/.test(m)) return { ok: false, message: tr('Назва моделі має бути як на openrouter.ai, напр. anthropic/claude-opus-5.6.') };
+  if (running.has('st:' + g) || running.has('stc:' + g)) return { ok: false, message: tr('Спершу зупиніть завдання цієї саги.') };
+  if (m && m !== s.model) s.textModel = m; else delete s.textModel;
+  saveSagas(); return { ok: true };
 });
 let agyTesting = null;
 H('agy:test', (model) => {
@@ -2457,31 +2513,52 @@ const sagaName = (s, title) => s.name || title || (s.folder && path.basename(s.f
 H('st:list', () => { if (sagas.some((s) => s.game == null || s.language == null)) syncSagas(); return stList(); });
 const stList = () => ({ ok: true, list: sagas.filter((s) => !s.hidden).map((s) => {
   const g = s.id, mine = evs.filter((e) => story.groupOf(e.id) === g), { ready, waiting } = stVideos(g), st = readJsonFile(stFile(g, 'story.json')), title = st && st.overall ? st.overall.title : null;
-  return { group: g, name: sagaName(s, title), folder: s.folder || null, model: sagaTarget(g).model, total: mine.length, ready: ready.length, waiting: waiting.length, minutes: Math.round(mine.reduce((a, e) => a + (e.duration || 0), 0) / 60),
+  return { group: g, way: sagaTarget(g).way, game: s.game || null, todo: evTodo(g).length, best: st && st.overall && Array.isArray(st.overall.top) ? st.overall.top.length : 0, cover: mine.slice().sort((a, b) => b.id.localeCompare(a.id)).reduce((a, e) => a || evCover(e), null), name: sagaName(s, title), folder: s.folder || null, model: sagaTarget(g).model, total: mine.length, ready: ready.length, waiting: waiting.length, minutes: Math.round(mine.reduce((a, e) => a + (e.duration || 0), 0) / 60),
     busy: mine.filter((e) => ['queued', 'extracting', 'recognizing', 'uploading'].includes(e.status)).length, failed: mine.filter((e) => e.status === 'error').length, title, fresh: stFresh(st, ready), newFiles: sagaFresh(s).length, createdAt: s.createdAt || 0, state: stState.get(g) || null };
 }).sort((a, b) => b.createdAt - a.createdAt) });
 H('st:get', (g) => {
   if (!okGroup(g)) return { ok: false };
-  stPollPosts(g);   // минулого разу могли закрити програму раніше, ніж YouTube прийняв відео
   const { ready, waiting } = stVideos(g), st = readJsonFile(stFile(g, 'story.json'));
   const saga = sagaBy(g), todo = evTodo(g);
   return { ok: true, group: g, name: sagaName(saga, st && st.overall && st.overall.title), saga: { name: saga.name, folder: saga.folder || null, folderOk: !!(saga.folder && fs.existsSync(saga.folder)), game: saga.game || '', language: saga.language || '' },
-    newFiles: sagaFresh(saga).length, way: sagaTarget(g).way, todo: { n: todo.length, ids: todo.map((e) => e.id), unknown: todo.filter((e) => !e.duration).length, sec: todo.reduce((a, e) => a + (e.duration || 0), 0), model: sagaTarget(g).model, mode: sagaTarget(g).mode },
+    newFiles: sagaFresh(saga).length, way: sagaTarget(g).way, todo: { n: todo.length, ids: todo.map((e) => e.id), unknown: todo.filter((e) => !e.duration).length, sec: todo.reduce((a, e) => a + (e.duration || 0), 0), model: sagaTarget(g).model, mode: sagaTarget(g).mode, textModel: sagaTarget(g).textModel }, covers: Object.fromEntries(evs.filter((e) => story.groupOf(e.id) === g).map((e) => [e.id, evCover(e)]).filter(([, c]) => c)),
     ready: ready.map((v) => v.id), waiting, tech: evs.filter((e) => ready.some((v) => v.id === e.id)).map(techInfo), story: st && st.overall ? st : null, fresh: stFresh(st, ready), shorts: stShortsView(g), chat: readJsonFile(stFile(g, 'chat.json')) || [],
     frames: Object.fromEntries(evs.filter((e) => story.groupOf(e.id) === g).map((e) => [e.id, pathToFileURL(e.dir + path.sep).href])), dir: stDir(g), lang: stLang(), state: stState.get(g) || null };
 });
 // again - нічого нового немає, але користувач хоче інший текст: модель перечитує всі журнали
-H('st:build', async (g, again) => {
+// «Обробити» новий запис: розпізнати -> зібрати відео для YouTube без технічних моментів -> дописати хроніку.
+// Хроніку лише дописуємо; першу складає сам користувач
+function evFlow(e) {
+  delete e.flow; saveEvs();
+  const g = story.groupOf(e.id);
+  if (!techActive(e.id)) { techQueue.push({ id: e.id, scan: true, build: true }); techUpdate(e.id, { busy: true, stage: 'queued', done: 0, total: 0, error: null, result: null, wait: null }); techPump(); }
+  stAppendSoon(g);
+}
+const stAppendT = new Map(), stHeld = new Set();
+// зупинили щось у сазі - хроніка сама не дописується, доки знову не натиснуть «Обробити»
+function stHold(g) { clearTimeout(stAppendT.get(g)); stAppendT.delete(g); stHeld.add(g); }
+function stAppendSoon(g, tries = 0) {
+  clearTimeout(stAppendT.get(g)); stAppendT.delete(g);
+  const st = readJsonFile(stFile(g, 'story.json'));
+  if (!okGroup(g) || !st || !st.overall || st.lang !== stLang() || stHeld.has(g) || tries > 240) return;
+  // ще обробляються інші записи цього ж завдання або пишеться інше - допишемо все разом трохи згодом
+  const wait = evs.some((e) => story.groupOf(e.id) === g && e.flow && (running.has('ev:' + e.id) || evQueue.includes(e.id))) || running.has('st:' + g);
+  if (wait) return void stAppendT.set(g, setTimeout(() => stAppendSoon(g, tries + 1), process.env.CV_WATCH_MS ? 300 : 15e3));
+  if (!stFresh(st, stVideos(g).ready)) return;
+  stBuild(g, false).then((r) => { send('story-changed', g); if (r.ok) toast(tr('Хроніку саги «{n}» дописано.', { n: sagaTitle(sagaBy(g)) })); else if (r.message) toast(tr('Хроніку не дописано: {e}', { e: r.message }), 'bad'); }).catch((err) => log('story', g, 'append', err.stack || err));
+}
+H('st:build', (g, again) => stBuild(g, again));
+async function stBuild(g, again) {
   if (!okGroup(g)) return { ok: false };
   await sagaWarm(g);
   if (!stTextReady(g)) return { ok: false, message: stTextNotReady(g) };
   return stTask(g, 'build', async (r) => {
     const { ready } = stVideos(g);
-    const st = await story.build(stTextAi(g, r, { videos: ready, again: again === true, onProgress: (p) => stUpdate(g, { stage: p.stage, done: p.done, total: p.total, usage: { ...p.usage } }) }));
+    const st = await story.build(stTextAi(g, r, { videos: ready, known: evs.filter((e) => story.groupOf(e.id) === g).map((e) => e.id), again: again === true, onProgress: (p) => stUpdate(g, { stage: p.stage, done: p.done, total: p.total, usage: { ...p.usage } }) }));
     log('story', g, 'chronicle of', st.videos.length, 'videos', JSON.stringify(st.usage));
     stUpdate(g, { usage: st.usage });
   });
-});
+}
 H('st:chat', async (g, q) => {
   if (okGroup(g)) await sagaWarm(g);
   q = String(q || '').trim().slice(0, 3000);
@@ -2505,6 +2582,7 @@ H('st:chat', async (g, q) => {
 });
 H('st:chat-clear', (g) => { if (okGroup(g)) fs.rmSync(stFile(g, 'chat.json'), { force: true }); return { ok: true }; });
 H('st:stop', (g) => {
+  stHold(g);
   const r = running.get('st:' + g);
   if (r) { r.stopped = true; r.abort.abort(); for (const k of r.children) killTree(k); }
   return { ok: true };
@@ -2608,79 +2686,27 @@ H('st:short-show', (g, uid) => {
   shell.showItemInFolder(f);
   return { ok: true };
 });
-// ---------------- публікація на YouTube через Buffer (buffer.js)
-const bufKey = secret(P.bufferKey);
-const bufOpts = (signal) => ({ key: bufKey.get(), fetch: fetcher, signal });
-H('buf:state', () => ({ ok: true, connected: !!(bufKey.get() && settings.bufferChannel), channel: settings.bufferChannel }));
-H('buf:connect', async (key) => {
-  key = String(key || '').trim() || bufKey.get();
-  if (!key || key.length > 500 || /\s/.test(key)) return { ok: false, message: tr('Це не схоже на ключ.') };
-  try {
-    const list = await buffer.channels({ key, fetch: fetcher });
-    if (!list.length) return { ok: false, message: tr('Ключ працює, але каналу YouTube в Buffer ще немає. Додайте його там і натисніть ще раз.') };
-    bufKey.set(key);
-    const c = list.find((x) => settings.bufferChannel && x.id === settings.bufferChannel.id) || list[0];
-    settings.bufferChannel = c; saveSettings();
-    return { ok: true, channel: c, channels: list };
-  } catch (err) { return { ok: false, message: String(err.message || err) }; }
-});
-H('buf:channel', (c) => { if (!c || !c.id || !c.org) return { ok: false }; settings.bufferChannel = { id: String(c.id), org: String(c.org), name: String(c.name || 'YouTube') }; saveSettings(); return { ok: true }; });
-H('buf:off', () => { bufKey.set(''); settings.bufferChannel = null; saveSettings(); return { ok: true }; });
-const stSetPost = (g, uid, post) => {
-  const j = stShorts(g), y = j.items.find((z) => z.uid === uid);
-  if (!y) return;
-  y.post = { ...(y.post || {}), ...post }; stSaveShorts(g, j);
-  send('short-post', { group: g, uid, post: y.post });
-};
-H('st:shorts-publish', (g, uids, edit) => {
+// ---------------- на YouTube: відкриваємо сторінку завантаження в браузері користувача, поруч - папка з файлом, опис уже скопійовано.
+// Назву YouTube бере з імені файла. (Buffer з 29.12.2026 не публікує на YouTube безплатно, тому посередника більше немає)
+fs.rm(path.join(HOME, 'buffer-key.bin'), { force: true }, () => {});
+const YT_UPLOAD = 'https://www.youtube.com/upload';
+async function toYouTube(file, text) {
+  if (text) await clipboard.writeText(String(text).slice(0, 5000));
+  if (process.env.CV_YT_UPLOAD) { fs.appendFileSync(process.env.CV_YT_UPLOAD, JSON.stringify({ file, text, clip: await clipboard.readText() }) + '\n'); return; }   // для тестів
+  await shell.openExternal(YT_UPLOAD);
+  setTimeout(() => shell.showItemInFolder(file), 1500);   // папка - поверх браузера: звідти файл і перетягують
+}
+H('st:short-youtube', (g, edit, uid) => {
   const no = stIdle(g); if (no) return no;
-  const ch = settings.bufferChannel;
-  if (!bufKey.get() || !ch) return { ok: false, message: tr('Спершу підключіть YouTube.') };
-  stEditShorts(g, edit);
-  uids = (Array.isArray(uids) ? uids : []).map(String);
+  stEditShorts(g, edit); uid = String(uid);
   return stTask(g, 'shorts', async (r) => {
-    const failed = await stRenderShorts(g, r, uids, true);   // один не зібрався - решта все одно піде
-    const dir = stShortsDir(g), src = stSources(g), privacy = settings.stShortPrivacy, todo = stShorts(g).items.filter((x) => uids.includes(x.uid) && !(x.post && x.post.state === 'sending') && clips.isFresh(x, src.get(x.video), dir));
-    if (failed && !todo.length) throw failed;
-    let n = 0;
-    for (const [i, x] of todo.entries()) {
-      stUpdate(g, { stage: 'publish', done: i * 100 + 5, total: todo.length * 100 });
-      const o = bufOpts(r.abort.signal);
-      const asset = await buffer.upload(o, path.join(dir, x.file), ch.org);
-      if (r.stopped) throw new ai.Stop('stopped');
-      stUpdate(g, { stage: 'publish', done: i * 100 + 80, total: todo.length * 100 });
-      // спершу записуємо «могло вийти»: якщо програму закриють посеред запиту, вона не запропонує опублікувати те саме вдруге
-      stSetPost(g, x.uid, { id: null, state: 'unknown', at: Date.now(), privacy, url: null, error: null });
-      let p;
-      try { p = await buffer.publish(bufOpts(), { channelId: ch.id, assetId: asset, title: x.title, text: clips.fullDescription(x), privacy }); }   // цей запит не перериваємо
-      catch (err) { if (!err.sent) stSetPost(g, x.uid, { state: 'error', error: String(err.message || err) }); throw err; }
-      log('story', g, 'short published', x.hid, p.id, p.status);
-      stSetPost(g, x.uid, { id: p.id, state: 'sending' });
-      n++;
-    }
-    stPollPosts(g);
-    return { published: n, warn: failed ? String(failed.message || failed) : null };
+    await stRenderShorts(g, r, [uid]);   // змінили краї чи назву - спершу оновлюємо файл
+    const j = stShorts(g), x = j.items.find((y) => y.uid === uid); if (!x || !x.file) return { ok: false };
+    await toYouTube(path.join(stShortsDir(g), x.file), clips.fullDescription(x));
+    x.went = Date.now(); stSaveShorts(g, j);
   });
 });
-// Buffer публікує сам, ще хвилину-другу: питаємо, чим скінчилось, і показуємо посилання
-const stPolls = new Set();
-async function stPollPosts(g) {
-  if (stPolls.has(g)) return;
-  stPolls.add(g);
-  try {
-    for (let i = 0, wait = 5; i < 40; i++, wait = Math.min(60, wait * 1.5)) {
-      const list = stShorts(g).items.filter((x) => x.post && x.post.state === 'sending' && x.post.id);
-      for (const x of list) if (Date.now() - x.post.at > 3600e3) stSetPost(g, x.uid, { state: 'unknown' });   // година без відповіді - хай перевірить сам користувач
-      if (!list.length || !bufKey.get()) return;
-      await new Promise((res) => setTimeout(res, (process.env.CV_BUFFER_API ? 0.3 : wait) * 1000));
-      for (const x of list) {
-        try { const s = await buffer.status(bufOpts(), x.post.id); if (s.state !== 'sending') { log('story', g, 'short post', x.post.id, JSON.stringify(s)); stSetPost(g, x.uid, s); } }
-        catch (err) { log('story', g, 'short post status', String(err.message || err)); if (err.code === 'NOT_FOUND') stSetPost(g, x.uid, { state: 'unknown' }); if (err.kind === 'key') return; }
-      }
-    }
-  } finally { stPolls.delete(g); }
-}
-H('st:copy', (s) => { clipboard.writeText(String(s || '').slice(0, 6000)); return { ok: true }; });
+H('st:copy', async (s) => { await clipboard.writeText(String(s || '').slice(0, 6000)); return { ok: true }; });
 // ---------------------------------------------------------------- транскрипти каналу
 // Канал - окреме завдання: йде годинами чи днями (ліміт Groq), тож живе поруч зі списком відео, а не в ньому.
 let chans = [];

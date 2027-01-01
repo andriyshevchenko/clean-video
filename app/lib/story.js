@@ -154,6 +154,69 @@ const zero = () => ({ prompt: 0, completion: 0, cost: 0 });
 const addUsage = (a, u) => { a.prompt += u.prompt || 0; a.completion += u.completion || 0; a.cost += u.cost || 0; return a; };
 const metered = (o, sum) => ({ ...o, onUsage: (u) => { addUsage(sum, u); o.onUsage && o.onUsage(u); } });
 
+// ---- дописування: новий запис додає свої розділи, написане раніше лишається слово в слово
+function appendPrompt(lang, game, fix) {
+  return [
+    `You are the chronicler of one gameplay playthrough${game ? ' of ' + game : ''}. The player tries to finish the game without dying. The chronicle below is already written and read.`,
+    fix ? 'The log of one recording was corrected. Write again only the passage marked PASSAGE, using the digests. Everything before and after it stays as it is, so the new passage must fit between them.'
+      : 'New recordings have arrived. Write only the continuation: what these recordings add. Do not retell, summarize or change the earlier parts.',
+    'Keep the tone and style of the existing chronicle. Use only facts from the digests.',
+    `Write in ${langName(lang)}. Keep names of places, items, characters and quests as in the game.`,
+    'Answer with JSON only:',
+    '{"parts":[{"title":"","videos":["V1"],"text":""}],"progress":[{"video":"V1","text":""}],"now":"","top":["V1H3"]}',
+    `- parts: ${fix ? 'the passage, by stages' : 'the new parts, usually 1-2 per recording (one per big location or turning point)'}, 3-8 sentences each.`,
+    '- progress: how the character grew - gear, money, reputation; at most one short line per recording, none if nothing changed.',
+    '- now: where the player stands at the end of the last digest and what lies ahead.',
+    '- top: ids of the 2-5 strongest highlights of each recording.',
+  ].join('\n');
+}
+function cleanPatch(j, ix, ids) {
+  const c = cleanOverall(j, ix); if (!c) return null;
+  const own = new Set(ids);
+  return { parts: c.parts.map((p) => (p.videos.length ? p : { ...p, videos: [...ids] })), progress: c.progress.filter((p) => own.has(p.video)), now: c.now, top: c.top.filter((h) => own.has(h.split('#')[0])) };
+}
+// попередня хроніка - поруч, у story.prev.json
+const keepOld = (dir) => { try { fs.copyFileSync(path.join(dir, 'story.json'), path.join(dir, 'story.prev.json')); } catch { } };
+// old - готова хроніка тією самою мовою. Платимо за дайджест кожного нового (чи зміненого) запису й за його розділи - однаково, скільки б записів уже було
+async function append(o, oo, usage, videos, old, digestOf) {
+  const model = o.model || ai.DEFAULT_MODEL, hash = new Map(videos.map((v) => [v.id, eventsHash(v.events)])), have = new Map((old.videos || []).map((v) => [v.id, v.hash])), at = new Map(videos.map((v, i) => [v.id, i]));
+  // запис саги, якого зараз не прочитати (його саме дорозпізнають, диск відключено), не прибрано: його розділи лишаються
+  const known = new Set(o.known || []), order = new Map([...new Set([...videos.map((v) => v.id), ...[...have.keys()].filter((id) => known.has(id))])].map((id) => ({ id })).sort(byOrder).map((v, i) => [v.id, i])), newest = [...order.keys()].pop();
+  const D = new Map(old.digests.filter((d) => order.has(d.id)).map((d) => [d.id, d])), fresh = videos.filter((v) => have.get(v.id) !== hash.get(v.id) || !D.has(v.id)), gone = [...have.keys()].filter((id) => !order.has(id));
+  if (!fresh.length && !gone.length) return { ...old, usage };
+  let ov = { ...old.overall, parts: old.overall.parts.map((p) => ({ ...p, videos: (p.videos || []).filter((id) => order.has(id)) })).filter((p, i) => p.videos.length || !(old.overall.parts[i].videos || []).length), progress: (old.overall.progress || []).filter((p) => order.has(p.video)), top: (old.overall.top || []).filter((h) => order.has(h.split('#')[0])) };
+  const done = new Map([...have].filter(([id, h]) => order.has(id) && D.has(id) && (!hash.has(id) || hash.get(id) === h))), byOrd = (a, b) => order.get(a) - order.get(b);
+  keepOld(o.dir);
+  const save = () => {
+    const ids = [...done.keys()].sort(byOrd), st = { ...old, v: 1, lang: o.lang, model, game: o.game || null, at: Date.now(), usage, videos: ids.map((id) => ({ id, hash: done.get(id) })), digests: ids.map((id) => D.get(id)), overall: ov };
+    writeAtomic(path.join(o.dir, 'story.json'), JSON.stringify(st, null, 1)); return st;
+  };
+  // усі нові в кінці дописуємо разом; виправлений чи вставлений посередині - окремо
+  let k = videos.length; while (k > 0 && !have.has(videos[k - 1].id)) k--;
+  const tail = videos.slice(k), groups = [...fresh.filter((v) => !tail.includes(v)).map((v) => [v]), ...(tail.length ? [tail] : [])], total = fresh.length + groups.length;
+  let n = 0; const tick = (stage) => o.onProgress && o.onProgress({ stage, done: n, total, usage });
+  for (const g of groups) {
+    const ids = g.map((v) => v.id), fix = have.has(ids[0]);
+    for (const v of g) { tick('digest'); const i = at.get(v.id), before = videos.slice(0, i).reverse().find((x) => D.has(x.id)); D.set(v.id, await digestOf(v, i, before ? D.get(before.id) : null)); n++; }
+    tick('overall');
+    const own = new Set(ids), hit = ov.parts.map((p, i) => (p.videos.some((id) => own.has(id)) ? i : -1)).filter((i) => i >= 0);
+    // розділи про цей запис - або місце за останнім розділом про раніші записи
+    // переписуємо лише перший суцільний уривок про цей запис; що між уривками - чуже, його не чіпаємо
+    let len = 0; while (len < hit.length && hit[len] === hit[0] + len) len++;
+    const from = hit.length ? hit[0] : ov.parts.reduce((a, p, i) => (!p.videos.length || p.videos.some((id) => byOrd(id, ids[0]) < 0) ? i + 1 : a), 0);
+    const cut = ov.parts.slice(from, from + len), all = [...new Set([...ids, ...cut.flatMap((p) => p.videos)])].filter((id) => D.has(id)).sort(byOrd), ix = index(all.map((id) => D.get(id)));
+    const say = (l) => l.map((p) => `## ${p.title}\n${p.text}`).join('\n\n');
+    const user = [`Chronicle: ${ov.title}. ${ov.logline}`, ov.parts.slice(0, from).length ? say(ov.parts.slice(0, from)) : '(nothing before)', len ? 'PASSAGE (write it again):\n' + say(cut) : null, ov.parts.length > from + len ? 'WHAT FOLLOWS (do not write it):\n' + say(ov.parts.slice(from + len)) : null,
+      `DIGESTS${fix || len ? '' : ' OF THE NEW RECORDINGS'}:\n` + all.map((id, i) => digestText(D.get(id), 'V' + (i + 1))).join('\n\n')].filter(Boolean).join('\n\n');
+    const p = await ai.askJson(oo, [{ role: 'system', content: appendPrompt(o.lang, o.game, !!len) }, { role: 'user', content: user }], { maxTokens: 24000, check: (j) => cleanPatch(j, ix, ids) });
+    ov = { ...ov, parts: [...ov.parts.slice(0, from), ...p.parts, ...ov.parts.slice(from + len).filter((x) => !x.videos.length || x.videos.some((id) => !own.has(id)))], progress: [...ov.progress.filter((x) => !own.has(x.video)), ...p.progress].sort((a, b) => byOrd(a.video, b.video)),
+      top: [...ov.top.filter((h) => !own.has(h.split('#')[0])), ...p.top], now: own.has(newest) && p.now ? p.now : ov.now };
+    for (const v of g) done.set(v.id, hash.get(v.id));
+    n++; save();   // зупинили чи скінчились гроші - дописане лишається
+  }
+  return save();
+}
+
 // Хроніка. o: { dir, videos: [{ id, events, duration_ms }], lang, game, url, key, model, signal, fetch, onUsage, onWait, onProgress }
 // Дайджест кожного відео кешується: додали нове відео - платимо лише за нього і за загальну історію
 async function build(o) {
@@ -169,9 +232,7 @@ async function build(o) {
   let since = 0;
   if (o.again) { const m = readJson(mark); since = m && m.at && m.lang === o.lang && m.model === (o.model || ai.DEFAULT_MODEL) ? m.at : Date.now(); writeAtomic(mark, JSON.stringify({ at: since, lang: o.lang, model: o.model || ai.DEFAULT_MODEL })); }
   const recent = (f) => { try { return fs.statSync(f).mtimeMs >= since - 1000; } catch { return false; } };
-  let prev = null;
-  for (const [i, v] of videos.entries()) {
-    o.onProgress && o.onProgress({ stage: 'digest', done: i, total: videos.length + 1, usage });
+  const digestOf = async (v, i, prev) => {
     // ключ - лише власний журнал: змінився один запис чи вибрали іншу модель - прочитане вдруге не читаємо й не оплачуємо
     const h = eventsHash(v.events), key = sha([PROMPT_V, o.lang, o.game || '', h]);
     const file = path.join(cache, v.id + '-' + key + '.json');
@@ -184,8 +245,15 @@ async function build(o) {
       d.duration_ms = v.duration_ms || endOf(v.events[v.events.length - 1]);
       writeAtomic(file, JSON.stringify(d));
     }
-    digests.push(d);
-    prev = d; keys.push(key);
+    keys[i] = key;
+    return d;
+  };
+  // хроніка вже є - лише дописуємо; переписуємо повністю тільки на прохання (again) або іншою мовою
+  const had = since ? null : readJson(path.join(o.dir, 'story.json'));
+  if (had && had.overall && had.lang === o.lang && Array.isArray(had.digests) && had.overall.parts.length && had.digests.length) return append(o, oo, usage, videos, had, digestOf);
+  for (const [i, v] of videos.entries()) {
+    o.onProgress && o.onProgress({ stage: 'digest', done: i, total: videos.length + 1, usage });
+    digests.push(await digestOf(v, i, digests[i - 1] || null));
   }
   o.onProgress && o.onProgress({ stage: 'overall', done: videos.length, total: videos.length + 1, usage });
   const ix = index(digests);
@@ -193,14 +261,11 @@ async function build(o) {
   // якщо якийсь запис переписали пізніше, загальна історія застаріла: номери найкращих моментів у ній від старих
   const stale = () => { try { const t = fs.statSync(okey).mtimeMs; return videos.some((v, i) => fs.statSync(path.join(cache, v.id + '-' + keys[i] + '.json')).mtimeMs > t); } catch { return false; } };
   let overall = since || stale() ? null : readJson(okey);
-  if (!overall && !since && !stale()) {   // та сама модель і ті самі журнали, що й минулого разу, - загальну історію не переписуємо
-    const old = readJson(path.join(o.dir, 'story.json')), same = (x) => JSON.stringify((x || []).map((v) => [v.id, v.hash]));
-    if (old && old.overall && old.model === model && old.lang === o.lang && same(old.videos) === same(videos.map((v) => ({ id: v.id, hash: eventsHash(v.events) })))) overall = old.overall;
-  }
   if (!overall) {
     overall = await ai.askJson(oo, [{ role: 'system', content: overallPrompt(o.lang, o.game) }, { role: 'user', content: digests.map((d, i) => digestText(d, 'V' + (i + 1))).join('\n\n') }], { maxTokens: 24000, check: (j) => cleanOverall(j, ix) });
     writeAtomic(okey, JSON.stringify(overall));
   }
+  keepOld(o.dir);
   const story = { v: 1, lang: o.lang, model, game: o.game || null, at: Date.now(), usage, videos: videos.map((v) => ({ id: v.id, hash: eventsHash(v.events) })), digests, overall };
   writeAtomic(path.join(o.dir, 'story.json'), JSON.stringify(story, null, 1));
   if (since) fs.rmSync(mark, { force: true });

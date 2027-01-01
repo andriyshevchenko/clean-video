@@ -59,6 +59,8 @@ function chunks(manifest) {
 }
 
 const mmss = (ms) => { const s = Math.round(ms / 1000); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
+// Цей текст - слово в слово той, з яким розпізнавання було найточнішим (0.7.29). Не додавати сюди інших завдань:
+// щойно модель ще й шукала технічні моменти, вона почала вигадувати постріли й зайвих людей. Технічне - окремий прохід (scanTechnical).
 function prompt(manifest) {
   const lang = LANG[manifest.language] || manifest.language || 'the language of the game';
   return [
@@ -67,8 +69,8 @@ function prompt(manifest) {
     'Do not invent anything that is not visible or audible. Routine walking with nothing happening is one "travel" event, not many.',
     'All times are in seconds from the start of THIS clip.',
     'Answer with JSON only, no other text:',
-    '{"events":[{"t_start_s":0,"t_end_s":0,"best_s":0,"location":"","summary":"","heard":null,"tags":[],"hp":null,"importance":1,"text_seen":null,"continues_previous":false}],"technical":[{"start_s":0,"end_s":0,"kind":"menu"}]}',
-    `- location, summary, heard, text_seen: in ${lang}. location - the game location if you can tell (from the map, PDA, signs, speech), else null. The location changes only through a loading screen or a transition: without one, stay with the location of the previous clip.`,
+    '{"events":[{"t_start_s":0,"t_end_s":0,"best_s":0,"location":"","summary":"","heard":null,"tags":[],"hp":null,"importance":1,"text_seen":null,"continues_previous":false}]}',
+    `- location, summary, heard, text_seen: in ${lang}. location - the game location if you can tell (from the map, PDA, signs, speech), else null.`,
     '- heard: important sounds or speech in this event (short), else null.',
     `- tags: only from ${JSON.stringify(TAGS)}.`,
     `- hp: health bar state, one of ${JSON.stringify(HP)}, or null if not visible.`,
@@ -76,8 +78,6 @@ function prompt(manifest) {
     '- text_seen: important on-screen text (PDA messages, dialog lines, item names), else null.',
     '- best_s: the moment that shows the event best.',
     '- continues_previous: true only for the first event if it is the same event that the previous clip ended with.',
-    tech.RULE,
-    '- Write no events about the technical parts.',
   ].join('\n');
 }
 
@@ -249,7 +249,7 @@ async function doChunk(o, ch, prev, prior) {
       o.log && o.log('ai: cannot cut minute ' + ch.k + ': ' + String(e.message).slice(0, 300));
       return { k: ch.k, events: [], usage: { prompt: prior ? prior.prompt : 0, completion: prior ? prior.completion : 0, cost: prior ? prior.cost || 0 : 0 }, failed: true };
     }
-    if (!got) return { k: ch.k, events: [], technical: [], usage: { prompt: 0, completion: 0, cost: 0 } };   // за кінцем відео
+    if (!got) return { k: ch.k, events: [], usage: { prompt: 0, completion: 0, cost: 0 } };   // за кінцем відео
     fs.renameSync(got, clip);
   }
   // гроші, витрачені на попередні невдалі спроби цієї хвилини, теж рахуємо
@@ -368,6 +368,12 @@ function writeEvents(o, manifest, results, total) {
 function savedModels(dir) {
   let list = []; try { list = fs.readdirSync(path.join(dir, '.state')); } catch { }
   return list.map((d) => new RegExp('^ai-(.+)-v' + PROMPT_V + '$').exec(d)).filter(Boolean).map((m) => ({ id: m[1], model: m[1].replace('_', '/') }));
+}
+// відповіді моделі відкладаємо поруч: наступне розпізнавання почнеться з нуля, а оплачене лишиться на диску
+function setAside(dir, id) {
+  const d = path.join(dir, '.state', 'ai-' + id + '-v' + PROMPT_V); if (!fs.existsSync(d)) return;
+  let to = d + '-old'; for (let i = 2; fs.existsSync(to); i++) to = d + '-old-' + i;
+  fs.renameSync(d, to);
 }
 function rebuild(dir, id, model) {
   const manifest = readJson(path.join(dir, 'manifest.json')), sd = path.join(dir, '.state', 'ai-' + id + '-v' + PROMPT_V);
@@ -497,4 +503,4 @@ async function balance(key, opts = {}) {
   return d && Number.isFinite(Number(d.total_credits)) ? Number(d.total_credits) - (Number(d.total_usage) || 0) : null;
 }
 
-module.exports = { recognize, scanTechnical, logId, savedModels, rebuild, askJson, cutClip, videoPart, secToMs, sleep, checkKey, balance, chunks, clean, toAbs, parseJson, merge, Stop, ApiError, DEFAULT_URL, DEFAULT_MODEL, TAGS };
+module.exports = { recognize, scanTechnical, logId, savedModels, setAside, rebuild, askJson, cutClip, videoPart, secToMs, sleep, checkKey, balance, chunks, clean, toAbs, parseJson, merge, Stop, ApiError, DEFAULT_URL, DEFAULT_MODEL, TAGS };

@@ -9,67 +9,67 @@
 <body>
 <header class="titlebar">
   <div class="brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><b></b><i></i><i></i></span>Clean Video</div>
-  <div class="tb-right">
-    <button class="account" id="accountBtn" title="Акаунт YouTube"><span class="dot"></span><span id="accountText">Перевіряю вхід…</span></button>
-    <button class="icon-btn" id="logBtn" title="Відкрити журнал (log.txt)" aria-label="Відкрити журнал">
-      <svg viewBox="0 0 24 24" width="19" height="19"><path fill="currentColor" d="M6 2h9l5 5v13a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Zm8 1.5V8h4.5L14 3.5ZM7 11h10v1.6H7V11Zm0 3.5h10v1.6H7v-1.6Zm0 3.5h7v1.6H7V18Z"/></svg>
-    </button>
-    <button class="icon-btn" id="settingsBtn" title="Налаштування" aria-label="Налаштування">
-      <svg viewBox="0 0 24 24" width="20" height="20"><path fill="currentColor" d="M12 15.5A3.5 3.5 0 1 1 12 8.5a3.5 3.5 0 0 1 0 7Zm7.4-2.5a7.6 7.6 0 0 0 0-2l2.1-1.6-2-3.5-2.5 1a7.4 7.4 0 0 0-1.7-1l-.4-2.7h-4l-.4 2.7c-.6.3-1.2.6-1.7 1l-2.5-1-2 3.5L4.6 11a7.6 7.6 0 0 0 0 2l-2.1 1.6 2 3.5 2.5-1c.5.4 1.1.7 1.7 1l.4 2.7h4l.4-2.7c.6-.3 1.2-.6 1.7-1l2.5 1 2-3.5-2.1-1.6Z"/></svg>
-    </button>
-  </div>
 </header>
+<nav class="rail" id="rail" aria-label="Розділи">
+  <div class="lib-tabs">
+    <button type="button" data-view="lib" class="on"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M4 5h16a1.5 1.5 0 0 1 1.5 1.5v11A1.5 1.5 0 0 1 20 19H4a1.5 1.5 0 0 1-1.5-1.5v-11A1.5 1.5 0 0 1 4 5Zm6 3.7v6.6l5.6-3.3L10 8.7Z"/></svg><span class="rl">Відео</span></button>
+    <button type="button" data-view="subs"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M5 4h14v1.7H5V4ZM3.5 7.3h17v1.7h-17V7.3ZM4 10.7h16a1.5 1.5 0 0 1 1.5 1.5v6.3A1.5 1.5 0 0 1 20 20H4a1.5 1.5 0 0 1-1.5-1.5v-6.3a1.5 1.5 0 0 1 1.5-1.5Zm6.2 2.1v5.1l4.4-2.5-4.4-2.6Z"/></svg><span class="rl">Підписки</span></button>
+    <button type="button" data-view="ev"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M5 3h11.5A2.5 2.5 0 0 1 19 5.5V21l-3-1.8-3 1.8-3-1.8L7 21V7H4.5A1.5 1.5 0 0 1 3 5.5 2.5 2.5 0 0 1 5 3Zm4.5 5v1.7h6.8V8H9.5Zm0 3.6v1.7h6.8v-1.7H9.5Z"/></svg><span class="rl">Саги</span></button>
+    <button type="button" data-view="chan"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M4 4h16a1.5 1.5 0 0 1 1.5 1.5v10A1.5 1.5 0 0 1 20 17h-8l-5 4v-4H4a1.5 1.5 0 0 1-1.5-1.5v-10A1.5 1.5 0 0 1 4 4Zm2.5 4v1.7h11V8h-11Zm0 3.6v1.7h7.5v-1.7H6.5Z"/></svg><span class="rl">Транскрипти</span></button>
+  </div>
+  <span class="grow"></span>
+  <button type="button" class="rail-b" id="settingsBtn"><svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20"><path fill="currentColor" d="M12 15.5A3.5 3.5 0 1 1 12 8.5a3.5 3.5 0 0 1 0 7Zm7.4-2.5a7.6 7.6 0 0 0 0-2l2.1-1.6-2-3.5-2.5 1a7.4 7.4 0 0 0-1.7-1l-.4-2.7h-4l-.4 2.7c-.6.3-1.2.6-1.7 1l-2.5-1-2 3.5L4.6 11a7.6 7.6 0 0 0 0 2l-2.1 1.6 2 3.5 2.5-1c.5.4 1.1.7 1.7 1l.4 2.7h4l.4-2.7c.6-.3 1.2-.6 1.7-1l2.5 1 2-3.5-2.1-1.6Z"/></svg><span class="rl">Налаштування</span></button>
+  <button type="button" class="rail-b account" id="accountBtn"><span class="dot"></span><span class="rl" id="accountText">Перевіряю вхід…</span></button>
+</nav>
 
 <main id="home">
-  <section class="composer">
-    <h1>Вставте посилання, решту програма зробить сама</h1>
-    <form id="addForm" class="url-row" autocomplete="off">
-      <input id="url" type="text" spellcheck="false" placeholder="https://www.youtube.com/watch?v=…">
-      <div class="seg" id="quality" role="radiogroup" aria-label="Якість">
-        <button type="button" data-v="max" role="radio" title="Найвища якість YouTube (до 4K, AV1/VP9), файл MKV">Найкраща</button>
-        <button type="button" data-v="phone" role="radio" title="До 1080p, H.264, файл MP4: грає на будь-якому пристрої">1080p</button>
-        <button type="button" data-v="720" role="radio" title="До 720p, H.264, файл MP4: удвічі менше місця за 1080p">720p</button>
-        <button type="button" data-v="480" role="radio" title="До 480p, H.264, файл MP4: ще вдвічі менше місця, для повільного інтернету">480p</button>
-        <button type="button" data-v="audio" role="radio" title="Лише звукова доріжка, M4A">Лише звук</button>
+  <div id="banners"></div>
+  <section id="libPage">
+    <div class="page-head"><h1>Відео</h1></div>
+    <section class="composer">
+      <form id="addForm" class="url-row" autocomplete="off">
+        <input id="url" type="text" spellcheck="false" placeholder="Вставте посилання на YouTube" aria-label="Посилання на YouTube">
+        <select id="quality" aria-label="Якість">
+          <option value="max">Найкраща якість</option><option value="phone">1080p, MP4</option><option value="720">720p, MP4</option><option value="480">480p, MP4</option><option value="audio">Лише звук</option>
+        </select>
+        <button class="ghost watch-btn" id="watchBtn" type="button" title="Дивитися без матів, не чекаючи скачування: звичайне відео - з початку, трансляцію - наживо із затримкою">Дивитися одразу</button>
+        <button class="primary" id="addBtn" type="submit" title="Скачати відео на комп'ютер і створити очищений файл">Скачати</button>
+      </form>
+      <div class="composer-opts">
+        <label class="switch"><input type="checkbox" id="autoClean"><span></span>Прибрати мати після скачування</label>
+        <span class="grow"></span>
+        <button class="link" id="addFileBtn" type="button">Очистити файл з комп'ютера</button>
+        <details class="live">
+          <summary>Додатково</summary>
+          <div class="pop">
+            <b>Якщо це трансляція</b>
+            <label class="check"><input type="checkbox" id="liveFromStart"> Скачати з початку, якщо вже йде</label>
+            <label class="check"><input type="checkbox" id="waitLive"> Чекати, якщо ще не почалась</label>
+            <button class="link" id="checkBtn" type="button">Перевірити доступ до відео</button>
+          </div>
+        </details>
       </div>
-      <button class="ghost watch-btn" id="watchBtn" type="button" title="Дивитися без матів, не чекаючи скачування: звичайне відео - з початку, трансляцію - наживо із затримкою">Дивитися одразу</button>
-      <button class="primary" id="addBtn" type="submit" title="Скачати відео на комп'ютер і створити очищений файл">Скачати</button>
-    </form>
-    <div class="composer-opts">
-      <label class="switch"><input type="checkbox" id="autoClean"><span></span>Очистити від матів після скачування</label>
-      <details class="live">
-        <summary>Трансляція</summary>
-        <div class="pop">
-          <label class="check"><input type="checkbox" id="liveFromStart"> Скачувати з початку, якщо трансляція вже йде</label>
-          <label class="check"><input type="checkbox" id="waitLive"> Чекати, якщо ще не почалась</label>
-        </div>
-      </details>
-      <span class="grow"></span>
-      <button class="link" id="checkBtn" type="button">Перевірити доступ</button>
-      <button class="link" id="addFileBtn" type="button">Очистити файл з комп'ютера</button>
-    </div>
-    <div class="check-result" id="checkResult" hidden></div>
+      <div class="check-result" id="checkResult" hidden></div>
+    </section>
+    <div class="lib-head"><h2>Мої відео <span id="libCount"></span></h2><span class="grow"></span>
+      <input id="search" type="search" placeholder="Пошук за назвою" aria-label="Пошук за назвою" spellcheck="false">
+      <button class="link" id="libFolder" title="Відкрити папку з відео"></button></div>
+  <section class="jobs" id="jobs" aria-live="polite"></section>
+  <div class="empty" id="empty" hidden>
+    <div class="empty-art" aria-hidden="true"></div>
+    <p id="emptyText">Тут з'являться відео з вашої папки. Вставте посилання вище або перетягніть файл у вікно.</p>
+  </div>
   </section>
 
-  <div id="banners"></div>
 
-  <div class="lib-head">
-    <div class="lib-tabs" role="tablist">
-      <button role="tab" data-view="lib" class="on">Мої відео <span id="libCount"></span></button>
-      <button role="tab" data-view="subs">Нове з підписок</button>
-      <button role="tab" data-view="chan">Транскрипти каналів</button>
-      <button role="tab" data-view="ev">Саги</button>
-    </div>
-    <input id="search" type="search" placeholder="Пошук за назвою" spellcheck="false">
-    <span class="grow"></span>
-    <button class="link" id="libFolder" title="Відкрити папку з відео"></button>
-    <button class="link" id="subsRefresh" hidden>Оновити</button>
-  </div>
   <section class="subs" id="subs" hidden>
+    <div class="page-head"><h1>Підписки</h1><span class="grow"></span><button class="ghost" id="subsRefresh" type="button">Оновити</button></div>
     <div class="chips" id="chips"></div>
     <div class="subs-list" id="subsList"></div>
   </section>
   <section class="chan" id="chanView" hidden>
+    <div class="page-head"><h1>Транскрипти каналів</h1></div>
+    <p class="page-sub">Дослівний текст усіх відео каналу, з часом кожного слова.<span id="chanGroqNote"> Безкоштовно до 8 годин звуку на добу.</span></p>
     <form id="chanForm" class="url-row chan-form" autocomplete="off">
       <input id="chanUrl" type="text" spellcheck="false" placeholder="https://www.youtube.com/@назва-каналу" aria-label="Посилання на канал">
       <select id="chanLang" aria-label="Мова відео">
@@ -80,68 +80,21 @@
       </select>
       <button class="primary" id="chanStart" type="submit">Почати</button>
     </form>
+    <details class="more-opts"><summary>Параметри</summary>
     <div class="composer-opts chan-opts">
       <label class="switch" id="chanSpkRow"><input type="checkbox" id="chanSpk"><span></span>Визначати, хто говорить (спікери)</label>
       <label class="switch" title="Інакше звук видаляється, щойно відео розпізнане: на диску одночасно лише 1-2 файли"><input type="checkbox" id="chanKeep"><span></span>Залишати звук</label>
       <span class="grow"></span>
       <span class="chan-dir">Папка: <button class="link" id="chanDir" type="button" title="Вибрати іншу папку"></button></span>
     </div>
-    <p class="chan-note">Для кожного відео й трансляції каналу: metadata.json і дослівний текст із часом кожного слова (Whisper large-v3). Звук скачується наперед лише на одне відео і видаляється після розпізнавання. Готові відео пропускаються, тож після збою досить натиснути «Продовжити».</p>
-    <p class="chan-note" id="chanGroqNote">Безкоштовний Groq розпізнає приблизно 8 годин звуку на добу. Великий канал займе кілька днів: програма сама чекатиме ліміт і продовжить, поки вона відкрита.</p>
+      <p class="chan-note">Звук скачується наперед лише на одне відео і видаляється після розпізнавання. Готові відео пропускаються: після збою досить натиснути «Продовжити».</p>
+    </details>
     <div id="chanList"></div>
   </section>
   <section class="chan ev" id="evView" hidden>
-    <div class="ev-actions">
-      <button class="primary" id="sagaNew" type="button">Нова сага…</button>
-      <span class="chan-note saga-lead">Сага - одне проходження: папка з відео, журнал кожного запису, спільна хроніка і Shorts з її моментів.</span>
-    </div>
+    <div class="page-head"><h1>Саги</h1><span class="grow"></span><button class="primary" id="sagaNew" type="button">Нова сага</button></div>
     <div id="stCards"></div>
-    <details class="ev-settings" id="evSettings">
-      <summary>Налаштування розпізнавання</summary>
-      <div class="ev-grid">
-        <label class="field" data-server><span>Кадри</span>
-          <select id="evInterval"><option value="2000">1 кадр кожні 2 с</option><option value="1000">1 кадр щосекунди</option><option value="500">2 кадри щосекунди</option></select></label>
-        <div class="field"><span>Файли саг</span><button class="link" id="evRoot" type="button"></button></div>
-        <h4 class="ev-sub">Розпізнавання подій</h4>
-        <label class="field ev-full"><span>Чим обробляти нові саги</span>
-          <select id="evWay"><option value="agy">Antigravity: усе за підпискою Google</option><option value="claude">OpenRouter + Claude: відео платно, текст за підпискою</option><option value="openrouter">OpenRouter: усе платно за запитами</option><option value="server">Свій сервер (RunPod)</option></select></label>
-        <div class="ev-pane ev-full" data-mode="agy">
-          <p class="hint">Відео дивиться й текст пише Antigravity на вашому компʼютері, за вашою підпискою Google. Окремо платити не треба, але діє ліміт підписки. Gemini Carbon і Neon є лише на платному плані. Google дозволяє запускати Antigravity з інших програм, але може обмежити доступ до нього, якщо вважатиме навантаження надмірним.</p>
-          <div class="way-row"><span id="agyLine" role="status"></span><button class="primary" id="agyGo" type="button" hidden></button></div>
-        </div>
-        <div class="ev-pane ev-full" data-mode="openrouter claude">
-          <p class="hint">Модель дивиться саме відео, зі звуком, у хмарі OpenRouter. Платите лише за розпізнане: ціна видна на картці відео й у «Витратах». Нічого запускати не треба.</p>
-          <div class="ev-grid">
-            <label class="field"><span>Ключ OpenRouter</span>
-              <div class="row"><input id="evAiKey" type="password" spellcheck="false" placeholder="sk-or-…"><button class="ghost" id="evAiKeySave" type="button">Зберегти</button></div>
-              <small id="evAiKeyStatus">Ключ створюється на <button class="link" data-href="https://openrouter.ai/settings/keys">openrouter.ai/settings/keys</button>. Спершу поповніть баланс на <button class="link" data-href="https://openrouter.ai/settings/credits">openrouter.ai/settings/credits</button>.</small></label>
-            <label class="field"><span>Модель для нових саг</span><input id="evAiModel" type="text" spellcheck="false"></label>
-          </div>
-        </div>
-        <div class="ev-pane ev-full" data-mode="server" hidden>
-          <p class="hint">Модель на вашому сервері (напр. vLLM на RunPod) з протоколом OpenAI. Платите за години роботи сервера; вимикайте його, коли не користуєтесь.</p>
-          <div class="ev-grid">
-            <label class="field"><span>Адреса сервера</span><input id="evAiServerUrl" type="text" spellcheck="false" placeholder="https://…-8000.proxy.runpod.net/v1"></label>
-            <label class="field"><span>Модель для нових саг</span><input id="evAiServerModel" type="text" spellcheck="false" placeholder="Qwen/Qwen3-Omni-30B-A3B-Instruct"></label>
-            <label class="field"><span>Ключ сервера (якщо потрібен)</span>
-              <div class="row"><input id="evAiSKey" type="password" spellcheck="false"><button class="ghost" id="evAiSKeySave" type="button">Зберегти</button></div>
-              <small id="evAiSKeyStatus"></small></label>
-            <label class="switch ev-full"><input type="checkbox" id="evUpload"><span></span>Копія кадрів на Hugging Face (якщо сервер забирає їх звідти)</label>
-            <label class="field"><span>Датасет (приватний)</span><input id="evRepo" type="text" spellcheck="false" placeholder="користувач/назва"></label>
-            <label class="field"><span>Токен Hugging Face</span>
-              <div class="row"><input id="evToken" type="password" spellcheck="false" placeholder="hf_…"><button class="ghost" id="evTokenSave" type="button">Зберегти</button></div>
-              <small id="evTokenStatus">Токен з правом запису створюється на <button class="link" data-href="https://huggingface.co/settings/tokens">huggingface.co/settings/tokens</button>.</small></label>
-          </div>
-        </div>
-        <label class="switch ev-full"><input type="checkbox" id="evAiAuto"><span></span>Розпізнавати одразу після кадрів (платно)</label>
-      </div>
-    </details>
   </section>
-  <section class="jobs" id="jobs" aria-live="polite"></section>
-  <div class="empty" id="empty" hidden>
-    <div class="empty-art" aria-hidden="true"></div>
-    <p id="emptyText">Тут з'являться відео з вашої папки. Вставте посилання вище або перетягніть файл у вікно.</p>
-  </div>
 </main>
 
 <!-- перегляд і правка знайдених слів -->
@@ -150,30 +103,31 @@
     <button class="back" id="evBack">Назад</button>
     <h2 id="evTitle"></h2>
     <span class="grow"></span>
-    <button class="ghost" id="evRefresh">Оновити з Hugging Face</button>
-    <button class="ghost" id="evImport">Відкрити events.json…</button>
-    <button class="ghost" id="evExport">Експорт у Markdown</button>
-  </div>
-  <div class="ev-logs" id="evLogs" hidden>
-    <label>Журнал <select id="evLog"></select></label>
-    <button class="ghost" id="evMain" type="button" title="З основного журналу складаються хроніка і Shorts">Зробити основним</button>
-    <button class="link" id="evLogSave" type="button">Зберегти копію…</button>
-    <button class="link" id="evLogDel" type="button">Видалити журнал</button>
+    <div class="ev-logs" id="evLogs" hidden><label>Журнал <select id="evLog"></select></label></div>
+    <div class="more"><button class="icon-btn" type="button" data-menu aria-haspopup="menu" aria-expanded="false" aria-label="Ще">⋯</button><div class="menu fixed" role="menu" hidden>
+      <button type="button" role="menuitem" id="evExport">Зберегти журнал як текст…</button>
+      <button type="button" role="menuitem" id="evLogSave">Зберегти копію журналу…</button>
+      <button type="button" role="menuitem" id="evImport">Відкрити журнал з файлу…</button>
+      <button type="button" role="menuitem" id="evRefresh">Оновити з Hugging Face</button>
+      <button type="button" role="menuitem" id="evMain" title="З основного журналу складаються хроніка і Shorts">Зробити цей журнал основним</button>
+      <button type="button" role="menuitem" id="evLogDel" class="danger">Видалити цей журнал…</button></div></div>
   </div>
   <div class="ev-body">
     <div class="ev-video"><video id="evVideo" controls preload="metadata"></video></div>
     <div class="ev-side">
-      <div class="ev-tabs"><div class="seg small" id="evTabs" role="radiogroup" aria-label="Журнал">
-        <button type="button" role="radio" aria-checked="true" data-v="events">Події</button><button type="button" role="radio" aria-checked="false" data-v="tech"><span>Технічні моменти</span> <span id="tcCount"></span></button></div></div>
+      <div class="tabs" id="evTabs" role="tablist" aria-label="Журнал">
+        <button type="button" role="tab" aria-selected="true" data-v="events">Події</button><button type="button" role="tab" aria-selected="false" data-v="tech" title="Відео для YouTube з цього запису">Монтаж <span id="tcCount"></span></button></div>
       <div class="evp" id="evPaneTech" hidden>
+        <div class="cut-step"><b>Вирізати технічні моменти</b><small>Меню, робочий стіл, вильоти. Якість не погіршується, але на кожному стику може зникнути до кількох секунд гри.</small></div>
         <div class="tc-tools"><button class="primary" id="tcFind" type="button">Знайти моделлю</button><button class="ghost" id="tcAdd" type="button" title="Додати технічний момент там, де зараз відео">Додати тут</button></div>
         <div class="ev-events" id="tcList"></div>
         <div class="tc-foot"><span id="tcInfo" role="status"></span><div class="bar" hidden><i id="tcBar"></i></div>
-          <div class="tc-btns"><button class="ghost" id="tcStop" type="button" hidden>Зупинити</button><button class="ghost" id="tcShow" type="button" hidden>Показати в папці</button><button class="primary" id="tcBuild" type="button" hidden>Зібрати чисте відео</button></div></div>
+          <div class="tc-btns"><button class="ghost" id="tcStop" type="button" hidden>Зупинити</button><button class="ghost" id="tcShow" type="button" hidden>Показати в папці</button><button class="primary" id="tcYt" type="button" hidden>Завантажити на YouTube</button><button class="primary" id="tcBuild" type="button" hidden>Зібрати чисте відео</button></div></div>
       </div>
       <div class="evp" id="evPaneEvents">
       <div class="ev-filters">
-        <select id="evImp" aria-label="Важливість"><option value="0">Усі події</option><option value="3">Важливість 3–5</option><option value="4">Важливість 4–5</option><option value="5">Лише 5</option></select>
+        <input id="evFind" type="search" placeholder="Пошук у подіях" aria-label="Пошук у подіях" spellcheck="false">
+        <select id="evImp" aria-label="Важливість"><option value="0">Усі події</option><option value="3">Важливі</option><option value="4">Дуже важливі</option><option value="5">Найяскравіші</option></select>
         <div class="ev-tags" id="evTags"></div>
       </div>
       <div class="ev-events" id="evEvents"></div>
@@ -184,30 +138,33 @@
 <!-- проходження: хроніка всіх відео з Shorts, розмова -->
 <section id="stView" class="detail" hidden>
   <div class="detail-head">
-    <button class="back" id="stBack">Назад</button>
+    <button class="back" id="stBack">Саги</button>
     <h2 id="stTitle"></h2>
-    <button class="link" id="sagaEdit" type="button">Змінити</button>
-    <span class="grow"></span>
-    <div class="seg" id="stTabs" role="radiogroup" aria-label="Проходження">
-      <button type="button" role="radio" data-v="videos">Відео</button>
-      <button type="button" role="radio" data-v="story">Хроніка</button>
-      <button type="button" role="radio" data-v="chat">Розмова</button>
+    <div class="tabs st-tabs" id="stTabs" role="tablist" aria-label="Сага">
+      <button type="button" role="tab" data-v="videos">Записи</button>
+      <button type="button" role="tab" data-v="story">Хроніка</button>
+      <button type="button" role="tab" data-v="chat">Розмова</button>
     </div>
+    <span class="grow"></span>
+    <button class="way-chip" id="wayChip" type="button" title="Чим обробляти цю сагу"><i></i><span></span></button>
+    <div class="more"><button class="icon-btn" type="button" data-menu aria-haspopup="menu" aria-expanded="false" aria-label="Ще">⋯</button><div class="menu fixed" role="menu" hidden>
+      <button type="button" role="menuitem" id="sagaEdit">Назва, гра і мова…</button>
+      <button type="button" role="menuitem" id="sagaWayBtn">Чим обробляти…</button>
+      <button type="button" role="menuitem" id="sagaClean"></button>
+      <button type="button" role="menuitem" id="stRewrite" hidden>Переписати всю хроніку…</button>
+      <button type="button" role="menuitem" id="sagaFolder">Показати записи в папці</button></div></div>
   </div>
-  <div class="st-way" id="stWay">
-    <label for="stBy">Чим обробляти</label>
-    <select id="stBy"><option value="agy">Antigravity: усе за підпискою Google</option><option value="claude">OpenRouter + Claude: відео платно, текст за підпискою</option><option value="openrouter">OpenRouter: усе платно за запитами</option><option value="server" hidden>Свій сервер (RunPod)</option></select>
-    <select id="stCModel" class="st-cm" aria-label="Модель Claude" hidden><option value="">Claude: стандартна модель</option><option value="opus">Claude Opus, найсильніша</option><option value="sonnet">Claude Sonnet, ощадніша</option><option value="haiku">Claude Haiku, найшвидша</option></select>
-    <span id="wayLine" role="status"></span>
-    <button class="primary" id="wayGo" type="button" hidden></button>
+  <div class="st-way" id="stWay" hidden>
+    <span id="wayLine" role="status"></span><span class="grow"></span>
     <button class="ghost" id="wayCheck" type="button" hidden>Перевірити</button>
+    <button class="primary" id="wayGo" type="button" hidden></button>
   </div>
   <div class="ev-body st-body" id="stBody">
     <div class="st-stage">
-      <div class="ev-video"><video id="stVideo" controls preload="metadata"></video><div class="st-hint" id="stHint">Клацніть на будь-який момент праворуч - він відкриється тут.</div></div>
+      <div class="ev-video"><video id="stVideo" controls preload="metadata"></video><div class="st-hint" id="stHint" hidden></div><button class="icon-btn st-x" id="stX" type="button" title="Закрити відео" aria-label="Закрити відео">✕</button></div>
       <div class="trim" id="trim" hidden>
         <div class="trim-top"><b id="trimName"></b><span id="trimT"></span><span class="grow"></span>
-          <button class="ghost" id="trimPlay" type="button">Дивитись уривок</button><button class="primary" id="trimUp" type="button"></button></div>
+          <button class="ghost" id="trimPlay" type="button">Дивитись уривок</button><button class="primary" id="trimUp" type="button">Завантажити на YouTube</button></div>
         <div class="trim-bar" id="trimBar"><div class="trim-sel" id="trimSel"></div><i class="trim-pos" id="trimPos" hidden></i>
           <button class="trim-h" id="trimS" type="button" role="slider" aria-label="Початок Short"></button><button class="trim-h" id="trimE" type="button" role="slider" aria-label="Кінець Short"></button></div>
         <div class="trim-ends"><span id="trimA"></span><span>Тягніть краї, щоб змінити момент. Середину можна зсунути цілою.</span><span id="trimB"></span></div>
@@ -218,30 +175,26 @@
       <div class="st-task" id="stTask" hidden><div class="st-task-row"><span id="stTaskText"></span><span class="grow"></span><button class="ghost" id="stStop" type="button">Зупинити</button></div><div class="bar"><i id="stBar"></i></div></div>
       <div class="st-err" id="stErr" hidden></div>
       <div class="st-pane" data-p="videos">
-        <div class="st-tools">
+        <div class="next" id="sagaNext" hidden><span id="sagaNextText"></span><span class="grow"></span>
           <button class="primary" id="sagaAddNew" type="button" hidden></button>
           <button class="primary" id="sagaRec" type="button" hidden></button>
-          <button class="ghost" id="sagaClean" type="button" title="Копії записів без запуску гри, меню, робочого столу й вильотів. Оригінали не змінюються" hidden></button>
-          <button class="ghost" id="evPickFiles" type="button">Додати відео…</button>
-          <span class="grow"></span><button class="link" id="sagaFolder" type="button"></button>
+          <button class="primary" id="sagaTell" type="button" hidden></button></div>
+        <div class="st-tools rec-tools">
+          <span class="rec-sum" id="recSum"></span>
+          <div class="chips" id="recFilter" role="group" aria-label="Показати"></div>
+          <span class="grow"></span>
+          <select id="recSort" aria-label="Порядок"><option value="new">Спершу нові</option><option value="old">Спершу старі</option></select>
+          <button class="ghost" id="evPickFiles" type="button">Додати записи…</button>
         </div>
         <div class="st-scroll" id="evList"></div>
       </div>
       <div class="st-pane" data-p="story">
         <div class="st-tools">
-          <button class="primary" id="stBuild" type="button">Скласти хроніку</button>
+          <div class="st-jump" id="stJump"></div><span class="st-sub" id="stFresh"></span><span class="grow"></span>
           <select id="stLang" aria-label="Мова хроніки"><option value="uk">Українською</option><option value="ru">По-русски</option><option value="en">In English</option></select>
-          <span class="st-sub" id="stFresh"></span>
-        </div>
-        <div class="sh-conn" id="shConn" hidden>
-          <b>Публікація на YouTube одним кліком: підключіть канал один раз</b>
-          <ol><li>Відкрийте <button class="link" data-href="https://publish.buffer.com/settings/channels">Buffer</button> (безплатно) і додайте там свій канал YouTube.</li>
-          <li>Створіть <button class="link" data-href="https://publish.buffer.com/settings/api">ключ API</button> з усіма дозволами і вставте його сюди:</li></ol>
-          <div class="row"><input id="shKey" type="password" spellcheck="false" aria-label="Ключ Buffer"><button class="primary" id="shConnect" type="button">Підключити</button></div>
-          <small id="shConnSt">Clean Video не отримує доступу до вашого акаунта Google: публікує Buffer.</small>
+          <button class="primary" id="stBuild" type="button">Скласти хроніку</button>
         </div>
         <div class="st-scroll st-story" id="stStory"></div>
-        <div class="st-foot sh-foot" id="shFoot" hidden><span>Shorts іде на канал</span> <select id="shChan" aria-label="Канал YouTube"></select> <select id="shPriv" aria-label="Хто бачить відео"><option value="public">Видно всім</option><option value="unlisted">За посиланням</option><option value="private">Лише мені</option></select><span class="grow"></span><button class="link" id="shOff" type="button">Відключити</button></div>
       </div>
       <div class="st-pane" data-p="chat" hidden>
         <div class="st-scroll st-chat" id="stChat" aria-live="polite"></div>
@@ -256,10 +209,11 @@
     <h2 id="dTitle"></h2>
     <span class="grow"></span>
     <button class="ghost" id="dStop" hidden>Зупинити</button>
-    <button class="ghost" id="dPlayer">Відкрити в плеєрі</button>
-    <button class="ghost" id="dReveal">Показати у папці</button>
     <button class="ghost" id="dYtm" hidden>У YouTube Music</button>
     <button class="primary" id="dSave" disabled>Створити очищений файл</button>
+    <div class="more"><button class="icon-btn" type="button" data-menu aria-haspopup="menu" aria-expanded="false" aria-label="Ще">⋯</button><div class="menu fixed" role="menu" hidden>
+      <button type="button" role="menuitem" id="dPlayer">Відкрити в плеєрі</button>
+      <button type="button" role="menuitem" id="dReveal">Показати в папці</button></div></div>
   </div>
   <div class="detail-body">
     <div class="stage">
@@ -319,8 +273,8 @@
     </div>
     <aside class="side">
       <div class="tabs" role="tablist">
-        <button role="tab" data-tab="hits" class="on">Знайдені <span id="hitCount"></span></button>
-        <button role="tab" data-tab="text">Увесь текст</button>
+        <button role="tab" data-tab="hits" class="on">Приглушене <span id="hitCount"></span></button>
+        <button role="tab" data-tab="text">Текст</button>
         <button role="tab" data-tab="moments">Моменти <span id="momCount"></span></button>
       </div>
       <div class="tab-pane" id="paneHits"><ol class="hits" id="hits"></ol></div>
@@ -352,15 +306,16 @@
 </section>
 
 <!-- налаштування -->
-<div class="scrim" id="scrim" hidden></div>
-<aside class="drawer" id="drawer" hidden aria-label="Налаштування">
-  <div class="drawer-head"><h2>Налаштування</h2><button class="icon-btn" id="closeDrawer" aria-label="Закрити">✕</button></div>
-  <div class="tabs drawer-tabs" role="tablist">
-    <button role="tab" data-stab="clean" class="on">Очищення</button>
-    <button role="tab" data-stab="yt">YouTube</button>
-    <button role="tab" data-stab="store">Сховище</button>
-    <button role="tab" data-stab="cost">Витрати</button>
-    <button role="tab" data-stab="app">Програма</button>
+<section class="drawer" id="drawer" hidden aria-label="Налаштування">
+  <div class="drawer-head"><h1>Налаштування</h1><button class="icon-btn" id="closeDrawer" aria-label="Закрити">✕</button></div>
+  <div class="drawer-tabs" role="tablist" aria-orientation="vertical" aria-label="Налаштування">
+    <button type="button" role="tab" data-stab="clean" class="on">Очищення</button>
+    <button type="button" role="tab" data-stab="saga">Саги</button>
+    <button type="button" role="tab" data-stab="mom">Моменти у відео</button>
+    <button type="button" role="tab" data-stab="yt">YouTube</button>
+    <button type="button" role="tab" data-stab="store">Сховище</button>
+    <button type="button" role="tab" data-stab="cost">Витрати</button>
+    <button type="button" role="tab" data-stab="app">Про програму</button>
   </div>
   <div class="drawer-body">
     <section data-stab="clean">
@@ -388,8 +343,46 @@
         <select id="sLang"><option value="auto">Визначати автоматично</option><option value="uk">Українська</option><option value="ru">Російська</option><option value="en">Англійська</option></select>
         <small>Якщо мова відома, розпізнавання точніше.</small></label>
     </section>
-    <section data-stab="clean">
-      <h3>Пошук моментів для шортсів (Gemini)</h3>
+    <section data-stab="saga" id="evSettings">
+      <h3>Як обробляти саги</h3>
+      <div class="ev-grid">
+        <label class="field" data-server><span>Кадри</span>
+          <select id="evInterval"><option value="2000">1 кадр кожні 2 с</option><option value="1000">1 кадр щосекунди</option><option value="500">2 кадри щосекунди</option></select></label>
+        <label class="field ev-full"><span>Чим обробляти нові саги</span>
+          <select id="evWay"><option value="agy">Antigravity: усе за підпискою Google</option><option value="claude">OpenRouter + Claude: відео платно, текст за підпискою</option><option value="openrouter">OpenRouter: усе платно за запитами</option><option value="server">Свій сервер (RunPod)</option></select></label>
+        <div class="ev-pane ev-full" data-mode="agy">
+          <p class="hint">Відео дивиться й текст пише Antigravity на вашому компʼютері, за вашою підпискою Google. Окремо платити не треба, але діє ліміт підписки. Gemini Carbon і Neon є лише на платному плані. Google дозволяє запускати Antigravity з інших програм, але може обмежити доступ до нього, якщо вважатиме навантаження надмірним.</p>
+          <div class="way-row"><span id="agyLine" role="status"></span><button class="primary" id="agyGo" type="button" hidden></button></div>
+        </div>
+        <div class="ev-pane ev-full" data-mode="openrouter claude">
+          <p class="hint">Модель дивиться саме відео, зі звуком, у хмарі OpenRouter. Платите лише за розпізнане: ціна видна на картці відео й у «Витратах». Нічого запускати не треба.</p>
+          <div class="ev-grid">
+            <label class="field"><span>Ключ OpenRouter</span>
+              <div class="row"><input id="evAiKey" type="password" spellcheck="false" placeholder="sk-or-…"><button class="ghost" id="evAiKeySave" type="button">Зберегти</button></div>
+              <small id="evAiKeyStatus">Ключ створюється на <button class="link" data-href="https://openrouter.ai/settings/keys">openrouter.ai/settings/keys</button>. Спершу поповніть баланс на <button class="link" data-href="https://openrouter.ai/settings/credits">openrouter.ai/settings/credits</button>.</small></label>
+            <label class="field"><span>Модель для нових саг</span><input id="evAiModel" type="text" spellcheck="false"></label>
+          </div>
+        </div>
+        <div class="ev-pane ev-full" data-mode="server" hidden>
+          <p class="hint">Модель на вашому сервері (напр. vLLM на RunPod) з протоколом OpenAI. Платите за години роботи сервера; вимикайте його, коли не користуєтесь.</p>
+          <div class="ev-grid">
+            <label class="field"><span>Адреса сервера</span><input id="evAiServerUrl" type="text" spellcheck="false" placeholder="https://…-8000.proxy.runpod.net/v1"></label>
+            <label class="field"><span>Модель для нових саг</span><input id="evAiServerModel" type="text" spellcheck="false" placeholder="Qwen/Qwen3-Omni-30B-A3B-Instruct"></label>
+            <label class="field"><span>Ключ сервера (якщо потрібен)</span>
+              <div class="row"><input id="evAiSKey" type="password" spellcheck="false"><button class="ghost" id="evAiSKeySave" type="button">Зберегти</button></div>
+              <small id="evAiSKeyStatus"></small></label>
+            <label class="switch ev-full"><input type="checkbox" id="evUpload"><span></span>Копія кадрів на Hugging Face (якщо сервер забирає їх звідти)</label>
+            <label class="field"><span>Датасет (приватний)</span><input id="evRepo" type="text" spellcheck="false" placeholder="користувач/назва"></label>
+            <label class="field"><span>Токен Hugging Face</span>
+              <div class="row"><input id="evToken" type="password" spellcheck="false" placeholder="hf_…"><button class="ghost" id="evTokenSave" type="button">Зберегти</button></div>
+              <small id="evTokenStatus">Токен з правом запису створюється на <button class="link" data-href="https://huggingface.co/settings/tokens">huggingface.co/settings/tokens</button>.</small></label>
+          </div>
+        </div>
+        <div class="field ev-full"><span>Файли саг</span><button class="link" id="evRoot" type="button"></button></div>
+      </div>
+    </section>
+    <section data-stab="mom">
+      <h3>Пошук моментів для Shorts у скачаному відео</h3>
       <label class="field"><span>Ключ API</span>
         <div class="row"><input id="sGemKey" type="password" spellcheck="false" placeholder="AIza…"><button class="ghost" id="verifyGem">Перевірити</button></div>
         <small id="gemStatus">Ключ створюється на <button class="link" data-href="https://aistudio.google.com/apikey">aistudio.google.com/apikey</button>. Він зберігається лише на цьому комп'ютері.</small>
@@ -457,16 +450,16 @@
       </div>
     </section>
     <section data-stab="app">
-      <h3>Програма</h3>
+      <h3>Про програму</h3>
       <label class="field"><span>Мова програми</span>
         <select id="sUiLang"><option value="">Як у Windows</option><option value="uk" translate="no">Українська</option><option value="ru" translate="no">Русский</option><option value="en" translate="no">English</option></select></label>
       <p class="hint" id="toolsInfo"></p>
       <p class="hint" id="updInfo"></p>
-      <div class="row"><button class="ghost" id="checkUpd">Перевірити оновлення</button><button class="ghost" id="updateYt">Оновити yt-dlp</button><button class="ghost" id="openLog">Відкрити журнал</button></div>
+      <div class="row"><button class="ghost" id="checkUpd">Перевірити оновлення</button><button class="ghost" id="updateYt">Оновити yt-dlp</button><button class="ghost" id="openLog">Файл діагностики</button></div>
       <div class="row"><button class="ghost" data-act="import">Перенести інструменти зі старої версії</button></div>
     </section>
   </div>
-</aside>
+</section>
 
 <!-- жива трансляція без матів -->
 <section id="live" class="detail" hidden>
@@ -535,7 +528,7 @@
     <p class="ask-sub" id="sagaSub"></p>
     <div class="ytm-f"><label>Назва саги<input id="sagaName" type="text" maxlength="120" spellcheck="false"></label>
       <label class="sg-new">Гра<input id="sagaGame" type="text" maxlength="200" spellcheck="false"></label>
-      <label class="sg-new">Мова гри<input id="sagaLang" type="text" maxlength="8" spellcheck="false" placeholder="ru"></label>
+      <label class="sg-new">Мова гри<select id="sagaLang"><option value="ru">Російська</option><option value="uk">Українська</option><option value="en">Англійська</option><option value="">Не знаю</option></select></label>
       <div id="sagaModelRow"><label>Чим обробляти<select id="sagaWay"><option value="agy">Antigravity: усе за підпискою Google</option><option value="claude">OpenRouter + Claude: відео платно, текст за підпискою</option><option value="openrouter">OpenRouter: усе платно за запитами</option><option value="server">Свій сервер (RunPod)</option></select></label><label>Модель, яка дивиться відео<input id="sagaModel" type="text" maxlength="120" spellcheck="false" list="sagaModels"></label>
         <datalist id="sagaModels"><option value="google/gemini-4-carbon"></option><option value="google/gemini-3.5-flash-lite"></option></datalist></div>
       <p class="ask-note" id="sagaModelNote"></p></div>
@@ -575,7 +568,31 @@
     </div>
   </div>
 </div>
-<div class="toasts" id="toasts"></div>
+<div class="ask-wrap" id="wayAsk" hidden>
+  <div class="ask way-ask" role="dialog" aria-modal="true" aria-labelledby="wayAskTitle">
+    <h2 id="wayAskTitle">Чим обробляти цю сагу</h2>
+    <p class="ask-sub">Можна змінити будь-коли: готові журнали лишаються.</p>
+    <div class="opts" id="stBy" role="radiogroup" aria-labelledby="wayAskTitle">
+      <label class="opt"><input type="radio" name="stBy" value="agy"><span><b>Підписка Google (Antigravity)</b><small>І відео, і тексти. Без доплат, діє ліміт підписки.</small></span></label>
+      <label class="opt"><input type="radio" name="stBy" value="claude"><span><b>OpenRouter + Claude</b><small>Відео платно, тексти за підпискою Claude.</small></span></label>
+      <label class="opt"><input type="radio" name="stBy" value="openrouter"><span><b>OpenRouter</b><small>Усе платно, за кожен запит.</small></span></label>
+      <label class="opt" id="stByServer" hidden><input type="radio" name="stBy" value="server"><span><b>Свій сервер (RunPod)</b><small>Сагу створено для нього, змінити не можна.</small></span></label>
+    </div>
+    <dl class="who"><dt>Відео дивиться</dt><dd><b id="wayVideo"></b><small>Модель закріплено за сагою.</small></dd>
+      <dt><label for="stTModel">Хроніку, Shorts і відповіді пише</label></dt><dd><b id="wayText"></b>
+        <select id="stCModel" aria-label="Модель Claude" hidden><option value="">Claude: стандартна модель</option><option value="opus">Claude Opus, найсильніша</option><option value="sonnet">Claude Sonnet, ощадніша</option><option value="haiku">Claude Haiku, найшвидша</option></select>
+        <select id="stTModel" hidden></select><input id="stTOwn" type="text" spellcheck="false" placeholder="anthropic/claude-opus-5.6" aria-label="Назва моделі на OpenRouter" hidden><small id="wayTextNote"></small></dd></dl>
+    <p class="ask-note" id="wayNow" role="status"></p>
+    <div class="ask-btns"><button type="button" class="primary" id="wayOk">Готово</button></div>
+  </div>
+</div>
+<div class="ask-wrap" id="okAsk" hidden>
+  <div class="ask" role="alertdialog" aria-modal="true" aria-labelledby="okTitle" aria-describedby="okText">
+    <h2 id="okTitle"></h2><div class="ask-sub" id="okText"></div>
+    <div class="ask-btns"><button type="button" class="ghost" id="okNo">Скасувати</button><button type="button" class="primary" id="okYes"></button></div>
+  </div>
+</div>
+<div class="toasts" id="toasts" role="status" aria-live="polite"></div>
 <script src="i18n-ru.js"></script>
 <script src="i18n-en.js"></script>
 <script src="i18n.js"></script>
