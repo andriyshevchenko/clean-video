@@ -745,7 +745,7 @@ input[type=checkbox] { accent-color: var(--amber); }
 :is(.ghost, .chip, .way-chip, .ev-tags button, .mom-chips button, .mc-btn, .sh-alts button, .ask-langs button):not(.on, [aria-pressed=true], [aria-checked=true], #_) { background-color: var(--fill); border-color: transparent; }
 :is(.ghost, .chip, .way-chip, .ev-tags button, .mom-chips button, .mc-btn, .sh-alts button, .ask-langs button):not(.on, [aria-pressed=true], [aria-checked=true], #_):hover:not(:disabled) { background-color: var(--fill-2); color: var(--text); }
 .url-row { background: var(--fill); }
-:is(.sh-alts, .ev-tags) button[aria-pressed=true]:not(#_) { background-color: var(--amber-soft); border-color: transparent; color: var(--amber); }
+:is(.sh-alts, .ev-tags, .mix-pre) button[aria-pressed=true]:not(#_) { background-color: var(--amber-soft); border-color: transparent; color: var(--amber); }
 .sh-snd { border: 0; padding: 0; } .sh-it .st-ib { gap: 12px; }
 .opt { border-color: transparent; background: var(--fill); }
 .job + .job, .rec + .rec { box-shadow: none; }   /* рядки розділяє відстань, а не лінія: зі скругленими кутами вона загиналась */
@@ -771,3 +771,16 @@ input[type=range]::-webkit-slider-thumb { appearance: none; width: 16px; height:
 .sh-f:has(textarea) { align-items: flex-start; } .sh-f:has(textarea) .sh-cp { margin-top: 20px; }
 .st-story .st-mom, .st-story .ev-ev, .st-story .st-evs, .st-story .st-list { margin-inline: 0; width: 100%; }
 input[type=range] { margin: 0; }
+
+/* ---- нарізка моментів */
+.st-hrow { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 26px; } .st-hrow h3 { margin: 0 !important; } .st-hrow .ghost { min-height: 34px; padding: 5px 12px; font-size: 13px; }
+.st-hint { color: var(--text-3); font-size: 13.5px; margin: 6px 0 0; }
+.mix-pre { display: flex; flex-wrap: wrap; gap: 6px; }
+.mx-h { font-size: 12.5px; color: var(--text-3); margin-bottom: 6px; } .mx-p { display: grid; grid-template-columns: 107px minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 6px 0; }
+.mx-th { position: relative; padding: 0; border: 0; width: 107px; height: 60px; border-radius: 6px; overflow: hidden; background: #000; cursor: pointer; } .mx-th img { width: 100%; height: 100%; object-fit: cover; display: block; transition: filter .12s; } .mx-th:hover img { filter: brightness(1.35); } .mx-th i { position: absolute; right: 4px; bottom: 4px; font-style: normal; font-size: 11px; line-height: 1; padding: 3px 5px; border-radius: 4px; background: rgba(0,0,0,.75); color: #fff; }
+.mx-p.on .mx-th i { background: var(--amber); color: #16172a; }   /* цей момент зараз у плеєрі */
+.mx-b { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; min-width: 0; } .mx-n { min-width: 0; display: flex; gap: 8px; font-size: 13px; line-height: 20px; color: var(--text); white-space: nowrap; } .mx-n b { font-weight: 400; min-width: 0; overflow: hidden; text-overflow: ellipsis; } .mx-n span { flex: none; color: var(--time); }
+.mx-a { display: flex; align-self: end; } .mx-a .icon-btn { width: 32px; height: 36px; display: grid; place-items: center; font-size: 15px; color: var(--text-2); } .mx-a [data-p-del] { width: 36px; font-size: 20px; } .mx-a .icon-btn:disabled { opacity: .3; }
+.mx-f { display: flex; align-items: center; gap: 10px; margin-top: 8px; } .mx-f select { width: auto; max-width: 260px; }
+.sh-tg.stale::before { background: var(--amber); } .st-story.busy [data-mix-new] { opacity: .5; pointer-events: none; }
+.st-body.solo .st-err { padding-inline: max(18px, calc(50% - 396px)); }

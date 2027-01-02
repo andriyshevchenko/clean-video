@@ -132,5 +132,7 @@ const ev = (n, len = 20000) => Array.from({ length: n }, (_, i) => ({ t_start_ms
   assert.strictEqual(S.fileUrl('C:\\Відео\\a b#1.mp4'), 'file://localhost/C:/' + encodeURIComponent('Відео') + '/a%20b%231.mp4');
 
   fs.rmSync(TMP, { recursive: true, force: true });
+  // довгий запис - більше моментів; до 40 хвилин текст запиту той самий, що й був
+  { const { digestPrompt: dp, longK } = S._; assert(/8-20 moments/.test(dp('uk', 'G', longK(30 * 60e3))) && /chapters: 3-8,/.test(dp('uk', 'G')) && /15-37 moments/.test(dp('uk', 'G', longK(73 * 60e3))) && longK(9e9) === 2.5 && longK(undefined) === 1); }
   console.log('story ok');
 })().catch((e) => { console.error(e); process.exit(1); });

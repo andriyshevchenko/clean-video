@@ -537,6 +537,16 @@
     <div class="ask-btns"><button type="button" class="link" id="sagaHide">Прибрати сагу зі списку</button><span class="grow"></span><button type="button" class="ghost" id="sagaCancel">Скасувати</button><button type="submit" class="primary" id="sagaOk"></button></div>
   </form>
 </div>
+<div class="ask-wrap" id="mixAsk" hidden>
+  <form class="ask" role="dialog" aria-modal="true" aria-labelledby="mixTitle" id="mixForm">
+    <h2 id="mixTitle">Нарізка моментів</h2>
+    <p class="ask-sub">Один Short з кількох коротких моментів. Модель сама вибере їх і придумає назву. Потім усе можна змінити.</p>
+    <div class="ytm-f"><label>Тема<input id="mixTheme" type="text" maxlength="300" spellcheck="false" placeholder="Найкращі моменти"></label>
+      <div class="mix-pre" id="mixPre"><button type="button" class="chip">На волосині від смерті</button><button type="button" class="chip">Найкращі бої</button><button type="button" class="chip">Найсмішніше</button><button type="button" class="chip">Несподівані знахідки</button></div>
+      <label>З яких записів<select id="mixFrom"></select></label></div>
+    <div class="ask-btns"><span class="grow"></span><button type="button" class="ghost" id="mixCancel">Скасувати</button><button type="submit" class="primary" id="mixOk"></button></div>
+  </form>
+</div>
 <div class="ask-wrap" id="sndAsk" hidden>
   <form class="ask" role="dialog" aria-modal="true" aria-labelledby="sndTitle" id="sndForm">
     <h2 id="sndTitle">Додати звук у Short</h2>

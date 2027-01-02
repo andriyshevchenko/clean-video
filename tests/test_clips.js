@@ -86,6 +86,7 @@ const h = (k, a, b, x = {}) => ({ hid: 'v1#' + k, video: 'v1', start_ms: a, end_
   await assert.rejects(C.render(ro, { ...items[0], caption: 'x' }, '/немає.mp4'), /Не знайдено/);
   fs.rmSync(path.join(out, 'Тихий.mp4')); assert.strictEqual((await C.render(ro, mk({ title: 'Тихий' }), A, [quiet])).file, 'Тихий (2).mp4');
 
+  const G0 = path.join(TMP, 'гра.mp4'), song0 = path.join(TMP, "пі'сня.wav");
   {
   // пісня у Short: копія поруч із сагою, звідки почати, що гучніше; гра - тон 300 Гц, пісня - 2000 Гц після 5 с тиші
   const G = path.join(TMP, 'гра.mp4'), song = path.join(TMP, "пі'сня.wav"), so = { ...ro, dir: path.join(TMP, 'snd'), out: path.join(TMP, 'snd', 'Shorts') };
@@ -113,6 +114,46 @@ const h = (k, a, b, x = {}) => ({ hid: 'v1#' + k, video: 'v1', start_ms: a, end_
   C.pruneSounds(so.dir, [{ sound: snd }]); assert(fs.existsSync(path.join(C.soundDir(so.dir), snd.file)));
   C.pruneSounds(so.dir, [{}]); assert.deepStrictEqual(fs.readdirSync(C.soundDir(so.dir)), []);
   await assert.rejects(mix({ ...snd, from_ms: 1 }), /Не знайдено звук/);
+  }
+
+  {   // нарізка: відбір, правки, збірка з різних записів (60 к/с без звуку й 30 к/с), без перекодування незмінених шматків
+    const ms = C.mixMoments(st), keys = [...ms.keys()], D = new Map(st.digests.map((d) => [d.id, d.duration_ms])); assert(keys.length >= 2, keys.join());
+    const good = { parts: [{ id: keys[1], seconds: 5, caption: 'Б' }, { id: keys[0], seconds: 99 }, { id: keys[0] }, { id: 'V99H1' }], titles: ['ЛЕДЬ ВИЖИВ', 'x'], description: 'о <b>', hashtags: ['a'] };
+    const m = C.cleanMix(good, ms, D, { style: { tail: 'ГРА' }, theme: 'тема' });
+    assert.deepStrictEqual([m.type, m.parts.length, m.parts[0].hid, m.parts[0].caption, m.title, m.draft, m.theme, m.description], ['mix', 2, ms.get(keys[1]).hid, 'Б', 'ЛЕДЬ ВИЖИВ | ГРА', 'ЛЕДЬ ВИЖИВ', 'тема', 'о b']);
+    assert(C.cleanMix({ ...good, parts: good.parts.slice(1, 2) }, ms, D) === null && C.cleanMix({ ...good, titles: [] }, ms, D) === null && C.cleanMix(null, ms, D) === null);
+    // модель відкинула шматок: прибираємо, якщо лишається хоча б два
+    const z3 = { ...m.parts[0], pid: 'z', start_ms: 90000, end_ms: 95000 }, off = (n) => C.mixTake({ ...m, parts: [...m.parts, z3] }, C.mixClips({ parts: [...m.parts, z3] }).map((c, i) => (i < n ? { ...c, off: true, note: 'x' } : c)));
+    assert.deepStrictEqual([off(1).parts.length, off(2).parts.length, 'type' in off(1).parts[0], 'note' in off(2).parts[0]], [2, 3, false, false]);
+    const P = (pid, video, s0, e0, caption = '') => ({ pid, hid: pid, video, start_ms: s0, end_ms: e0, from_ms: s0, to_ms: e0, frame: null, name: pid, caption }), dd = new Map([['a', 12000], ['b', 12000]]);
+    const x = { uid: 'm', type: 'mix', layout: 'mid', title: 'Нарізка', tags: '', caption: '', parts: [P('p1', 'a', 1000, 3000, 'Раз'), P('p2', 'b', 2000, 4500, 'Два'), P('p3', 'a', 6000, 7533)] };
+    const ed = (parts) => C.applyEdits([x], [{ uid: 'm', parts }], dd)[0].parts;
+    assert.deepStrictEqual(ed([{ pid: 'p3', caption: 'Три' }, { pid: 'нема' }, { pid: 'p1', start_ms: 11900, end_ms: 99999 }, { pid: 'p1' }]).map((p) => [p.pid, p.start_ms, p.end_ms, p.caption]), [['p3', 6000, 7533, 'Три'], ['p1', 11000, 12000, 'Раз']]);
+    assert(ed([]).length === 3 && ed(undefined).length === 3 && !('start_ms' in C.applyEdits([x], [{ uid: 'm' }], dd)[0]));
+    const mo = { ...ro, dir: path.join(TMP, 'mix'), out: path.join(TMP, 'mix', 'Shorts') }, src = new Map([['a', G0], ['b', B]]), pdir = path.join(mo.dir, '.state', 'shorts', 'parts');
+    const r1 = await C.render(mo, x, src, []), f1 = path.join(mo.out, r1.file), one = { ...x, ...r1 };
+    const pr = (f, e) => execFileSync('ffprobe', ['-v', 'error', ...e, '-of', 'csv=p=0', f]).toString().trim();
+    const fps = Number(eval(pr(f1, ['-select_streams', 'v', '-show_entries', 'stream=r_frame_rate']))), want = Math.round(2 * fps) + Math.round(2.5 * fps) + Math.round(1.533 * fps);
+    const pts = pr(f1, ['-select_streams', 'v', '-show_entries', 'packet=pts_time']).split('\n').map(Number).sort((p, q) => p - q), gap = pts.slice(1).map((v, i) => v - pts[i]);
+    assert(pts.length === want && Math.max(...gap) < 1.02 / fps && Math.min(...gap) > 0.98 / fps, 'frames go evenly through the joints: ' + [pts.length, want, Math.min(...gap), Math.max(...gap), fps]);
+    assert(Math.abs(Number(pr(f1, ['-select_streams', 'a', '-show_entries', 'stream=duration'])) - want / fps) < 0.05);
+    assert(C.isFresh(one, src, mo.out) && fs.readdirSync(pdir).length === 3);
+    const t0 = fs.readdirSync(pdir).map((f) => fs.statSync(path.join(pdir, f)).mtimeMs).sort().join();
+    const two = { ...one, title: 'Інша', parts: [x.parts[2], x.parts[0], x.parts[1]] }; assert(!C.isFresh(two, src, mo.out));
+    const r2 = await C.render(mo, two, src, []); assert(r2.file === 'Інша.mp4' && !fs.existsSync(f1) && fs.readdirSync(pdir).map((f) => fs.statSync(path.join(pdir, f)).mtimeMs).sort().join() === t0, 'a new order: pieces are not encoded again');
+    const r3 = await C.render(mo, { ...two, ...r2, title: 'Третя' }, src, []); assert(r3.file === 'Третя.mp4' && r3.key === r2.key, 'only renamed');
+    const s2 = await C.addSound(mo, song0, 'Пісня'), r4 = await C.render(mo, { ...two, ...r3, sound: { ...s2, from_ms: 5000 } }, src, []); assert(Math.abs(Number(pr(path.join(mo.out, r4.file), ['-show_entries', 'format=duration'])) - want / fps) < 0.06);
+    assert(C.isFresh({ ...two, ...r4, sound: { ...s2, from_ms: 5000 } }, new Map(), mo.out), 'originals removed: the ready file is still current');
+    // записи, яких немає на диску, моделі не пропонуємо; те саме двічі не беремо; задовго - губляться лише подовжені краї
+    assert(C.mixMoments(st, '', new Set()).size === 0 && C.mixMoments(st, '', new Set([st.digests[0].id])).size === ms.size);
+    await assert.rejects(C.mix({ lang: 'uk' }, st, { have: new Set() }), /хоча б два/);
+    const near = new Map([['A', { ...ms.get(keys[0]), hid: 'n1', start_ms: 0, end_ms: 10000, best_ms: 5000 }], ['B', { ...ms.get(keys[0]), hid: 'n2', start_ms: 4000, end_ms: 14000, best_ms: 8000 }], ['C', { ...ms.get(keys[0]), hid: 'n3', start_ms: 40000, end_ms: 50000, best_ms: 45000 }]]);
+    assert.deepStrictEqual(C.cleanMix({ parts: ['A', 'B', 'C'].map((id) => ({ id, seconds: 6 })), titles: ['x'] }, near, D).parts.map((p) => p.hid), ['n1', 'n3']);
+    const big = { ...x, parts: Array.from({ length: 7 }, (_, i) => P('q' + i, 'z', i * 40000, i * 40000 + 25000)) }, zd = new Map([['z', 9e6]]);
+    const e1 = C.applyEdits([big], [{ uid: 'm', parts: big.parts.map((p, i) => ({ pid: p.pid, caption: 'к' + i, start_ms: p.start_ms, end_ms: p.start_ms + 30000 })).reverse() }], zd)[0].parts; assert(e1[0].pid === 'q6' && e1[0].caption === 'к6' && C.mixMs({ parts: e1 }) === 175000, 'order and texts survive');
+    const sx = { ...st, digests: [{ ...dg, id: 'z', highlights: [{ ...ms.get(keys[0]), hid: 'z#9', video: 'z', start_ms: 500000, end_ms: 510000, best_ms: 505000 }], close_calls: [] }] };
+    assert.throws(() => C.addPart(big, sx, 'z#9', zd), /3 хвилини/); assert(C.addPart({ ...big, parts: big.parts.slice(1) }, sx, 'z#9', zd).parts.length === 7 && C.addPart(big, sx, 'нема', zd) === null);
+    await assert.rejects(C.render(mo, { ...two, file: null }, new Map([['a', G0]]), []), /p2/);
   }
 
   // вибір через модель: текст від сервісу; уже зроблені моменти в запит не йдуть

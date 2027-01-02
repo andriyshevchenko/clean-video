@@ -2522,7 +2522,7 @@ H('st:get', (g) => {
   const saga = sagaBy(g), todo = evTodo(g);
   return { ok: true, group: g, name: sagaName(saga, st && st.overall && st.overall.title), saga: { name: saga.name, folder: saga.folder || null, folderOk: !!(saga.folder && fs.existsSync(saga.folder)), game: saga.game || '', language: saga.language || '' },
     newFiles: sagaFresh(saga).length, way: sagaTarget(g).way, todo: { n: todo.length, ids: todo.map((e) => e.id), unknown: todo.filter((e) => !e.duration).length, sec: todo.reduce((a, e) => a + (e.duration || 0), 0), model: sagaTarget(g).model, mode: sagaTarget(g).mode, textModel: sagaTarget(g).textModel }, covers: Object.fromEntries(evs.filter((e) => story.groupOf(e.id) === g).map((e) => [e.id, evCover(e)]).filter(([, c]) => c)),
-    ready: ready.map((v) => v.id), waiting, tech: evs.filter((e) => ready.some((v) => v.id === e.id)).map(techInfo), story: st && st.overall ? st : null, fresh: stFresh(st, ready), shorts: stShortsView(g), chat: readJsonFile(stFile(g, 'chat.json')) || [],
+    ready: ready.map((v) => v.id), waiting, tech: evs.filter((e) => ready.some((v) => v.id === e.id)).map(techInfo), story: st && st.overall ? st : null, fresh: stFresh(st, ready), shorts: stShortsView(g), have: [...stHave(g)], chat: readJsonFile(stFile(g, 'chat.json')) || [],
     frames: Object.fromEntries(evs.filter((e) => story.groupOf(e.id) === g).map((e) => [e.id, pathToFileURL(e.dir + path.sep).href])), dir: stDir(g), lang: stLang(), state: stState.get(g) || null };
 });
 // again - нічого нового немає, але користувач хоче інший текст: модель перечитує всі журнали
@@ -2596,12 +2596,14 @@ H('st:play', async (id) => {
 const stShortsDir = (g) => path.join(stDir(g), 'Shorts');
 const stShorts = (g) => { const j = readJsonFile(stFile(g, 'shorts.json')); return j && Array.isArray(j.items) ? j : { v: 1, items: [] }; };
 const stSaveShorts = (g, j) => writeAtomic(stFile(g, 'shorts.json'), JSON.stringify(j, null, 1));
+const stHave = (g) => new Set([...stSources(g)].filter(([, f]) => fs.existsSync(f)).map(([id]) => id));   // записи, файли яких на місці
+const shSrc = (x, src) => (x.type === 'mix' ? src : src.get(x.video));   // нарізці потрібні всі записи
 const soundView = (g, s) => { const f = path.join(clips.soundDir(stDir(g)), s.file); return { ...s, url: fs.existsSync(f) ? pathToFileURL(f).href : null }; };
 function stShortsView(g) {
   const src = stSources(g), dir = stShortsDir(g);
   return stShorts(g).items.map((x) => {
     const have = !!(x.file && fs.existsSync(path.join(dir, x.file)));
-    return { ...x, ...(x.sound ? { sound: soundView(g, x.sound) } : {}), fresh: clips.isFresh(x, src.get(x.video), dir), url: have ? pathToFileURL(path.join(dir, x.file)).href + '?v=' + x.key : null };
+    return { ...x, ...(x.sound ? { sound: soundView(g, x.sound) } : {}), fresh: clips.isFresh(x, shSrc(x, src), dir), url: have ? pathToFileURL(path.join(dir, x.file)).href + '?v=' + x.key : null };
   });
 }
 function stEditShorts(g, edit) {
@@ -2612,7 +2614,7 @@ function stEditShorts(g, edit) {
 // збирає ті, що ще не зібрані або змінені; одна невдача не зупиняє решту
 async function stRenderShorts(g, r, uids, quiet) {
   const src = stSources(g), dir = stShortsDir(g), fonts = path.join(__dirname, 'ui', 'fonts');
-  const todo = stShorts(g).items.filter((x) => (uids ? uids.includes(x.uid) : !x.off && !clips.isFresh(x, src.get(x.video), dir)));
+  const todo = stShorts(g).items.filter((x) => (uids ? uids.includes(x.uid) : !x.off && !clips.isFresh(x, shSrc(x, src), dir)));
   const files = ['Manrope.ttf', 'Unbounded.ttf'].map((f) => [f, fs.readFileSync(path.join(fonts, f))]);
   let last = 0, failed = null;
   for (const [i, x] of todo.entries()) {
@@ -2620,7 +2622,7 @@ async function stRenderShorts(g, r, uids, quiet) {
     try {
       const out = await clips.render({ dir: stDir(g), out: dir, ffmpeg: tp().ffmpeg, ffprobe: tp().ffprobe, fonts: files, signal: r.abort.signal, register: (k) => r.children.add(k),
         onProgress: (p) => { if (Date.now() - last < 400) return; last = Date.now(); stUpdate(g, { stage: 'short', done: Math.round((i + p) * 100), total: todo.length * 100 }); } },
-      x, src.get(x.video), stShorts(g).items.filter((y) => y.uid !== x.uid));
+      x, shSrc(x, src), stShorts(g).items.filter((y) => y.uid !== x.uid));
       const j = stShorts(g), y = j.items.find((z) => z.uid === x.uid);
       if (y) { Object.assign(y, out); delete y.off; delete y.note; stSaveShorts(g, j); }
     } catch (err) {
@@ -2666,6 +2668,48 @@ H('st:short-make', async (g, hid) => {
     log('story', g, 'short', JSON.stringify(usage));
     return { warn, uid: item.uid };
   });
+});
+// Нарізка: один Short з кількох моментів. o: { theme, video } - про що і з якого запису (порожньо - з усієї саги)
+H('st:mix-make', async (g, q) => {
+  if (okGroup(g)) await sagaWarm(g);
+  const no = stIdle(g); if (no) return no;
+  if (!stTextReady(g)) return { ok: false, message: stTextNotReady(g) };
+  const st = readJsonFile(stFile(g, 'story.json'));
+  if (!st || !st.overall) return { ok: false, message: tr('Спершу складіть хроніку.') };
+  const { theme, video } = q || {};
+  return stTask(g, 'shorts', async (r) => {
+    stUpdate(g, { stage: 'shorts' });
+    const skip = techSkip(g);
+    let { item, usage } = await clips.mix(stTextAi(g, r), st, { theme: String(theme || ''), video: String(video || ''), layout: settings.stShortLayout, skip, style: stTitleStyle(g), have: stHave(g) });
+    const save = () => { const j = stShorts(g), i = j.items.findIndex((y) => y.uid === item.uid); if (i < 0) j.items.unshift(item); else j.items[i] = item; stSaveShorts(g, j); };
+    save();
+    let warn = null;
+    if (sagaReady(g)) {   // модель дивиться кожен шматок і ставить точні межі
+      const src = new Map([...stSources(g)].filter(([, f]) => fs.existsSync(f)));
+      stUpdate(g, { stage: 'refine', done: 0, total: 0, usage: { ...usage } });
+      const film = { items: clips.mixClips(item), usage };
+      try {
+        const f = await story.refine({ ...stAi(g, r), skip }, film, src, stDurations(g), (done, total, p) => stUpdate(g, { stage: 'refine', done, total, wait: null, usage: { ...p.usage } }));
+        item = clips.mixTake(item, f.items); Object.assign(usage, f.usage); save();
+      } catch (err) {
+        if (r.stopped || err instanceof ai.Stop) throw err;
+        item = clips.mixTake(item, film.items); save();   // що встигла перевірити - не пропадає
+        log('story', g, 'mix refine error', err.stack || err);
+        warn = tr('Точні межі не перевірено: {e}', { e: String(err.message || err) });
+      }
+    }
+    await stRenderShorts(g, r, [item.uid]);
+    log('story', g, 'mix', item.parts.length, JSON.stringify(usage));
+    return { warn, uid: item.uid };
+  });
+});
+H('st:mix-add', (g, edit, uid, hid) => {
+  const no = stIdle(g); if (no) return no;
+  const j = stEditShorts(g, edit), i = j.items.findIndex((y) => y.uid === uid && y.type === 'mix'), st = readJsonFile(stFile(g, 'story.json'));
+  let x = null; try { x = i >= 0 && st && clips.addPart(j.items[i], st, String(hid), stDurations(g), techSkip(g), stHave(g)); } catch (e) { return { ok: false, message: e.message }; }
+  if (!x) return { ok: false, message: tr('Не вдалося додати цей момент.') };
+  j.items[i] = x; stSaveShorts(g, j);
+  return { ok: true, part: x.parts[x.parts.length - 1] };
 });
 const stIdle = (g) => (!okGroup(g) ? { ok: false } : running.has('st:' + g) ? { ok: false, message: tr('Зачекайте: ще триває попереднє завдання.') } : null);
 // хроніка й Shorts - різні файли: правки зберігаємо і поки хроніка пишеться

@@ -19,6 +19,13 @@ const MIN = 3000, MAX = 180000;           // YouTube: до 3 хвилин
 const AROUND = 8000;                      // скільки можна взяти до й після моменту: Short має бути зрозумілим сам по собі
 const MAX_LIST = 160;                     // моментів у запиті; у довгому проходженні їх сотні
 
+const TEXT_RULES = [
+  '- titles: three different titles for the same clip, the strongest first, each up to 45 characters. Write them the way a YouTuber shouts about it to a friend, not the way an editor sums it up:',
+  '  one - what it felt like, short and emotional, in the first person (in the manner of «ЕЛЕ УНЁС НОГИ»); one - the hero or the situation as one striking image (in the manner of «БЕЗУМЕЦ С ЛОПАТОЙ»); one - calm, two or three very short sentences (in the manner of «Последний патрон. Тёмный подвал. Шаги»).',
+  '  The examples are from other games and show only the manner: never reuse their words. Capitals are welcome in the first two. Do not retell the clip and do not list what was in it (a list of objects or enemies is a bad title). No hashtags and no name of the game: the program adds them itself.',
+  '- description: 1-3 sentences: what happens, the game and that this is a no-death run.',
+  '- hashtags: 2-4 short ones, the most important first: the game (its common name), the genre, the kind of moment. They go to the end of the title, where there is little room.',
+];
 function pickPrompt(lang, game, count) {
   return [
     `You make YouTube Shorts from a gameplay playthrough${game ? ' of ' + game : ''} (the player tries to finish without dying). From the list of moments choose the ${count} best for separate Shorts, strongest first.`,
@@ -30,11 +37,7 @@ function pickPrompt(lang, game, count) {
     '- id: a moment id from the list, each only once.',
     '- seconds: 12-55. Usually 15-35: only as long as it stays interesting.',
     '- hook: text on the screen during the clip, up to 40 characters. It makes people stay: a question, a stake, a situation. Not a retelling of the end.',
-    '- titles: three different titles for the same clip, the strongest first, each up to 45 characters. Write them the way a YouTuber shouts about it to a friend, not the way an editor sums it up:',
-    '  one - what it felt like, short and emotional, in the first person (in the manner of «ЕЛЕ УНЁС НОГИ»); one - the hero or the situation as one striking image (in the manner of «БЕЗУМЕЦ С ЛОПАТОЙ»); one - calm, two or three very short sentences (in the manner of «Последний патрон. Тёмный подвал. Шаги»).',
-    '  The examples are from other games and show only the manner: never reuse their words. Capitals are welcome in the first two. Do not retell the clip and do not list what was in it (a list of objects or enemies is a bad title). No hashtags and no name of the game: the program adds them itself.',
-    '- description: 1-3 sentences: what happens, the game and that this is a no-death run.',
-    '- hashtags: 2-4 short ones, the most important first: the game (its common name), the genre, the kind of moment. They go to the end of the title, where there is little room.',
+    ...TEXT_RULES,
   ].join('\n');
 }
 
@@ -118,16 +121,106 @@ async function one(o, st, hid, { layout = 'mid', skip, style = {} } = {}) {
   return { item: items[0], usage };
 }
 
+// ---------------------------------------------------------------- нарізка: один Short з кількох коротких шматків
+const PART_MIN = 1000, PART_MAX = 30000, PARTS = 12;
+function mixPrompt(lang, game) {
+  return [
+    `You edit ONE YouTube Short: a fast montage of several moments from a gameplay playthrough${game ? ' of ' + game : ''} (the player tries to finish without dying).`,
+    'From the list choose 4-7 moments that together answer the theme. Better fewer than weak or off-topic ones; if only 2-3 fit, take only them. Every piece must be understood at once, without the story around it. Take different situations, not the same scene twice.',
+    'The order decides whether people stay: the strongest and clearest piece first, then vary the pace, and end with the second strongest.',
+    'Use only facts from the list. The titles must be honest: promise only what is really in the montage.',
+    `Write all texts in ${langName(lang)}. Keep names from the game.`,
+    'Answer with JSON only:',
+    '{"parts":[{"id":"V1H3","seconds":6,"caption":""}],"titles":["","",""],"description":"","hashtags":["#gaming"]}',
+    '- parts: in the order of the montage. id: from the list, each only once.',
+    '- seconds: 3-12, only the peak of the moment: usually 5-8. All together 25-58 seconds.',
+    '- caption: text on the screen during this piece, up to 30 characters: what is at stake, a count or a joke. Not a retelling.',
+    ...TEXT_RULES,
+  ].join('\n').replace('for the same clip', 'for the same montage').replace('what happens, the game and that', 'what the montage is about, the game and that');
+}
+// моменти для нарізки: найкращі сцени й «на волосині», яких серед них немає. video - лише з одного запису; have - записи, файли яких на місці
+function mixMoments(st, video, have) {
+  const out = new Map();
+  st.digests.forEach((d, i) => {
+    if ((video && d.id !== video) || (have && !have.has(d.id))) return;
+    d.highlights.forEach((h, k) => out.set(`V${i + 1}H${k + 1}`, h));
+    (d.close_calls || []).forEach((c, k) => { if (!d.highlights.some((h) => h.start_ms < c.end_ms && h.end_ms > c.start_ms)) out.set(`V${i + 1}C${k + 1}`, { ...c, hid: `${d.id}#c${k + 1}`, title: str(c.text, 90), why: c.text, kind: 'close_call', score: 7 }); });
+  });
+  return out;
+}
+function partOf(h, sec, durations, skip, caption = '') {
+  const dur = durations.get(h.video) || Infinity;
+  let [a, b] = story.windowOf(h, clamp(Number(sec) || 6, 3, 15));
+  if (b > dur) { b = dur; a = Math.max(0, Math.min(a, b - PART_MIN)); }
+  const clear = tech.avoid(a, b, skip && skip.get(h.video), 1500); if (!clear) return null;
+  return { pid: uid(), hid: h.hid, video: h.video, start_ms: clear[0], end_ms: clear[1], from_ms: h.start_ms, to_ms: h.end_ms, frame: h.frame, name: h.title, why: h.why, caption: str(caption, 60) };
+}
+const mixMs = (x) => x.parts.reduce((s, p) => s + p.end_ms - p.start_ms, 0);
+const clash = (p, l) => l.some((y) => y.video === p.video && Math.min(y.end_ms, p.end_ms) - Math.max(y.start_ms, p.start_ms) > 300);   // ті самі кадри двічі
+const MIX_MAX = 120000;   // модель просили про хвилину; далі лишаємо запас на правки
+function cleanMix(j, moments, durations, { layout = 'mid', skip, style = {}, theme = '' } = {}) {
+  const parts = [], seen = new Set();
+  for (const x of j && Array.isArray(j.parts) ? j.parts : []) {
+    const h = x && moments.get(String(x.id || '').trim()); if (!h || seen.has(h.hid) || parts.length >= PARTS) continue;
+    const p = partOf(h, x.seconds, durations, skip, x.caption); if (p && !clash(p, parts) && mixMs({ parts: [...parts, p] }) <= MIX_MAX) { seen.add(h.hid); parts.push(p); }
+  }
+  const titles = j ? titlesOf(j) : [];
+  if (parts.length < 2 || !titles.length) return null;
+  return { uid: uid(), type: 'mix', theme, parts, video: parts[0].video, frame: parts[0].frame, name: theme || titles[0], title: ytitle.withTail(titles[0], style.tail), draft: titles[0], alts: titles.map((t) => ytitle.withTail(t, style.tail)),
+    description: plain(text(j.description, 1500)), tags: cleanTags(j.hashtags), caption: '', layout, at: Date.now() };
+}
+async function mix(o, st, { theme = '', video = '', layout = 'mid', skip, style = {}, have } = {}) {
+  const usage = zero(), oo = metered(o, usage), durations = new Map(st.digests.map((d) => [d.id, d.duration_ms])), top = new Set(st.overall.top);
+  theme = text(theme, 300);
+  let all = [...mixMoments(st, video, have)].filter(([, h]) => partOf(h, 6, durations, skip));
+  if (all.length < 2) throw new Error(tr('Для нарізки треба хоча б два моменти. Виберіть усю сагу або допишіть хроніку.'));
+  const rank = ([, h]) => h.score + (top.has(h.hid) ? 3 : 0), best = new Set([...all].sort((a, b) => rank(b) - rank(a)).slice(0, MAX_LIST).map(([k]) => k));
+  all = all.filter(([k]) => best.has(k));
+  const moments = new Map(all), user = [`Playthrough: ${st.overall.title}. ${st.overall.logline}`, `Theme of the montage (most important): ${theme || 'the most gripping moments'}`, styleText(style),
+    'Moments:\n' + all.map(([k, h]) => `${k} (${Math.round((h.end_ms - h.start_ms) / 1000)} s, ${h.kind}, score ${h.score}${top.has(h.hid) ? ', one of the best' : ''}) ${h.title}: ${h.why}`).join('\n')].filter(Boolean).join('\n\n');
+  const item = await ai.askJson(oo, [{ role: 'system', content: mixPrompt(o.lang, o.game) }, { role: 'user', content: user }], { maxTokens: 12000, check: (j) => cleanMix(j, moments, durations, { layout, skip, style, theme }) });
+  return { item, usage };
+}
+// шматки для story.refine і назад. Ті, де насправді нічого немає, відкидаємо, якщо решти вистачає
+const mixClips = (x) => x.parts.map((p) => ({ ...p, type: 'clip', keepCaption: true }));
+function mixTake(x, clips) {
+  // модель могла зсунути сусідні моменти один на одного або зробити їх довшими
+  const fit = (l) => l.reduce((a, c) => (clash(c, a) || mixMs({ parts: [...a, c] }) > MAX ? a : [...a, c]), []);
+  const good = fit(clips.filter((c) => !c.off)), use = good.length >= 2 ? good : fit(clips);
+  return { ...x, parts: use.map(({ type, keepCaption, refined, off, note, ...p }) => ({ ...p, caption: str(p.caption, 60) })), dropped: clips.length - use.length };
+}
+function addPart(x, st, hid, durations, skip, have) {
+  const h = [...mixMoments(st, '', have).values()].find((y) => y.hid === hid), p = h && partOf(h, 6, durations, skip);
+  if (!p) return null;
+  const parts = [...x.parts, p];
+  if (parts.length > PARTS || mixMs({ parts }) > MAX) throw new Error(tr('Short не може бути довшим за 3 хвилини. Приберіть або вкоротіть інший момент.'));
+  return { ...x, parts };
+}
+// правки шматків: порядок, краї, текст; чого немає у списку - прибрано
+function editParts(x, list, durations) {
+  const by = new Map(x.parts.map((p) => [p.pid, p])), out = [];
+  for (const y of Array.isArray(list) ? list : []) {
+    const p = y && by.get(y.pid); if (!p) continue; by.delete(y.pid);
+    const dur = durations.get(p.video) || Infinity, n = (v, d) => (Number.isFinite(Number(v)) && v != null ? Math.round(Number(v)) : d);
+    const s = clamp(n(y.start_ms, p.start_ms), 0, Math.max(0, dur - PART_MIN)), e = clamp(n(y.end_ms, p.end_ms), s + PART_MIN, Math.min(dur, s + PART_MAX));
+    out.push({ ...p, start_ms: s, end_ms: e, caption: typeof y.caption === 'string' ? str(y.caption, 60) : p.caption });
+  }
+  if (!out.length) return x.parts;
+  // задовго: не беремо лише подовжені краї, а порядок і тексти лишаємо
+  return mixMs({ parts: out }) <= MAX ? out : out.map((p) => { const was = x.parts.find((y) => y.pid === p.pid); return p.end_ms - p.start_ms > was.end_ms - was.start_ms ? { ...p, start_ms: was.start_ms, end_ms: was.end_ms } : p; });
+}
+
 // правки з вікна: лише те, що можна міняти
 function applyEdits(items, edits, durations) {
   const by = new Map((Array.isArray(edits) ? edits : []).filter((y) => y && y.uid).map((y) => [y.uid, y]));
   return items.map((x) => {
     const y = by.get(x.uid);
     if (!y) return x;
-    const dur = durations.get(x.video) || Infinity, n = (v, d) => (Number.isFinite(Number(v)) && v != null ? Math.round(Number(v)) : d);
+    const dur = durations.get(x.video) || Infinity, n = (v, d) => (Number.isFinite(Number(v)) && v != null ? Math.round(Number(v)) : d), mixed = x.type === 'mix';
+    const parts = mixed ? editParts(x, y.parts, durations) : null;
     const s = clamp(n(y.start_ms, x.start_ms), 0, Math.max(0, dur - MIN)), e = clamp(n(y.end_ms, x.end_ms), s + MIN, Math.min(dur, s + MAX));
     const has = (k) => typeof y[k] === 'string', title = (has('title') && cleanTitle(y.title)) || x.title;
-    return { ...x, start_ms: s, end_ms: Math.max(e, s + 1000), caption: has('caption') ? str(y.caption, 60) : x.caption,
+    return { ...x, ...(mixed ? { parts, video: parts[0].video, frame: parts[0].frame } : { start_ms: s, end_ms: Math.max(e, s + 1000) }), caption: has('caption') ? str(y.caption, 60) : x.caption,
       title, ...(title !== x.title ? { titled: Date.now() } : {}), ...(has('mine') && cleanTitle(y.mine) ? { mine: cleanTitle(y.mine) } : {}), description: has('description') ? plain(text(y.description, 4000)) : x.description, tags: has('tags') ? cleanTags(y.tags) : x.tags,
       layout: LAYOUTS.includes(y.layout) ? y.layout : x.layout, ...(x.sound && y.sound && y.sound.file === x.sound.file ? { sound: cleanSound(x.sound, y.sound) } : {}) };
   });
@@ -154,7 +247,11 @@ const cleanSound = (s, y = {}) => {
   return { ...s, from_ms: Math.round(clamp(n(y.from_ms, s.from_ms || 0), 0, Math.max(0, s.dur_ms - 1000))), mix: Math.round(clamp(n(y.mix, s.mix == null ? MIX : s.mix), 0, 100)) };
 };
 const soundDir = (dir) => path.join(dir, '.state', 'sounds');
-const keyOf = (x, src) => { let st = null; try { st = fs.statSync(src); } catch { }   // оригінал прибрали - звіряємо з його запамʼятаним розміром
+// src: шлях до запису, а для нарізки - Map(запис -> шлях)
+const sizeOf = (src, was) => { try { return fs.statSync(src).size; } catch { return was || null; } };
+const partKey = (x, p, src, fps) => sha([RENDER_V, 'part', x.layout, fps || 0, p.video, sizeOf(src.get(p.video), (x.sizes || {})[p.video]), p.start_ms, p.end_ms, p.caption]);
+const keyOf = (x, src) => { if (x.type === 'mix') return sha([RENDER_V, 'mix', x.parts.map((p) => partKey(x, p, src)), ...(x.sound ? [[x.sound.file, x.sound.from_ms, x.sound.mix]] : [])]);
+  let st = null; try { st = fs.statSync(src); } catch { }   // оригінал прибрали - звіряємо з його запамʼятаним розміром
   return sha([RENDER_V, x.layout, x.video, st ? st.size : x.src_size || null, x.start_ms, x.end_ms, x.caption, ...(x.sound ? [[x.sound.file, x.sound.from_ms, x.sound.mix]] : [])]); };
 // чи готовий файл відповідає тому, що зараз на картці
 const isFresh = (x, src, dir) => !!(x.file && x.key === keyOf(x, src) && fs.existsSync(path.join(dir, x.file)));
@@ -212,8 +309,9 @@ async function addSound(o, src, name) {
     return cleanSound({ file, name: str(name, 120) || 'audio', dur_ms: dur, from_ms: 0, mix: MIX });
   } finally { try { fs.rmSync(part, { force: true }); } catch { } }
 }
-// звук, який більше не потрібен жодному Short
+// звук, який більше не потрібен жодному Short; заразом зібрані частини нарізок, якщо нарізок не лишилось
 function pruneSounds(dir, items) {
+  if (!items.some((x) => x.type === 'mix')) { try { fs.rmSync(path.join(dir, '.state', 'shorts', 'parts'), { recursive: true, force: true }); } catch { } }
   const keep = new Set(items.map((x) => x.sound && x.sound.file).filter(Boolean));
   let l = []; try { l = fs.readdirSync(soundDir(dir)); } catch { }
   for (const f of l) if (!keep.has(f)) { try { fs.rmSync(path.join(soundDir(dir), f), { force: true }); } catch { } }   // саме грає у вікні - приберемо наступного разу
@@ -229,6 +327,50 @@ async function soundGraph(o, x, sec, game, idx) {
     graph: `;${game},volume=${db(Math.cos(a))}[g];[${idx}:a:0]aresample=48000,aformat=channel_layouts=stereo,volume=${gain.toFixed(2)}dB,volume=${db(Math.sin(a))},afade=t=in:d=0.15,afade=t=out:st=${Math.max(0, left - out).toFixed(3)}:d=${out.toFixed(3)},apad[s];[g][s]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.84:level=0[ao]` };
 }
 
+const putFonts = (o, work) => { fs.mkdirSync(path.join(work, 'fonts'), { recursive: true }); for (const [name, buf] of o.fonts || []) { const f = path.join(work, 'fonts', name); if (!fs.existsSync(f)) fs.writeFileSync(f, buf); } };
+const X264 = (fps) => ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-r', String(fps), '-g', String(fps * 2)];
+// людині - просте речення, подробиці - в журнал програми (там пишеться stack)
+const ffErr = (res) => { const e = new Error(tr('Не вдалося зібрати відео. Спробуйте ще раз.')); e.stack = 'ffmpeg: ' + res.lines.filter((l) => !/^frame=/.test(l)).slice(-4).join(' | '); return e; };
+// Нарізка: кожен шматок кодуємо окремо (звук без стиснення, щоб на стиках не було пауз) і тримаємо поруч: змінили порядок чи
+// один шматок - решту вдруге не кодуємо. Склеюємо без перекодування відео, пісня йде суцільно поверх усього
+async function renderMix(o, x, src, { key, taken, own }) {
+  const gone = x.parts.find((p) => !src.get(p.video) || !fs.existsSync(src.get(p.video)));
+  if (gone) throw new Error(tr('Не знайдено запис для моменту «{n}». Поверніть файл на місце або приберіть цей момент.', { n: gone.name }));
+  const work = path.join(o.dir, '.state', 'shorts'), pdir = path.join(work, 'parts'); fs.mkdirSync(pdir, { recursive: true }); putFonts(o, work);
+  const infos = new Map(); for (const p of x.parts) if (!infos.has(p.video)) infos.set(p.video, await story.probeSource(o.ffprobe, src.get(p.video)));
+  const fps = [...infos.values()].some((i) => i.fps > 45) ? 60 : 30, files = [], N = x.parts.length + 0.5; let total = 0;
+  for (const [i, p] of x.parts.entries()) {
+    const info = infos.get(p.video), pk = partKey(x, p, src, fps), f = pk + '.mov', n = Math.max(1, Math.round((p.end_ms - p.start_ms) / 1000 * fps)), sec = n / fps;
+    files.push(f); total += n;
+    if (!fs.existsSync(path.join(pdir, f))) {
+      const sub = pk + '.ass', part = pk + '.part.mov';
+      try {
+        if (p.caption) fs.writeFileSync(path.join(work, sub), assFile({ layout: x.layout, caption: p.caption }, sec * 1000, info));
+        const af = `aresample=48000:async=1:first_pts=0,loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000,afade=t=in:d=0.03,afade=t=out:st=${Math.max(0, sec - 0.08).toFixed(3)}:d=0.08,apad`;
+        const res = await ffRun(o, ['-ss', (p.start_ms / 1000).toFixed(3), '-i', src.get(p.video), ...(info.audio ? [] : ['-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo']),
+          '-filter_complex', graph(x.layout, fps, p.caption ? `,ass=f=${sub}:fontsdir=fonts` : ''), '-map', '[v]', '-map', info.audio ? '0:a:0' : '1:a', ...(info.audio ? ['-af', af] : []),
+          '-t', sec.toFixed(5), '-frames:v', String(n), ...X264(fps), '-video_track_timescale', '60000', '-c:a', 'pcm_s16le', '-ar', '48000', '-ac', '2', 'parts/' + part], work, (t) => o.onProgress && o.onProgress((i + Math.min(1, t / sec)) / N));
+        if (res.code !== 0) throw ffErr(res);
+        fs.renameSync(path.join(pdir, part), path.join(pdir, f));
+      } finally { for (const z of [path.join(work, sub), path.join(pdir, part)]) { try { fs.rmSync(z, { force: true }); } catch { } } }
+    }
+    o.onProgress && o.onProgress((i + 1) / N);
+  }
+  const sec = total / fps, part = key + '.part.mp4', list = key + '.txt';
+  try {
+    const snd = x.sound ? await soundGraph(o, x, sec, '[0:a:0]anull', 1) : null;
+    fs.writeFileSync(path.join(work, list), files.map((f) => `file 'parts/${f}'`).join('\n') + '\n');
+    const res = await ffRun(o, ['-f', 'concat', '-safe', '0', '-i', list, ...(snd ? snd.input : []), ...(snd ? ['-filter_complex', snd.graph.slice(1)] : []), '-map', '0:v:0', '-map', snd ? '[ao]' : '0:a:0',
+      '-t', sec.toFixed(5), '-c:v', 'copy', '-video_track_timescale', '60000', '-c:a', 'aac', '-b:a', '192k', '-ar', '48000', '-ac', '2', '-movflags', '+faststart', part], work);
+    if (res.code !== 0) throw ffErr(res);
+    if (own) { try { fs.rmSync(path.join(o.out, own), { force: true }); } catch { } }
+    const file = freeName(o.out, fullTitle(x), null, taken);
+    fs.renameSync(path.join(work, part), path.join(o.out, file));
+    for (const f of fs.readdirSync(pdir)) if (!files.includes(f)) { try { fs.rmSync(path.join(pdir, f), { force: true }); } catch { } }   // тримаємо шматки лише останньої нарізки
+    return { file, key, sizes: Object.fromEntries([...infos.keys()].map((v) => [v, sizeOf(src.get(v))])) };
+  } finally { for (const f of [part, list]) { try { fs.rmSync(path.join(work, f), { force: true }); } catch { } } }
+}
+
 // Збирає один Short. o: { dir, out, ffmpeg, ffprobe, fonts, signal, register, onProgress(частка) } -> { file, key }
 async function render(o, x, src, others = []) {
   fs.mkdirSync(o.out, { recursive: true });
@@ -238,10 +380,11 @@ async function render(o, x, src, others = []) {
     if (want !== own) { try { fs.renameSync(path.join(o.out, own), path.join(o.out, want)); return { file: want, key }; } catch { } }   // файл зайнятий (саме заливається) - лишаємо як є
     return { file: own, key };
   }
+  if (x.type === 'mix') return renderMix(o, x, src, { key, taken, own });
   if (!src || !fs.existsSync(src)) throw new Error('Не знайдено оригінальне відео для ' + x.video + (src ? ': ' + src : ''));   // готовий Short можна публікувати й без нього
   const work = path.join(o.dir, '.state', 'shorts');
   fs.mkdirSync(path.join(work, 'fonts'), { recursive: true });
-  for (const [name, buf] of o.fonts || []) { const f = path.join(work, 'fonts', name); if (!fs.existsSync(f)) fs.writeFileSync(f, buf); }
+  putFonts(o, work);
   const info = await story.probeSource(o.ffprobe, src), fps = info.fps > 45 ? 60 : 30;
   const n = Math.max(1, Math.round((x.end_ms - x.start_ms) / 1000 * fps)), sec = n / fps, part = key + '.part.mp4', sub = key + '.ass';
   // гучність - як радить YouTube (-14 LUFS): записи гри часто тихі
@@ -258,7 +401,7 @@ async function render(o, x, src, others = []) {
     o.register && o.register(r.child);
     const res = await r.done;
     if (o.signal && o.signal.aborted) throw new ai.Stop('stopped');
-    if (res.code !== 0) throw new Error('ffmpeg: ' + res.lines.filter((l) => !/^frame=/.test(l)).slice(-3).join(' | '));
+    if (res.code !== 0) throw ffErr(res);
     if (own) { try { fs.rmSync(path.join(o.out, own), { force: true }); } catch { } }   // старий файл зайнятий - новий ляже поруч
     const file = freeName(o.out, fullTitle(x), null, taken);
     fs.renameSync(path.join(work, part), path.join(o.out, file));
@@ -266,4 +409,4 @@ async function render(o, x, src, others = []) {
   } finally { for (const f of [part, sub]) { try { fs.rmSync(path.join(work, f), { force: true }); } catch { } } }
 }
 
-module.exports = { addSound, pruneSounds, soundDir, one, pick, applyEdits, render, isFresh, fullTitle, titleStyle, fileName, cleanTags, cleanPicks, LAYOUTS };
+module.exports = { mix, mixClips, mixTake, mixMs, mixMoments, cleanMix, addPart, addSound, pruneSounds, soundDir, one, pick, applyEdits, render, isFresh, fullTitle, titleStyle, fileName, cleanTags, cleanPicks, LAYOUTS };

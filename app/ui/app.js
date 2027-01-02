@@ -1790,7 +1790,7 @@ api.on('tech', (s) => {
   if (!s.busy && s.result === 'built') toast(tr('Відео для YouTube готове.'), 'ok');
 });
 // картинки ще немає на диску - порожнє місце замість зламаного значка
-document.addEventListener('error', (e) => { if (e.target.tagName === 'IMG' && e.target.closest('.ev-ev, .st-th')) e.target.style.visibility = 'hidden'; }, true);
+document.addEventListener('error', (e) => { if (e.target.tagName === 'IMG' && e.target.closest('.ev-ev, .mx-th')) e.target.style.visibility = 'hidden'; }, true);
 function renderEvEvents() {
   const r = EV.data;
   const box = $('#evEvents');
@@ -1895,6 +1895,7 @@ const stTaskText = (s) => {
   if (s.stage === 'refine') return (s.total ? tr('Передивляюсь кліпи: {a} з {b}', { a: s.done, b: s.total }) : tr('Передивляюсь кліпи…')) + usd;
   if (s.stage === 'shorts') return tr('Вибираю моменти для Shorts…') + usd;
   if (s.stage === 'sound') return tr('Додаю звук: {p}%', { p: s.done || 0 });
+  if (s.stage === 'short' && s.total === 100) return tr('Збираю відео: {p}%', { p: s.done || 0 });
   if (s.stage === 'short') return tr('Збираю Shorts: {a} з {b}', { a: Math.min(s.total / 100, Math.floor(s.done / 100) + 1), b: s.total / 100 });
   return tr('Готую…');
 };
@@ -1946,12 +1947,13 @@ function stageOn(on) { $('#stBody').classList.toggle('solo', !on); }
 $('#stX').addEventListener('click', () => { ST.seq++; ST.playing = null; $('#stVideo').pause(); trimClose(); stageOn(false); });
 $('#stTabs').addEventListener('click', (e) => { const b = e.target.closest('[data-v]'); if (!b || b.dataset.v === ST.tab) return; ST.seq++; ST.playing = null; $('#stVideo').pause(); trimClose(); stageOn(false); stTab(b.dataset.v); });
 function renderStTask(s) {
-  const busy = !!(s && s.busy);
+  const busy = !!(s && s.busy), box = $('#stStory'), y0 = box.getBoundingClientRect().top;
   $('#stTask').hidden = !busy;
-  $('#stErr').hidden = busy || !(s && s.error); $('#stErr').textContent = (s && s.error) || '';
+  $('#stErr').hidden = busy || !(s && s.error) || s.task === 'shorts';   // про Shorts каже сповіщення $('#stErr').textContent = (s && s.error) || '';
   if (busy) { $('#stTaskText').textContent = stTaskText(s); $('#stBar').style.width = (s.total ? Math.round(s.done / s.total * 100) : 3) + '%'; }
   $('#stBuild').disabled = busy;
   $('#trim').classList.toggle('busy', busy);
+  const dy = box.getBoundingClientRect().top - y0; if (dy && box.scrollTop) box.scrollTop += dy;   // смужка завдання не штовхає текст
   $('#stStory').classList.toggle('busy', busy);   // читати й дивитись можна, а кнопки Shorts чекають
 }
 api.on('story-changed', (g) => stReload(g));
@@ -1998,14 +2000,14 @@ function renderStory() {
   $('#stBuild').textContent = withPrice(!st ? tr('Скласти хроніку') : !stale ? tr('Переписати хроніку') : all ? tr('Переписати цією мовою') : tr('Дописати хроніку'), stale ? storyPrice(d, all ? d.ready.length : d.fresh) : null);
   $('#stBuild').className = stale ? 'primary' : 'ghost'; $('#stBuild').hidden = st ? !stale : !d.ready.length; $('#stRewrite').hidden = !st || all;   // переписати все - рідкісне, у меню
   $('#stFresh').textContent = st && d.fresh ? tr('Нових або змінених записів: {n}', { n: d.fresh }) : '';
-  $('#stJump').innerHTML = !st ? '' : [['story', tr('Історія')], st.overall.top.length ? ['best', tr('Найкращі моменти')] : null, ['parts', tr('Розділи')]].filter(Boolean).map(([k, t]) => `<button type="button" class="chip" data-j="${k}">${esc(t)}</button>`).join('');
+  $('#stJump').innerHTML = !st ? '' : [['story', tr('Історія')], mixCan(st) || SH.items.some((x) => x.parts) ? ['mix', tr('Нарізки')] : null, st.overall.top.length ? ['best', tr('Найкращі моменти')] : null, ['parts', tr('Розділи')]].filter(Boolean).map(([k, t]) => `<button type="button" class="chip" data-j="${k}">${esc(t)}</button>`).join('');
   if (!st) {
     box.innerHTML = `<div class="ev-empty big"><b>${esc(d.ready.length ? tr('Хроніки ще немає') : tr('Спершу розпізнайте записи'))}</b><p>${esc(d.ready.length ? tr('Модель прочитає журнали всіх розпізнаних записів ({n}) і складе одну історію: розділи, як ріс персонаж, моменти на волосині, найкращі сцени для Shorts.', { n: d.ready.length }) : tr('Хроніка складається з журналів записів. Вони на вкладці «Записи».'))}</p></div>`;
     return;
   }
   const o = st.overall, hl = new Map(st.digests.flatMap((x) => x.highlights.map((h) => [h.hid, h]))), close = st.digests.flatMap((x) => x.close_calls);
   // Short належить тому моменту, з якого зроблений; після оновлення хроніки номери моментів інші, тож звіряємо за часом
-  const ord = new Map(st.digests.map((x, i) => [x.id, i])), best = o.top.map((k) => hl.get(k)).filter(Boolean).sort((a, b) => ord.get(a.video) - ord.get(b.video) || a.start_ms - b.start_ms), own = new Map(SH.items.map((x) => { const h = best.map((y) => [shMatch(y, x), y]).filter(([k]) => k).sort((p, q) => q[0] - p[0])[0]; return [x.uid, h ? h[1].hid : null]; })), rest = SH.items.filter((x) => !own.get(x.uid));
+  const ord = new Map(st.digests.map((x, i) => [x.id, i])), best = o.top.map((k) => hl.get(k)).filter(Boolean).sort((a, b) => ord.get(a.video) - ord.get(b.video) || a.start_ms - b.start_ms), clipsOf = SH.items.filter((x) => !x.parts), mixes = SH.items.filter((x) => x.parts), own = new Map(clipsOf.map((x) => { const h = best.map((y) => [shMatch(y, x), y]).filter(([k]) => k).sort((p, q) => q[0] - p[0])[0]; return [x.uid, h ? h[1].hid : null]; })), rest = clipsOf.filter((x) => !own.get(x.uid));
   const moment = (h) => { const f = stFrame(h.video, h.frame); return `<button type="button" class="ev-ev st-t" data-v="${esc(h.video)}" data-ms="${h.start_ms}">${f ? `<img loading="lazy" src="${esc(f)}" alt="">` : '<span></span>'}<span><span class="tm">${stTime(h.start_ms)}</span><div class="sum">${esc(h.title || h.text)}</div>${h.why ? `<div class="meta">${esc(h.why)}</div>` : ''}</span></button>`; };
   // моменти стоять під своїм записом: дата, назва, далі час усередині запису; багато записів - розгорнуті лише останні три
   const was = new Map($$('.st-rec', box).map((x) => [x.dataset.k, x.open]));
@@ -2015,6 +2017,7 @@ function renderStory() {
   box.innerHTML = `<p class="st-log" id="j-story">${esc(o.logline)}</p>
     ${o.parts.map((p) => `<h3>${esc(p.title)}</h3>${paras(p.text)}`).join('')}
     ${o.now ? `<h3>${tr('Де ви зараз')}</h3>${paras(o.now)}` : ''}
+    ${mixCan(st) || mixes.length ? `<div class="st-hrow"><h3 id="j-mix">${tr('Нарізки')}</h3>${mixCan(st) ? `<button type="button" class="ghost" data-mix-new>${esc(tr('Зробити нарізку…'))}</button>` : ''}</div>${mixes.length ? `<div class="st-list">${mixes.map(mixRow).join('')}</div>` : `<p class="st-hint">${tr('Кілька коротких моментів в одному Short: наприклад, усі рази, коли ви мало не загинули.')}</p>`}` : ''}
     ${best.length ? `<h3 id="j-best">${tr('Найкращі моменти')}</h3>${byRec(best, (h) => { const mine = SH.items.filter((x) => own.get(x.uid) === h.hid); return `<div class="st-mom">${moment(h)}${mine.length ? shToggle(mine) : `<button type="button" class="ghost st-mb" data-short="${esc(h.hid)}">${esc(withPrice(tr('Зробити Short'), shortPrice))}</button>`}${mine.map(shCard).join('')}</div>`; }, 'b')}` : ''}
     ${rest.length ? `<h3>${tr('Інші Shorts')}</h3>${rest.map((x) => `<div class="st-mom">${moment({ video: x.video, frame: x.frame, start_ms: x.start_ms, title: x.name || x.title, why: x.why })}${shToggle([x])}${shCard(x)}</div>`).join('')}` : ''}
     ${close.length ? `<h3>${tr('На волосині')}</h3>${byRec(close, moment, 'c')}` : ''}
@@ -2115,7 +2118,7 @@ function stPlayFilm(url) {
 
 // ---------------- Shorts: картка на кожен - відео, текст на екрані, назва, опис, хештеги, залив
 const SH = { items: [], dirty: false, saveT: null };
-const shEdit = () => SH.items.map((x) => ({ uid: x.uid, start_ms: x.start_ms, end_ms: x.end_ms, caption: x.caption, title: x.title, description: x.description, tags: x.tags, layout: x.layout, ...(x.mine ? { mine: x.mine } : {}), ...(x.sound ? { sound: { file: x.sound.file, from_ms: x.sound.from_ms, mix: x.sound.mix } } : {}) }));
+const shEdit = () => SH.items.map((x) => ({ uid: x.uid, start_ms: x.start_ms, end_ms: x.end_ms, caption: x.caption, title: x.title, description: x.description, tags: x.tags, layout: x.layout, ...(x.parts ? { parts: x.parts.map((p) => ({ pid: p.pid, start_ms: p.start_ms, end_ms: p.end_ms, caption: p.caption })) } : {}), ...(x.mine ? { mine: x.mine } : {}), ...(x.sound ? { sound: { file: x.sound.file, from_ms: x.sound.from_ms, mix: x.sound.mix } } : {}) }));
 // підказка після «Завантажити на YouTube»; старі публікації - з посиланням
 function shPost(x) {
   const p = x.post;
@@ -2125,7 +2128,10 @@ function shPost(x) {
 const shOpen = new Set();   // де розгорнуто «Кадр»
 // готовий Short - такий самий рядок списку, як інші моменти; поля під ним відкриває кнопка, відкритий лише один
 const SHX = new Set();
-const shToggle = (l) => `<button type="button" class="ghost st-mb sh-tg" data-sh-tg="${esc(l.map((x) => x.uid).join(' '))}" aria-expanded="${l.some((x) => SHX.has(x.uid))}">${esc(tr('Short готовий'))}</button>`;
+const shToggle = (l) => `<button type="button" class="ghost st-mb sh-tg${l.some((x) => !x.fresh) ? ' stale' : ''}" data-sh-tg="${esc(l.map((x) => x.uid).join(' '))}" aria-expanded="${l.some((x) => SHX.has(x.uid))}">${esc(shState(l))}</button>`;
+// «готовий» - лише коли файл відповідає тому, що на екрані
+const shState = (l) => (l.some((x) => !x.url) ? tr('Не зібрано') : l.some((x) => !x.fresh) ? tr('Є зміни') : tr('Short готовий'));
+function shMark(x) { const b = $$('#stStory [data-sh-tg]').find((y) => y.dataset.shTg.split(' ').includes(x.uid)); if (!b) return; const l = SH.items.filter((y) => b.dataset.shTg.split(' ').includes(y.uid)); b.textContent = shState(l); b.classList.toggle('stale', l.some((y) => !y.fresh)); }
 function shExpand(uids) {
   SHX.clear(); for (const u of uids) SHX.add(u);
   for (const r of $$('#stStory .sh-it')) r.hidden = !SHX.has(r.dataset.u);
@@ -2188,24 +2194,58 @@ const altBtns = (x) => shAlts(x).map((t, i) => `<button type="button" data-alt="
 const copyBtn = (k, t) => `<button type="button" class="icon-btn sh-cp" data-copy="${k}" title="${esc(t)}" aria-label="${esc(t)}"><svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M9 9h10v11H9zM5 15V4h10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/></svg></button>`;
 // як назва виглядатиме на YouTube: окремого поля хештегів там немає
 function shFull(x) { const f = YTITLE.full(x.title, x.tags); return `${esc(tr('На YouTube:'))} <b>${esc(f.text)}</b> <span class="${f.left.length ? 'bad' : ''}">${f.text.length}/${YTITLE.MAX}${f.left.length ? '. ' + esc(tr('Не влізло: {t}', { t: f.left.join(' ') })) : ''}</span>`; }
-const shWatch = (x) => `${tr('Дивитись')} · ${Math.round((x.end_ms - x.start_ms) / 1000)} ${tr('с')}`;
+const shMake = (x) => `<button type="button" class="ghost" data-make${x.fresh ? ' hidden' : ''}>${x.url ? tr('Оновити відео') : tr('Зібрати')}</button>`;
+const shMs = (x) => (x.parts ? x.parts.reduce((s, p) => s + p.end_ms - p.start_ms, 0) : x.end_ms - x.start_ms);
+const shWatch = (x) => `${x.parts && !x.fresh ? tr('Оновити й дивитись') : tr('Дивитись')} · ${Math.round(shMs(x) / 1000)} ${tr('с')}`;
+// ---- нарізка: такий самий рядок списку; замість одного тексту на відео - шматки зі своїми текстами
+const mixPrice = () => (ST.d.todo.mode === 'openrouter' ? '≈ $0.25' : null);
+const mixCan = (st) => st.digests.reduce((n, d) => n + d.highlights.length, 0) >= 2;
+const mixMeta = (x) => `${tr('Моментів: {n}', { n: x.parts.length })} · ${Math.round(shMs(x) / 1000)} ${tr('с')}`;
+function mixRow(x) {
+  const f = x.parts.map((p) => stFrame(p.video, p.frame)).find(Boolean);
+  return `<div class="st-mom"><button type="button" class="ev-ev" data-mix-play="${esc(x.uid)}">${f ? `<img loading="lazy" src="${esc(f)}" alt="">` : '<span></span>'}<span><span class="tm" data-mix-meta>${esc(mixMeta(x))}</span><div class="sum">${esc(YTITLE.split(x.title).base)}</div>${x.theme ? `<div class="meta">${esc(x.theme)}</div>` : ''}</span></button>${shToggle([x])}${shCard(x)}</div>`;
+}
+const PART_MAX_N = 12;
+function partRows(x) {
+  const one = x.parts.length < 2;
+  return x.parts.map((p, i) => { const f = stFrame(p.video, p.frame), t = `${recWhen(p.video)}, ${stTime(p.start_ms)}`;
+    return `<div class="mx-p${TR.uid === p.pid ? ' on' : ''}" data-pid="${esc(p.pid)}"><button type="button" class="mx-th" data-p-play title="${esc(tr('Переглянути й підправити краї'))}" aria-label="${esc(tr('Переглянути й підправити краї') + ': ' + p.name)}">${f ? `<img loading="lazy" src="${esc(f)}" alt="">` : ''}<i>${Math.round((p.end_ms - p.start_ms) / 1000)} ${tr('с')}</i></button>
+      <div class="mx-b"><div class="mx-n" title="${esc(p.name + ' · ' + t)}"><b>${esc(p.name)}</b><span>${stTime(p.start_ms)}</span></div><input data-p-cap value="${esc(p.caption)}" maxlength="60" placeholder="${esc(tr('без тексту'))}" aria-label="${esc(tr('Текст на відео під час цього моменту'))}"></div>
+      <div class="mx-a"><button type="button" class="icon-btn" data-p-up${i ? '' : ' disabled'} title="${esc(tr('Вище'))}" aria-label="${esc(tr('Вище'))}">↑</button><button type="button" class="icon-btn" data-p-down${i < x.parts.length - 1 ? '' : ' disabled'} title="${esc(tr('Нижче'))}" aria-label="${esc(tr('Нижче'))}">↓</button><button type="button" class="icon-btn" data-p-del${one ? ' disabled' : ''} title="${esc(one ? tr('Має лишитися хоча б один момент') : tr('Прибрати з нарізки'))}" aria-label="${esc(tr('Прибрати з нарізки'))}">×</button></div></div>`; }).join('');
+}
+// які ще моменти можна додати: за записами, без тих, що вже в нарізці
+function partAdd(x) {
+  const have = new Set(ST.d.have || []), cut = (h, l) => l.some((p) => p.video === h.video && Math.min(p.to_ms, h.end_ms) - Math.max(p.from_ms, h.start_ms) > 300);   // номери моментів після зміни хроніки інші, тож звіряємо час
+  const g = ST.d.story.digests.filter((d) => have.has(d.id)).map((d) => [d.id, [...d.highlights, ...(d.close_calls || []).map((c, k) => ({ ...c, hid: `${d.id}#c${k + 1}`, title: c.text })).filter((c) => !d.highlights.some((h) => h.start_ms < c.end_ms && h.end_ms > c.start_ms))].filter((h) => !cut(h, x.parts)).sort((a, b) => a.start_ms - b.start_ms)]).filter(([, l]) => l.length);
+  return !g.length || x.parts.length >= PART_MAX_N ? '' : `<select data-p-add aria-label="${esc(tr('Додати момент…'))}"><option value="">${esc(tr('Додати момент…'))}</option>${g.map(([id, l]) => `<optgroup label="${esc(recWhen(id))}">${l.map((h) => `<option value="${esc(h.hid)}">${stTime(h.start_ms)} ${esc(h.title.slice(0, 90))}</option>`).join('')}</optgroup>`).join('')}</select>`;
+}
+const mixOf = (p) => SH.items.find((x) => x.parts && x.parts.includes(p));
+function mixDraw(x, focus) {   // змінили склад чи порядок
+  const row = shRowOf(x.uid); if (!row) return;
+  row.querySelector('[data-parts]').innerHTML = partRows(x); row.querySelector('[data-padd]').innerHTML = partAdd(x);
+  const f = x.parts.map((p) => stFrame(p.video, p.frame)).find(Boolean), img = row.closest('.st-mom').querySelector('.ev-ev img'); if (f && img) { img.src = f; img.style.visibility = ''; }
+  shStale(row, x); mixLen(x, row); shTouch();
+  if (focus) { const b = row.querySelector(`[data-pid="${focus[0]}"] [data-p-${focus[1]}]`); if (b && !b.disabled) b.focus(); else row.querySelector(`[data-pid="${focus[0]}"] [data-p-cap]`)?.focus(); }
+}
+function mixLen(x, row) { row.querySelector('[data-play]').textContent = shWatch(x); const m = row.closest('.st-mom').querySelector('[data-mix-meta]'); if (m) m.textContent = mixMeta(x); }
 function shCard(x) {
   const opt = [['mid', tr('Крупно, фон розмитий')], ['fit', tr('Весь кадр, фон розмитий')], ['fill', tr('На весь екран, краї обрізано')]].map(([v, t]) => `<option value="${v}"${x.layout === v ? ' selected' : ''}>${esc(t)}</option>`).join('');
   return `<div class="sh-it" data-u="${esc(x.uid)}"${SHX.has(x.uid) ? '' : ' hidden'}>
     <div class="st-ib">
+      ${x.parts ? `<div class="mx" role="group" aria-label="${esc(tr('Моменти й текст на відео'))}"><div class="mx-h">${tr('Моменти й текст на відео. Натисніть на кадр, щоб змінити початок і кінець.')}</div><div data-parts>${partRows(x)}</div><div class="mx-f"><span data-padd>${partAdd(x)}</span><span class="grow"></span>${shMake(x)}</div></div>` : ''}
       <div class="sh-f"><label>${tr('Назва')}<input data-f="title" value="${esc(x.title)}" maxlength="100"></label>${copyBtn('title', tr('Скопіювати назву з хештегами'))}</div>
       ${shAlts(x).length > 1 ? `<div class="sh-alts" role="group" aria-label="${esc(tr('Варіанти назви'))}">${altBtns(x)}</div>` : ''}
       <label>${tr('Хештеги')}<input data-f="tags" value="${esc(x.tags)}" maxlength="300"></label>
       <div class="sh-full" data-full>${shFull(x)}</div>
       <div class="sh-f"><label>${tr('Опис')}<textarea data-f="description" rows="3" maxlength="4000">${esc(x.description)}</textarea></label>${copyBtn('description', tr('Скопіювати опис'))}</div>
-      <label>${tr('Текст на самому відео')}<span class="sh-cap"><input data-f="caption" value="${esc(x.caption)}" maxlength="60" placeholder="${esc(tr('без тексту'))}"><button type="button" class="ghost" data-make${x.fresh ? ' hidden' : ''}>${x.url ? tr('Оновити відео') : tr('Зібрати')}</button></span></label>
+      ${x.parts ? '' : `<label>${tr('Текст на самому відео')}<span class="sh-cap"><input data-f="caption" value="${esc(x.caption)}" maxlength="60" placeholder="${esc(tr('без тексту'))}">${shMake(x)}</span></label>`}
       ${shSound(x)}
       ${x.note && x.off ? `<div class="meta">${esc(tr('Модель радить пропустити: {t}', { t: x.note }))}</div>` : ''}
       <details class="sh-more"${shOpen.has(x.uid) ? ' open' : ''}><summary>${tr('Кадр')}</summary>
         <label><select aria-label="${esc(tr('Кадр'))}" data-f="layout">${opt}</select></label></details>
-      <div class="sh-act"><button type="button" class="${x.went ? 'ghost' : 'primary'}" data-go>${tr('Завантажити на YouTube')}</button><button type="button" class="ghost" data-play title="${esc(tr('Переглянути й підправити краї'))}">${shWatch(x)}</button><span class="grow"></span>
+      <div class="sh-act"><button type="button" class="${x.went ? 'ghost' : 'primary'}" data-go>${tr('Завантажити на YouTube')}</button><button type="button" class="ghost" data-play title="${esc(x.parts ? tr('Переглянути') : tr('Переглянути й підправити краї'))}">${shWatch(x)}</button>${x.parts ? '' : shMake(x)}<span class="grow"></span>
         <div class="more"><button type="button" class="icon-btn" data-menu aria-haspopup="menu" aria-expanded="false" aria-label="${esc(tr('Ще'))}">⋯</button><div class="menu fixed" role="menu" hidden>
-          <button type="button" role="menuitem" data-show${x.url ? '' : ' hidden'}>${tr('Показати в папці')}</button><button type="button" role="menuitem" class="danger" data-del>${tr('Видалити Short…')}</button></div></div></div>
+          <button type="button" role="menuitem" data-show${x.url ? '' : ' hidden'}>${tr('Показати в папці')}</button><button type="button" role="menuitem" class="danger" data-del>${x.parts ? tr('Видалити нарізку…') : tr('Видалити Short…')}</button></div></div></div>
       ${shPost(x)}
     </div></div>`;
 }
@@ -2220,18 +2260,45 @@ async function shSave() {
 }
 const shTouch = () => { SH.dirty = true; clearTimeout(SH.saveT); SH.saveT = setTimeout(shSave, 800); };
 const shRow = (e) => { const row = e.target.closest('.sh-it'); return row ? [row, SH.items.find((x) => x.uid === row.dataset.u)] : []; };
-function shTitle(row, x) { if (TR.uid === x.uid) $('#trimName').textContent = x.title || x.name; row.querySelector('[data-full]').innerHTML = shFull(x); for (const b of row.querySelectorAll('[data-alt]')) b.setAttribute('aria-pressed', shAlts(x)[b.dataset.alt] === x.title); }
+function shTitle(row, x) { if (x.parts) row.closest('.st-mom').querySelector('.sum').textContent = YTITLE.split(x.title).base; if (TR.uid === x.uid) $('#trimName').textContent = x.title || x.name; row.querySelector('[data-full]').innerHTML = shFull(x); for (const b of row.querySelectorAll('[data-alt]')) b.setAttribute('aria-pressed', shAlts(x)[b.dataset.alt] === x.title); }
 // змінили те, що видно у відео, - файл треба зібрати знову
-function shStale(row, x) { x.fresh = false; const b = row.querySelector('[data-make]'); b.hidden = false; b.textContent = x.url ? tr('Оновити відео') : tr('Зібрати'); }
+function shStale(row, x) { x.fresh = false; for (const b of row.querySelectorAll('[data-make]')) { b.hidden = false; b.textContent = x.url ? tr('Оновити відео') : tr('Зібрати'); } if (x.parts) row.querySelector('[data-play]').textContent = shWatch(x); shMark(x); }
 async function shRun(ch, ...a) {   // завдання з правками: спершу забираємо незбережене
   sndStop(true);
-  const v = $('#stVideo'); if (SH.items.some((x) => x.url && x.url === v.dataset.src)) { v.pause(); v.removeAttribute('src'); v.dataset.src = ''; v.load(); }   // відпускаємо файл: його можуть замінити
+  const v = $('#stVideo'), held = SH.items.find((x) => x.url && x.url === v.dataset.src), seq = ST.seq; if (held) { v.pause(); v.removeAttribute('src'); v.dataset.src = ''; v.load(); }   // відпускаємо файл: його можуть замінити
   await shSave();
   const g = ST.g, r = await api.call(ch, g, ...a);
   if (!r.ok && r.message) toast(r.message, 'bad');
   await stReload(g); agentAuth(r);
+  if (held && seq === ST.seq && ST.g === g && !v.dataset.src) { const x = SH.items.find((y) => y.uid === held.uid); if (x && x.url) { v.dataset.src = x.url; v.src = x.url; } else { trimClose(); stageOn(false); } }   // повертаємо відео в плеєр, а не лишаємо порожній
   return r;
 }
+// ---- вікно «Нарізка моментів»
+let mixDone = null;
+function mixAsk() {
+  const have = new Set(ST.d.have || []), d = ST.d.story.digests.filter((x) => x.highlights.length >= 2 && have.has(x.id)).reverse(); mixChip();
+  $('#mixFrom').innerHTML = `<option value="">${esc(tr('Уся сага'))}</option>` + d.map((x) => `<option value="${esc(x.id)}">${esc([recWhen(x.id), x.title].filter(Boolean).join(' · '))}</option>`).join('');
+  $('#mixOk').textContent = withPrice(tr('Зробити нарізку'), mixPrice());
+  return new Promise((resolve) => { const close = modal($('#mixAsk'), $('#mixTheme')); mixDone = (v) => { mixDone = null; close(); resolve(v); }; });
+}
+$('#mixForm').addEventListener('submit', (e) => { e.preventDefault(); if (mixDone) mixDone({ theme: $('#mixTheme').value.trim(), video: $('#mixFrom').value }); });
+$('#mixPre').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) { $('#mixTheme').value = b.textContent; $('#mixTheme').focus(); mixChip(); } });
+function mixChip() { for (const b of $$('#mixPre button')) b.setAttribute('aria-pressed', b.textContent === $('#mixTheme').value.trim()); }
+$('#mixTheme').addEventListener('input', mixChip);
+$('#mixCancel').addEventListener('click', () => mixDone && mixDone(null));
+$('#mixAsk').addEventListener('mousedown', (e) => { if (e.target === $('#mixAsk') && mixDone) mixDone(null); });
+document.addEventListener('keydown', (e) => { if (!mixDone || askDone) return; e.stopPropagation(); if (e.key === 'Escape') { e.preventDefault(); mixDone(null); } }, true);
+$('#stStory').addEventListener('click', async (e) => {
+  const busy = trimBusy(), b = e.target.closest('[data-mix-play]');
+  if (b) { const x = SH.items.find((y) => y.uid === b.dataset.mixPlay); return x && (!busy || (x.url && x.fresh)) && mixPlay(x); }
+  if (!e.target.closest('[data-mix-new]') || busy) return;
+  if (WAY.st && WAY.st.step) return toast(WAY.st.step.text, 'bad');   // без ключа чи входу вікно нічого не дасть
+  const g = ST.g, q = await mixAsk(); if (!q || ST.g !== g) return;
+  const n = ST.seq, r = await shRun('st:mix-make', q); if (r.warn) toast(r.warn, 'bad');
+  if (!r.ok) return;
+  $('#mixTheme').value = ''; toast(tr('Нарізка готова. Перегляньте її: порядок, краї й тексти можна поправити.'), 'ok');
+  const x = ST.g === g && SH.items.find((y) => y.uid === r.uid); if (x && n === ST.seq && ST.tab === 'story' && !$('#stView').hidden) { shExpand([x.uid]); await mixPlay(x); shShow(x.uid); }
+});
 $('#stStory').addEventListener('click', (e) => { const b = e.target.closest('[data-sh-tg]'); if (b) shExpand(b.getAttribute('aria-expanded') === 'true' ? [] : b.dataset.shTg.split(' ')); });
 $('#stStory').addEventListener('click', async (e) => {
   const b = e.target.closest('[data-short]'); if (!b || (ST.d.state && ST.d.state.busy)) return;
@@ -2243,6 +2310,7 @@ $('#stStory').addEventListener('click', async (e) => {
 $('#stStory').addEventListener('input', (e) => {
   const [row, x] = shRow(e), f = e.target.dataset.f, s = e.target.dataset.s;
   if (x && s && x.sound) { if (s === 'from_ms') return sndFrom(row, x, Number(e.target.value)); x.sound[s] = Number(e.target.value); shStale(row, x); return shTouch(); }
+  if (x && e.target.dataset.pCap != null) { const p = x.parts.find((y) => y.pid === e.target.closest('.mx-p').dataset.pid); if (p) { p.caption = e.target.value; shStale(row, x); shTouch(); } return; }
   if (!x || !f) return;
   x[f] = e.target.value;
   if (f === 'title' || f === 'tags') shTitle(row, x);
@@ -2257,13 +2325,18 @@ $('#stStory').addEventListener('click', async (e) => {
   if (hit('snd-del')) { const r = await shRun('st:short-sound', x.uid, null); if (r.ok) sndSet(x.uid, null); return; }
   if (hit('snd-play')) return SND.uid === x.uid ? sndStop() : sndPlay(x);
   if (hit('snd-here')) { const t = SND.a.currentTime * 1000; sndStop(); return sndFrom(row, x, t); }
-  if (hit('make')) {   // зібрали - одразу показуємо, що вийшло
-    const g = ST.g, n = ST.seq, r = await shRun('st:shorts-render', shEdit(), x.uid), y = r.ok && n === ST.seq && ST.g === g && !$('#stView').hidden && ST.tab === 'story' && SH.items.find((z) => z.uid === x.uid);
-    if (y) { trimOpen(y.uid); shPlay(y); }
+  if (hit('make')) return shMakeGo(x);
+  const pr = e.target.closest('.mx-p'); if (pr) {
+    const k = x.parts.findIndex((p) => p.pid === pr.dataset.pid), p = x.parts[k], swap = (d) => { x.parts.splice(k, 1); x.parts.splice(k + d, 0, p); mixDraw(x, [p.pid, d < 0 ? 'up' : 'down']); };
+    if (!p) return;
+    if (hit('p-play')) { trimOpen(p.pid); return trimRun(p, p.start_ms); }
+    if (hit('p-up')) return swap(-1);
+    if (hit('p-down')) return swap(1);
+    if (hit('p-del')) { x.parts.splice(k, 1); if (TR.uid === p.pid) { TR.uid = null; renderTrim(); } return mixDraw(x, [x.parts[Math.min(k, x.parts.length - 1)].pid, 'del']); }
     return;
   }
   if (hit('show')) { const g = ST.g; if (x.url && x.fresh) await shRun('st:shorts-render', shEdit(), x.uid); return api.call('st:short-show', g, x.uid); }   // назву могли змінити: файл спершу перейменовуємо
-  if (hit('del')) { if (!(await ask(tr('Видалити цей Short?'), tr('Файл теж буде видалено. Момент у хроніці лишиться.'), tr('Видалити'), { danger: true }))) return; await shSave(); return shRun('st:short-del', x.uid); }
+  if (hit('del')) { if (!(await ask(x.parts ? tr('Видалити цю нарізку?') : tr('Видалити цей Short?'), x.parts ? tr('Файл теж буде видалено. Моменти в хроніці лишаться.') : tr('Файл теж буде видалено. Момент у хроніці лишиться.'), tr('Видалити'), { danger: true }))) return; await shSave(); return shRun('st:short-del', x.uid); }
   const cp = hit('copy'); if (cp) { await api.call('st:copy', cp.dataset.copy === 'title' ? YTITLE.full(x.title, x.tags).text : x.description); return toast(tr('Скопійовано'), 'ok'); }
   const al = hit('alt'); if (al) { const was = x.title.trim(), l = shAlts(x), pick = l[al.dataset.alt];
     x.title = pick; row.querySelector('[data-f="title"]').value = pick;
@@ -2272,32 +2345,54 @@ $('#stStory').addEventListener('click', async (e) => {
   if (hit('go')) return shGo(x);
 });
 
-$('#stStory').addEventListener('change', (e) => { const [, x] = shRow(e); if (x && e.target.dataset.s === 'from_ms') sndPlay(x); });   // відпустили повзунок - чути, з чого почнеться
+$('#stStory').addEventListener('change', async (e) => {
+  const [, x] = shRow(e); if (!x) return;
+  if (e.target.dataset.s === 'from_ms') return sndPlay(x);
+  if (e.target.dataset.pAdd != null && e.target.value) {
+    const sel = e.target, g = ST.g, hid = sel.value; sel.disabled = true; await shSave();
+    const r = await api.call('st:mix-add', g, shEdit(), x.uid, hid); if (!r.ok && r.message) toast(r.message, 'bad');
+    const y = ST.g === g && SH.items.find((z) => z.uid === x.uid); if (!y) return;
+    if (r.ok && !y.parts.some((p) => p.pid === r.part.pid)) { y.parts.push(r.part); mixDraw(y, [r.part.pid, 'cap']); } else { sel.disabled = false; sel.value = ''; }
+  }
+});   // відпустили повзунок - чути, з чого почнеться
 
 // ---- краї Short на самому відео: дві ручки під плеєром; середину можна посунути цілою
 const TR = { uid: null, a: 0, b: 0, src: null, srcOf: null, drag: null };
-const SH_MIN = 3000, SH_MAX = 180000;
-const shPlay = (x) => (x.url && x.fresh ? stPlayFilm(x.url) : stPlay(x.video, x.start_ms, x.end_ms, x.name));
-const trimItem = () => SH.items.find((x) => x.uid === TR.uid);
+const shPlay = (x) => (x.parts ? mixPlay(x) : x.url && x.fresh ? stPlayFilm(x.url) : stPlay(x.video, x.start_ms, x.end_ms, x.name));
+async function mixPlay(x) {   // змінену нарізку спершу збираємо: дивитись є що лише цілою
+  if (x.url && x.fresh) { TR.uid = null; renderTrim(); return stPlayFilm(x.url); }
+  return shMakeGo(x);
+}
+async function shMakeGo(x) {   // зібрали - одразу показуємо, що вийшло
+  const g = ST.g, n = ST.seq, r = await shRun('st:shorts-render', shEdit(), x.uid), y = r.ok && n === ST.seq && ST.g === g && !$('#stView').hidden && ST.tab === 'story' && SH.items.find((z) => z.uid === x.uid);
+  if (y && y.url && y.fresh) { trimOpen(y.uid); shPlay(y); shShow(y.uid); }
+}
+// плеєр відкрився - колонка вужча й текст перескочив: повертаємо рядок, з яким працюють
+function shShow(uid) { const r = shRowOf(uid), m = r && r.closest('.st-mom'), box = $('#stStory'); if (m) box.scrollTop += m.getBoundingClientRect().top - box.getBoundingClientRect().top - 12; }
+// у ручках - або Short, або один шматок нарізки
+const trimFind = (id) => SH.items.find((x) => x.uid === id && !x.parts) || SH.items.flatMap((x) => x.parts || []).find((p) => p.pid === id);
+const trimItem = () => trimFind(TR.uid);
 const trimDur = (x) => { const e = EV.list.get(x.video); return e && e.duration ? Math.round(e.duration * 1000) : Infinity; };
 // нові межі: коротше за 3 с і довше за 3 хв YouTube Shorts не буває. side - який край рухають: другий лишається на місці
 function shRange(x, s, e, side) {
-  const max = trimDur(x);
+  const mix = x.pid ? mixOf(x) : null, max = trimDur(x), SH_MIN = mix ? 1000 : 3000, SH_MAX = mix ? Math.max(x.end_ms - x.start_ms, Math.min(30000, 180000 - shMs(mix) + x.end_ms - x.start_ms)) : 180000;
   if (side === 's') s = Math.max(0, x.end_ms - SH_MAX, Math.min(x.end_ms - SH_MIN, s)), e = x.end_ms;
   else if (side === 'e') e = Math.min(max, x.start_ms + SH_MAX, Math.max(x.start_ms + SH_MIN, e)), s = x.start_ms;
   else { const len = x.end_ms - x.start_ms; s = Math.max(0, Math.min(max - len, s)); e = s + len; }
   if (s === x.start_ms && e === x.end_ms) return;
   x.start_ms = Math.round(s); x.end_ms = Math.round(e);
-  const row = $$('#stStory .sh-it').find((r) => r.dataset.u === x.uid);
-  if (row) { row.querySelector('[data-play]').textContent = shWatch(x); shStale(row, x); }
+  const row = shRowOf((mix || x).uid);
+  if (row && mix) { row.querySelector(`[data-pid="${x.pid}"] .mx-th i`).textContent = `${Math.round((x.end_ms - x.start_ms) / 1000)} ${tr('с')}`; mixLen(mix, row); shStale(row, mix); mixLen(mix, row); }
+  else if (row) { row.querySelector('[data-play]').textContent = shWatch(x); shStale(row, x); }
   shTouch();
 }
 function trimWindow(x) { const pad = Math.max(15000, (x.end_ms - x.start_ms) / 2); TR.a = Math.max(0, x.start_ms - pad); TR.b = Math.min(trimDur(x), x.end_ms + pad); }
-function trimOpen(uid) { const x = SH.items.find((y) => y.uid === uid); if (!x) return; if (TR.uid !== uid || x.start_ms < TR.a || x.end_ms > TR.b) { TR.uid = uid; trimWindow(x); } renderTrim(); }
+function trimOpen(uid) { const x = trimFind(uid); if (!x) { TR.uid = null; return renderTrim(); } if (TR.uid !== uid || x.start_ms < TR.a || x.end_ms > TR.b) { TR.uid = uid; trimWindow(x); } renderTrim(); }
 function trimClose() { sndStop(true); TR.uid = null; TR.drag = null; $('#trim').hidden = true; }
 function renderTrim() {
-  const x = trimItem(); $('#trim').hidden = !x; if (!x) return;
+  const x = trimItem(); $('#trim').hidden = !x; for (const r of $$('#stStory .mx-p')) r.classList.toggle('on', r.dataset.pid === TR.uid); if (!x) return;
   const pct = (ms) => (100 * (ms - TR.a) / Math.max(1, TR.b - TR.a)) + '%';
+  $('#trimUp').hidden = !!x.pid;   // шматок окремо не публікують
   $('#trimName').textContent = x.title || x.name; $('#trimT').textContent = `${tcMs(x.start_ms)}–${tcMs(x.end_ms)}, ${tcDur(x.end_ms - x.start_ms)}`;
   $('#trimS').style.left = pct(x.start_ms); $('#trimE').style.left = pct(x.end_ms); $('#trimSel').style.left = pct(x.start_ms); $('#trimSel').style.width = `calc(${pct(x.end_ms)} - ${pct(x.start_ms)})`;
   $('#trimA').textContent = stTime(TR.a); $('#trimB').textContent = stTime(TR.b);
@@ -2354,7 +2449,7 @@ $('#trimBar').addEventListener('pointerup', trimDrop); $('#trimBar').addEventLis
 for (const [id, side] of [['#trimS', 's'], ['#trimE', 'e']]) $(id).addEventListener('keydown', (e) => {
   const x = trimItem(), k = { ArrowLeft: -1, ArrowRight: 1 }[e.key]; if (!x || !k || trimBusy()) return;
   e.preventDefault(); const dd = k * (e.shiftKey ? 1000 : 100);
-  shRange(x, x.start_ms + dd, x.end_ms + dd, side); trimOpen(x.uid); trimSeek(x, side === 's' ? x.start_ms : x.end_ms);
+  shRange(x, x.start_ms + dd, x.end_ms + dd, side); trimOpen(x.pid || x.uid); trimSeek(x, side === 's' ? x.start_ms : x.end_ms);
 });
 $('#trimPlay').addEventListener('click', () => { const x = trimItem(); if (x) trimRun(x, x.start_ms); });
 $('#trimUp').addEventListener('click', () => { const x = trimItem(); if (x) shGo(x); });

@@ -43,7 +43,10 @@ function journal(events) {
 }
 const eventsHash = (events) => sha(journal(events || []));
 
-function digestPrompt(lang, game) {
+// довгий запис - більше моментів і розділів: інакше за 73 хвилини виходило стільки ж, як за 30. До 40 хв усе як було
+const longK = (ms) => Math.min(2.5, Math.max(1, (Number(ms) || 0) / 2400000));
+function digestPrompt(lang, game, k = 1) {
+  const r = (n) => Math.round(n * k);
   return [
     `You are the chronicler of one long gameplay playthrough${game ? ' of ' + game : ''}. The player tries to finish the game without dying. You get the event log of ONE recording and the state in which the previous recording ended.`,
     'Turn the log into a digest: what really happened, as a connected story with causes and consequences, not a list of actions.',
@@ -54,10 +57,10 @@ function digestPrompt(lang, game) {
     '{"title":"","summary":"","chapters":[{"from":1,"to":9,"location":"","title":"","summary":""}],"state":{"location":"","health":"","money":"","gear":[],"quests_active":[],"quests_done":[],"note":""},"close_calls":[{"event":1,"text":""}],"highlights":[{"from":1,"to":2,"title":"","why":"","kind":"fight","score":7}]}',
     '- from, to, event: event numbers (#) from the log.',
     '- title: short name of this recording. summary: 4-8 sentences.',
-    '- chapters: 3-8, they cover the whole log in order. summary: 2-4 sentences each.',
+    `- chapters: ${r(3)}-${r(8)}, they cover the whole log in order. summary: 2-4 sentences each.`,
     '- state: what the player has at the END of this recording; carry over what is still true from the previous state.',
     '- close_calls: moments when the player was really close to death (heavy damage, critical health, narrow escape). Can be empty.',
-    '- highlights: 8-20 moments worth showing in a YouTube video: fights, escapes, close calls, discoveries, funny lines or bugs, story turns, a few atmospheric ones. Prefer short ranges of 1-2 events. Skip walking, menus and inventory.',
+    `- highlights: ${r(8)}-${r(20)} moments worth showing in a YouTube video: fights, escapes, close calls, discoveries, funny lines or bugs, story turns, a few atmospheric ones. Prefer short ranges of 1-2 events. Skip walking, menus and inventory.`,
     `- kind: one of ${JSON.stringify(KINDS)}. score: 1-10, how strong the moment is for a viewer; 9-10 is rare.`,
   ].join('\n');
 }
@@ -155,7 +158,7 @@ const addUsage = (a, u) => { a.prompt += u.prompt || 0; a.completion += u.comple
 const metered = (o, sum) => ({ ...o, onUsage: (u) => { addUsage(sum, u); o.onUsage && o.onUsage(u); } });
 
 // ---- дописування: новий запис додає свої розділи, написане раніше лишається слово в слово
-function appendPrompt(lang, game, fix) {
+function appendPrompt(lang, game, fix, k = 1) {
   return [
     `You are the chronicler of one gameplay playthrough${game ? ' of ' + game : ''}. The player tries to finish the game without dying. The chronicle below is already written and read.`,
     fix ? 'The log of one recording was corrected. Write again only the passage marked PASSAGE, using the digests. Everything before and after it stays as it is, so the new passage must fit between them.'
@@ -167,7 +170,7 @@ function appendPrompt(lang, game, fix) {
     `- parts: ${fix ? 'the passage, by stages' : 'the new parts, usually 1-2 per recording (one per big location or turning point)'}, 3-8 sentences each.`,
     '- progress: how the character grew - gear, money, reputation; at most one short line per recording, none if nothing changed.',
     '- now: where the player stands at the end of the last digest and what lies ahead.',
-    '- top: ids of the 2-5 strongest highlights of each recording.',
+    `- top: ids of the ${Math.round(2 * k)}-${Math.round(5 * k)} strongest highlights of each recording${k > 1 ? ' (fewer for a short one)' : ''}.`,
   ].join('\n');
 }
 function cleanPatch(j, ix, ids) {
@@ -208,7 +211,7 @@ async function append(o, oo, usage, videos, old, digestOf) {
     const say = (l) => l.map((p) => `## ${p.title}\n${p.text}`).join('\n\n');
     const user = [`Chronicle: ${ov.title}. ${ov.logline}`, ov.parts.slice(0, from).length ? say(ov.parts.slice(0, from)) : '(nothing before)', len ? 'PASSAGE (write it again):\n' + say(cut) : null, ov.parts.length > from + len ? 'WHAT FOLLOWS (do not write it):\n' + say(ov.parts.slice(from + len)) : null,
       `DIGESTS${fix || len ? '' : ' OF THE NEW RECORDINGS'}:\n` + all.map((id, i) => digestText(D.get(id), 'V' + (i + 1))).join('\n\n')].filter(Boolean).join('\n\n');
-    const p = await ai.askJson(oo, [{ role: 'system', content: appendPrompt(o.lang, o.game, !!len) }, { role: 'user', content: user }], { maxTokens: 24000, check: (j) => cleanPatch(j, ix, ids) });
+    const p = await ai.askJson(oo, [{ role: 'system', content: appendPrompt(o.lang, o.game, !!len, Math.max(...g.map((v) => longK(v.duration_ms)))) }, { role: 'user', content: user }], { maxTokens: 24000, check: (j) => cleanPatch(j, ix, ids) });
     ov = { ...ov, parts: [...ov.parts.slice(0, from), ...p.parts, ...ov.parts.slice(from + len).filter((x) => !x.videos.length || x.videos.some((id) => !own.has(id)))], progress: [...ov.progress.filter((x) => !own.has(x.video)), ...p.progress].sort((a, b) => byOrd(a.video, b.video)),
       top: [...ov.top.filter((h) => !own.has(h.split('#')[0])), ...p.top], now: own.has(newest) && p.now ? p.now : ov.now };
     for (const v of g) done.set(v.id, hash.get(v.id));
@@ -241,7 +244,7 @@ async function build(o) {
     for (const m of d || since ? [] : [model, 'google/gemini-4-carbon', 'google/gemini-3.5-flash-lite', 'google/gemini-4-neon']) { d = readJson(path.join(cache, v.id + '-' + sha([PROMPT_V, m, o.lang, o.game || '', h]) + '.json')); if (d) break; }
     if (!d || !d.chapters) {
       const user = `${prev ? 'State at the end of the previous recording:\n' + JSON.stringify(prev.state) + '\nPrevious recording: ' + prev.summary : 'This is the first recording of the playthrough.'}\n\nRecording ${i + 1} of ${videos.length}, ${v.id}, length ${tc(v.duration_ms || 0)}. Event log:\n${journal(v.events)}`;
-      d = await ai.askJson(oo, [{ role: 'system', content: digestPrompt(o.lang, o.game) }, { role: 'user', content: user }], { maxTokens: 24000, check: (j) => cleanDigest(j, v.id, v.events) });
+      d = await ai.askJson(oo, [{ role: 'system', content: digestPrompt(o.lang, o.game, longK(v.duration_ms)) }, { role: 'user', content: user }], { maxTokens: 24000, check: (j) => cleanDigest(j, v.id, v.events) });
       d.duration_ms = v.duration_ms || endOf(v.events[v.events.length - 1]);
       writeAtomic(file, JSON.stringify(d));
     }
@@ -631,4 +634,4 @@ async function chat(o, story, events, history, question) {
 
 module.exports = { build, plan, refine, render, fcpXml, scriptMd, chat, applyEdits, stdFps, groupOf, byOrder, eventsHash, journal, filmMs, itemMs, tc,
   cleanDigest, cleanOverall, cleanFilm, cleanAnswer, index, windowOf, assFile, fileUrl, probeSource,
-  _: { str, text, clamp, sha, uid, langName, metered, zero, assText, assTime } };
+  _: { digestPrompt, longK, str, text, clamp, sha, uid, langName, metered, zero, assText, assTime } };
