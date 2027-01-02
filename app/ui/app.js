@@ -88,7 +88,7 @@ function openMenu(btn, items, pick) {
 }
 function closeMenus() {
   $$('.menu').forEach((m) => { if (m.classList.contains('fixed')) m.hidden = true; else m.remove(); });
-  $$('[aria-expanded="true"]').forEach((b) => b.setAttribute('aria-expanded', 'false'));
+  $$('[aria-haspopup][aria-expanded="true"]').forEach((b) => b.setAttribute('aria-expanded', 'false'));
 }
 document.addEventListener('click', (e) => {
   const b = e.target.closest('[data-menu]');
@@ -2015,8 +2015,8 @@ function renderStory() {
   box.innerHTML = `<p class="st-log" id="j-story">${esc(o.logline)}</p>
     ${o.parts.map((p) => `<h3>${esc(p.title)}</h3>${paras(p.text)}`).join('')}
     ${o.now ? `<h3>${tr('Де ви зараз')}</h3>${paras(o.now)}` : ''}
-    ${best.length ? `<h3 id="j-best">${tr('Найкращі моменти')}</h3>${byRec(best, (h) => { const mine = SH.items.filter((x) => own.get(x.uid) === h.hid); return `<div class="st-mom">${moment(h)}${mine.length ? '' : `<button type="button" class="ghost" data-short="${esc(h.hid)}">${esc(withPrice(tr('Зробити Short'), shortPrice))}</button>`}${mine.map(shCard).join('')}</div>`; }, 'b')}` : ''}
-    ${rest.length ? `<h3>${tr('Інші Shorts')}</h3>${rest.map(shCard).join('')}` : ''}
+    ${best.length ? `<h3 id="j-best">${tr('Найкращі моменти')}</h3>${byRec(best, (h) => { const mine = SH.items.filter((x) => own.get(x.uid) === h.hid); return `<div class="st-mom">${moment(h)}${mine.length ? shToggle(mine) : `<button type="button" class="ghost st-mb" data-short="${esc(h.hid)}">${esc(withPrice(tr('Зробити Short'), shortPrice))}</button>`}${mine.map(shCard).join('')}</div>`; }, 'b')}` : ''}
+    ${rest.length ? `<h3>${tr('Інші Shorts')}</h3>${rest.map((x) => `<div class="st-mom">${moment({ video: x.video, frame: x.frame, start_ms: x.start_ms, title: x.name || x.title, why: x.why })}${shToggle([x])}${shCard(x)}</div>`).join('')}` : ''}
     ${close.length ? `<h3>${tr('На волосині')}</h3>${byRec(close, moment, 'c')}` : ''}
     ${o.progress.length ? `<h3>${tr('Як ріс персонаж')}</h3><ul>${o.progress.map((p) => `<li>${stJump(p.video, 0, recWhen(p.video))} ${esc(p.text)}</li>`).join('')}</ul>` : ''}
     <h3 id="j-parts">${tr('Розділи')}</h3>${st.digests.map((x) => `<details${st.digests.length < 3 ? ' open' : ''}><summary>${esc(x.title)} <span class="loc">${esc(recWhen(x.id))}</span></summary>${x.chapters.map((c) => `<div class="st-ch">${stJump(c.video, c.start_ms)} <b>${esc(c.title)}</b>${c.location ? ` <span class="loc">${esc(c.location)}</span>` : ''}<p>${esc(c.summary)}</p></div>`).join('')}</details>`).join('')}`;
@@ -2122,7 +2122,16 @@ function shPost(x) {
   if (p && p.state === 'sent') return `<div class="sh-post ok">${esc(tr('Опубліковано.'))}${p.url ? ` <button type="button" class="link" data-href="${esc(p.url)}">${tr('Відкрити на YouTube')}</button>` : ''}</div>`;
   return x.went ? `<div class="sh-post">${esc(tr('Перетягніть файл з папки у вікно YouTube. Назва підставиться сама, опис уже скопійовано: вставте його (Ctrl+V). Якщо в назві зникли якісь знаки, вставте її з іконки копіювання.'))}</div>` : '';
 }
-const shOpen = new Set();   // картки з розгорнутими полями
+const shOpen = new Set();   // де розгорнуто «Кадр»
+// готовий Short - такий самий рядок списку, як інші моменти; поля під ним відкриває кнопка, відкритий лише один
+const SHX = new Set();
+const shToggle = (l) => `<button type="button" class="ghost st-mb sh-tg" data-sh-tg="${esc(l.map((x) => x.uid).join(' '))}" aria-expanded="${l.some((x) => SHX.has(x.uid))}">${esc(tr('Short готовий'))}</button>`;
+function shExpand(uids) {
+  SHX.clear(); for (const u of uids) SHX.add(u);
+  for (const r of $$('#stStory .sh-it')) r.hidden = !SHX.has(r.dataset.u);
+  for (const b of $$('#stStory [data-sh-tg]')) b.setAttribute('aria-expanded', b.dataset.shTg.split(' ').some((u) => SHX.has(u)));
+  if (SND.uid && !SHX.has(SND.uid)) sndStop();
+}
 // ---- пісня у Short: звідки почати і що гучніше - гра чи вона
 const SND = { uid: null, a: new Audio() };
 const sndPlayText = (x) => (SND.uid === x.uid ? tr('Стоп') : tr('Слухати'));
@@ -2179,11 +2188,10 @@ const altBtns = (x) => shAlts(x).map((t, i) => `<button type="button" data-alt="
 const copyBtn = (k, t) => `<button type="button" class="icon-btn sh-cp" data-copy="${k}" title="${esc(t)}" aria-label="${esc(t)}"><svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M9 9h10v11H9zM5 15V4h10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/></svg></button>`;
 // як назва виглядатиме на YouTube: окремого поля хештегів там немає
 function shFull(x) { const f = YTITLE.full(x.title, x.tags); return `${esc(tr('На YouTube:'))} <b>${esc(f.text)}</b> <span class="${f.left.length ? 'bad' : ''}">${f.text.length}/${YTITLE.MAX}${f.left.length ? '. ' + esc(tr('Не влізло: {t}', { t: f.left.join(' ') })) : ''}</span>`; }
+const shWatch = (x) => `${tr('Дивитись')} · ${Math.round((x.end_ms - x.start_ms) / 1000)} ${tr('с')}`;
 function shCard(x) {
-  const fr = stFrame(x.video, x.frame), sec = Math.round((x.end_ms - x.start_ms) / 1000);
   const opt = [['mid', tr('Крупно, фон розмитий')], ['fit', tr('Весь кадр, фон розмитий')], ['fill', tr('На весь екран, краї обрізано')]].map(([v, t]) => `<option value="${v}"${x.layout === v ? ' selected' : ''}>${esc(t)}</option>`).join('');
-  return `<div class="sh-it" data-u="${esc(x.uid)}">
-    <button type="button" class="st-th sh-th" data-play title="${esc(tr('Переглянути й підправити краї'))}">${fr ? `<img loading="lazy" src="${esc(fr)}" alt="">` : ''}<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z" fill="currentColor"/></svg><i>${sec} ${tr('с')}</i></button>
+  return `<div class="sh-it" data-u="${esc(x.uid)}"${SHX.has(x.uid) ? '' : ' hidden'}>
     <div class="st-ib">
       <div class="sh-f"><label>${tr('Назва')}<input data-f="title" value="${esc(x.title)}" maxlength="100"></label>${copyBtn('title', tr('Скопіювати назву з хештегами'))}</div>
       ${shAlts(x).length > 1 ? `<div class="sh-alts" role="group" aria-label="${esc(tr('Варіанти назви'))}">${altBtns(x)}</div>` : ''}
@@ -2195,7 +2203,7 @@ function shCard(x) {
       ${x.note && x.off ? `<div class="meta">${esc(tr('Модель радить пропустити: {t}', { t: x.note }))}</div>` : ''}
       <details class="sh-more"${shOpen.has(x.uid) ? ' open' : ''}><summary>${tr('Кадр')}</summary>
         <label><select aria-label="${esc(tr('Кадр'))}" data-f="layout">${opt}</select></label></details>
-      <div class="sh-act"><button type="button" class="${x.went ? 'ghost' : 'primary'}" data-go>${tr('Завантажити на YouTube')}</button><span class="grow"></span>
+      <div class="sh-act"><button type="button" class="${x.went ? 'ghost' : 'primary'}" data-go>${tr('Завантажити на YouTube')}</button><button type="button" class="ghost" data-play title="${esc(tr('Переглянути й підправити краї'))}">${shWatch(x)}</button><span class="grow"></span>
         <div class="more"><button type="button" class="icon-btn" data-menu aria-haspopup="menu" aria-expanded="false" aria-label="${esc(tr('Ще'))}">⋯</button><div class="menu fixed" role="menu" hidden>
           <button type="button" role="menuitem" data-show${x.url ? '' : ' hidden'}>${tr('Показати в папці')}</button><button type="button" role="menuitem" class="danger" data-del>${tr('Видалити Short…')}</button></div></div></div>
       ${shPost(x)}
@@ -2224,11 +2232,12 @@ async function shRun(ch, ...a) {   // завдання з правками: сп
   await stReload(g); agentAuth(r);
   return r;
 }
+$('#stStory').addEventListener('click', (e) => { const b = e.target.closest('[data-sh-tg]'); if (b) shExpand(b.getAttribute('aria-expanded') === 'true' ? [] : b.dataset.shTg.split(' ')); });
 $('#stStory').addEventListener('click', async (e) => {
   const b = e.target.closest('[data-short]'); if (!b || (ST.d.state && ST.d.state.busy)) return;
   const was = b.textContent; b.disabled = true; b.textContent = tr('Роблю Short…');
   const r = await shRun('st:short-make', b.dataset.short);
-  if (r.ok) { toast(tr('Short готовий. Перегляньте його й натисніть «Завантажити на YouTube».'), 'ok'); const x = SH.items.find((y) => y.uid === r.uid); if (x) { trimOpen(x.uid); shPlay(x); } } else if (b.isConnected) { b.disabled = false; b.textContent = was; }
+  if (r.ok) { toast(tr('Short готовий. Перегляньте його й натисніть «Завантажити на YouTube».'), 'ok'); const x = SH.items.find((y) => y.uid === r.uid); if (x) { shExpand([x.uid]); trimOpen(x.uid); shPlay(x); } } else if (b.isConnected) { b.disabled = false; b.textContent = was; }
   if (r.warn) toast(r.warn, 'bad');
 });
 $('#stStory').addEventListener('input', (e) => {
@@ -2280,7 +2289,7 @@ function shRange(x, s, e, side) {
   if (s === x.start_ms && e === x.end_ms) return;
   x.start_ms = Math.round(s); x.end_ms = Math.round(e);
   const row = $$('#stStory .sh-it').find((r) => r.dataset.u === x.uid);
-  if (row) { row.querySelector('.st-th i').textContent = `${Math.round((x.end_ms - x.start_ms) / 1000)} ${tr('с')}`; shStale(row, x); }
+  if (row) { row.querySelector('[data-play]').textContent = shWatch(x); shStale(row, x); }
   shTouch();
 }
 function trimWindow(x) { const pad = Math.max(15000, (x.end_ms - x.start_ms) / 2); TR.a = Math.max(0, x.start_ms - pad); TR.b = Math.min(trimDur(x), x.end_ms + pad); }
