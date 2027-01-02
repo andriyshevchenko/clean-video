@@ -2902,10 +2902,10 @@ function createWindow() {
   nativeTheme.themeSource = 'dark';
   win = new BrowserWindow({
     width: 1280, height: 820, minWidth: 980, minHeight: 640,
-    backgroundColor: '#0d0f13', show: false, title: 'Clean Video',
+    backgroundColor: '#16172a', show: false, title: 'Clean Video',
     icon: path.join(__dirname, 'ui', 'icon.png'),
     titleBarStyle: isWin ? 'hidden' : 'default',
-    titleBarOverlay: isWin ? { color: '#0d0f13', symbolColor: '#c9ced8', height: 44 } : undefined,
+    titleBarOverlay: isWin ? { color: '#16172a', symbolColor: '#b9b8d3', height: 44 } : undefined,
     autoHideMenuBar: true,
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });

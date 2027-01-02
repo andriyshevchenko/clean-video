@@ -737,7 +737,7 @@ input[type=checkbox] { accent-color: var(--amber); }
 .toast button { pointer-events: auto; } .toasts { z-index: 80; }
 .sh-f { display: flex; align-items: flex-end; gap: 6px; } .sh-f label { flex: 1; min-width: 0; } .sh-cp { width: 36px; height: 36px; display: grid; place-items: center; color: var(--text-2); } .sh-cp:hover { color: var(--text); }
 .sh-alts { display: flex; flex-wrap: wrap; gap: 6px; } .sh-alts button { background: none; border: 1px solid var(--field); border-radius: 999px; color: var(--text-2); padding: 4px 11px; font: inherit; font-size: 12.5px; text-align: left; } .sh-alts button:hover { color: var(--text); } .sh-alts button[aria-pressed=true] { background: var(--ink-3); color: var(--text); border-color: var(--text-3); }
-.sh-full { font-size: 12.5px; line-height: 1.45; color: var(--text-3); overflow-wrap: anywhere; } .sh-full b { color: var(--text-2); font-weight: 600; } .sh-full .bad { color: var(--red); }
+.sh-full { font-size: 12.5px; line-height: 1.45; color: var(--text-3); overflow-wrap: anywhere; } .sh-full b { color: var(--text-2); font-weight: 600; } 
 .sh-post { line-height: 1.5; }
 .sh-cap { display: flex; gap: 8px; } .sh-cap input { flex: 1; min-width: 0; } .sh-cap .ghost { flex: none; }
 
@@ -745,7 +745,6 @@ input[type=checkbox] { accent-color: var(--amber); }
    Поле видно за світлішою заливкою, вибране - за ще світлішою, активне - за бурштиновим контуром. Рамок навколо кожного елемента немає.
    :not(#_) лише піднімає вагу правила над розкиданими вище */
 :is(input:is([type=text], [type=password], [type=search], [type=number], :not([type])), select, textarea):not(#url):not(#_) { background-color: var(--fill); border-color: transparent; }
-:is(input:is([type=text], [type=password], [type=search], [type=number], :not([type])), select, textarea):not(#url):not(#_):hover:not(:focus):not(:disabled) { background-color: var(--fill-2); }
 :is(.ghost, .chip, .way-chip, .ev-tags button, .mom-chips button, .mc-btn, .sh-alts button, .ask-langs button):not(.on, [aria-pressed=true], [aria-checked=true], #_) { background-color: var(--fill); border-color: transparent; }
 :is(.ghost, .chip, .way-chip, .ev-tags button, .mom-chips button, .mc-btn, .sh-alts button, .ask-langs button):not(.on, [aria-pressed=true], [aria-checked=true], #_):hover:not(:disabled) { background-color: var(--fill-2); color: var(--text); }
 .url-row { background: var(--fill); }
@@ -758,3 +757,18 @@ select { color-scheme: dark; }
 input[type=range] { appearance: none; height: 20px; background: none; cursor: pointer; }
 input[type=range]::-webkit-slider-runnable-track { height: 6px; border-radius: 3px; background: var(--fill-2); }
 input[type=range]::-webkit-slider-thumb { appearance: none; width: 16px; height: 16px; margin-top: -5px; border-radius: 50%; background: var(--amber); }
+
+/* ---- хроніка: одна ліва і одна права лінія для кнопок, тексту, мініатюр і карток */
+.st-body.solo [data-p=story] > .st-tools, .st-body.solo [data-p=story] > .st-scroll, .st-body.solo [data-p=chat] > .st-scroll { max-width: none; }   /* смуга прокрутки - біля краю вікна */
+.st-body.solo [data-p=story] > .st-tools { padding-inline: max(18px, calc(50% - 396px)); }
+[data-p=story] > .st-scroll, [data-p=chat] > .st-scroll { scrollbar-gutter: stable; padding-right: 8px; }
+.st-body.solo [data-p=story] > .st-scroll, .st-body.solo [data-p=chat] > .st-scroll { padding-left: max(18px, calc(50% - 396px)); padding-right: max(8px, calc(50% - 406px)); }
+.st-story { mask-image: linear-gradient(transparent, #000 16px); scroll-padding-top: 16px; }   /* під кнопками розчиняється, а не обрізається */
+.st-story .st-mom { border-bottom: 0; } .st-story .ev-ev { padding: 12px 0; border-bottom: 0; background: none; }
+.st-story .ev-ev img { transition: filter .12s; } .st-story .ev-ev:hover img { filter: brightness(1.35); } .st-story .ev-ev:hover .sum { color: var(--time); }
+.st-story .st-mom > .ev-ev { padding-right: 190px; } .st-story .st-mom > .ev-ev:has(+ .sh-it) { padding-right: 0; } .st-story .st-mom > [data-short] { right: 0; }
+.st-story .st-mom > .sh-it { margin: 2px 0 18px; gap: 16px; }
+@media (max-width: 1250px) { .st-body:not(.solo):not(.wide) .st-story .st-mom > .ev-ev { padding-right: 0; } .st-body:not(.solo):not(.wide) .st-story .st-mom > [data-short] { margin: 0 0 12px 122px; } }
+.sh-f:has(textarea) { align-items: flex-start; } .sh-f:has(textarea) .sh-cp { margin-top: 20px; }
+.st-story .st-mom, .st-story .ev-ev, .st-story .st-evs, .st-story .st-list { margin-inline: 0; width: 100%; }
+input[type=range] { margin: 0; }
