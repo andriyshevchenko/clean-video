@@ -172,6 +172,39 @@ const h = (k, a, b, x = {}) => ({ hid: 'v1#' + k, video: 'v1', start_ms: a, end_
   srv.close();
 
 
+  {   // «Знайти момент»: журнали -> місця -> модель дивиться відео; перше місце не те, друге - те
+    const V = path.join(TMP, 'пошук.mp4'); execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=10:d=120', '-c:v', 'libx264', '-preset', 'ultrafast', V]);
+    const reqs = []; let places = [{ video: 'V1', from: '0:20', to: '0:30' }, { video: 'V1', from: '1:10', to: '1:20' }, { video: 'V7', from: '0:10', to: '0:20' }, { video: 'V1', from: '9:10', to: '9:20' }], yes = 2, looks = 0, bad = 0;
+    const fs2 = http.createServer((q, r) => { let b = ''; q.on('data', (c) => (b += c)); q.on('end', () => { reqs.push(b); const say = (x) => r.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(x) } }], usage: { cost: 0.1 } }));
+      if (/You watch one piece/.test(b)) { looks++; if (looks <= bad) return say('???'); return say(looks === yes ? { found: true, start_s: 12, end_s: '0:22', best_s: 15, title: bad ? '' : 'Злодій у барі', why: 'нахаба', kind: 'funny' } : { found: false }); }
+      say(/Name the recordings/.test(b) ? { videos: ['V2', 'V9'] } : /You make YouTube Shorts/.test(b) ? { shorts: [{ id: 'V1H4', seconds: 20, titles: ['ОБІКРАЛИ'] }] } : { places }); }); });
+    await new Promise((r) => fs2.listen(0, '127.0.0.1', r));
+    const fo = { url: `http://127.0.0.1:${fs2.address().port}`, model: 'm', lang: 'uk', game: 'G', dir: path.join(TMP, 'find'), ffmpeg: 'ffmpeg' }, ev = (id) => [{ t_start_ms: 20000, t_end_ms: 25000, summary: 'NPC стоїть біля ящика', frame: 'frames/a.jpg' }, { t_start_ms: 68000, t_end_ms: 70000, summary: 'Бар', frame: 'frames/b.jpg' }];
+    const q = { query: 'обікрали мою схованку', events: ev, src: new Map([['v1', V]]), durations: dur }, r1 = await C.find(fo, fo, st, q);
+    assert.deepStrictEqual([r1.hit.video, r1.hit.start_ms, r1.hit.end_ms, r1.hit.best_ms, r1.hit.frame, r1.hit.title, r1.hit.kind, r1.looked], ['v1', 67000, 77000, 70000, 'frames/b.jpg', 'Злодій у барі', 'funny', 2]);
+    assert(/обікрали мою схованку/.test(reqs[0]) && /NPC стоїть/.test(reqs[0]) && /обікрали/.test(reqs[1]) && /video_url/.test(reqs[1]) && Math.abs(r1.usage.cost - 0.3) < 1e-9 && !fs.readdirSync(path.join(fo.dir, '.state', 'refine')).length, 'clips are removed');
+    // знайдене стає звичайним моментом: номери інших не зсуваються, краї вже точні, слова автора йдуть у запит
+    const full = C.withFound(st, [r1.hit]), n0 = [...S.index(st.digests).h.keys()], n1 = [...S.index(full.digests).h]; assert.deepStrictEqual(n1.slice(0, 3).map(([k]) => k), n0); assert(n1[3][1].hid === r1.hit.hid && full.overall.top.includes(r1.hit.hid) && st.digests[0].highlights.length === 3 && C.withFound(st, []) === st);
+    const sh1 = await C.one(fo, full, r1.hit.hid, { skip: new Map([['v1', [[0, 9e9]]]]) }); assert.deepStrictEqual([sh1.item.start_ms, sh1.item.end_ms, sh1.item.refined, sh1.item.title], [67000, 77000, true, 'ОБІКРАЛИ']); assert(/обікрали мою схованку/.test(reqs[reqs.length - 1]));
+    looks = 0; yes = 99; const r2 = await C.find(fo, fo, st, q); assert(r2.hit === null && r2.looked === 2);
+    // нерозбірлива відповідь на перше місце не скасовує решту; без назви - слова автора
+    places = [{ video: 'V1', from: '0:20', to: '0:30' }, { video: 'V1', from: 70, to: '80' }]; looks = 0; yes = 4; bad = 3; const rb = await C.find(fo, fo, st, q); assert(rb.hit && rb.looked === 2 && rb.hit.title === 'обікрали мою схованку' && rb.hit.start_ms === 67000, JSON.stringify(rb)); bad = 0;
+    // «десь від початку до кінця» - кілька шматків, а не лише перші 150 с
+    const LV = path.join(TMP, 'довге.mp4'); execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=s=64x64:r=2:d=400', '-c:v', 'libx264', '-preset', 'ultrafast', LV]);
+    places = [{ video: 'V1', from: '0:30', to: '6:00' }]; looks = 0; yes = 3; const rw = await C.find(fo, fo, { ...st, digests: [{ ...dg, duration_ms: 400000 }] }, { ...q, src: new Map([['v1', LV]]), durations: new Map([['v1', 400000]]) }); assert(rw.looked === 3 && rw.hit.start_ms === 15000 + 300000 + 12000, JSON.stringify(rw));
+    places = [{ video: 'V1', from: '9:10', to: '9:20' }]; const k1 = reqs.length, rz = await C.find(fo, fo, st, q); assert(rz.hit === null && reqs.length === k1 + 1, 'unusable places: not found, asked once');
+    // те саме, що вже було в хроніці, - один раз
+    const tw = C.withFound(st, [{ ...r1.hit, hid: 'v1#fx', start_ms: 61000, end_ms: 69000 }]); assert(!tw.overall.top.includes('v1#2') && tw.overall.top.includes('v1#fx') && ![...C.mixMoments(tw).values()].some((z) => z.hid === 'v1#2') && C.mixMoments(tw).size === 3);
+    places = []; const r3 = await C.find(fo, fo, st, q); assert(r3.hit === null && r3.looked === 0);
+    await assert.rejects(C.find(fo, fo, st, { ...q, src: new Map() }), /Немає записів/);
+    // довга сага: спершу записи, тоді їхні журнали
+    places = [{ video: 'V2', from: '0:20', to: '0:30' }]; yes = 1; looks = 0; const big = (id) => Array.from({ length: 1500 }, (_, i) => ({ t_start_ms: i, t_end_ms: i, summary: id + 'x'.repeat(200) })), st2 = { ...st, digests: [{ ...dg, chapters: [], close_calls: [], summary: '', state: { gear: [], quests_active: [], quests_done: [] } }, { ...dg, id: 'v2', chapters: [], close_calls: [], summary: '', state: { gear: [], quests_active: [], quests_done: [] } }] };
+    const k0 = reqs.length, r4 = await C.find(fo, fo, st2, { ...q, events: big, src: new Map([['v1', V], ['v2', V]]), durations: new Map([['v1', 120000], ['v2', 120000]]) }); assert(r4.hit.video === 'v2' && /Name the recordings/.test(reqs[k0]) && /v2xxx/.test(reqs[k0 + 1]) && !/v1xxx/.test(reqs[k0 + 1]));
+    fs2.close();
+    // підказка гравця: лише коли вона є
+    assert(ai.notes('') === '' && ai.notes(undefined) === '' && /це не привиди/.test(ai.notes(' це не привиди ')));
+  }
+
   // ---- журнали: запис зі старої версії, де Xiaomi недороблений затер готовий журнал Gemini
   const d = path.join(TMP, 'da_1'), state = (m, n) => { for (let k = 0; k < n; k++) { const f = path.join(d, '.state', 'ai-' + ai.logId(m) + '-v2'); fs.mkdirSync(f, { recursive: true }); fs.writeFileSync(path.join(f, k + '.json'), JSON.stringify({ k, events: [{ t_start_ms: k * 60000, t_end_ms: k * 60000 + 5000, summary: m, tags: [], importance: 3 }], usage: { prompt: 1, completion: 1, cost: 0.5 } })); } };
   fs.mkdirSync(d); fs.writeFileSync(path.join(d, 'manifest.json'), JSON.stringify({ video_id: 'da_1', duration_ms: 180000, frames: [{ t_ms: 0, file: 'frames/000000000.jpg' }] }));

@@ -1793,7 +1793,7 @@ async function evRecognize(e, r) {
     // кожна відповідь моделі - у загальний облік витрат (вкладка «Витрати»)
     onUsage: (u) => usageLog.record({ s: 'events', mode, job: e.id, model, tin: u.prompt, tout: u.completion, usd: u.cost }),
     outs: () => { fs.mkdirSync(path.join(e.dir, 'logs'), { recursive: true }); return [evlogs.file(e.dir, id), ...(e.log === id ? [evlogs.main(e.dir)] : [])]; },
-    source: e.source, ffmpeg: tp().ffmpeg,   // модель дивиться шматки самого відео, зі звуком
+    hint: (sagaOf(e) || {}).hint || '', source: e.source, ffmpeg: tp().ffmpeg,   // модель дивиться шматки самого відео, зі звуком
     onProgress: (p) => evUpdate(e, { wait: null, progress: { done: p.done, total: p.total, stage: 'ai' }, aiUsage: p.usage }),
     onWait: (sec, msg) => { if (sec) log('ev', e.id, 'ai retry in', sec, 's:', String(msg).slice(0, 200)); evUpdate(e, { wait: sec ? { until: Date.now() + sec * 1000 } : null }); },
   });
@@ -1924,7 +1924,8 @@ function sagaPreview(folder) {
 }
 const sagaTitle = (s) => { const st = readJsonFile(stFile(s.id, 'story.json')); return sagaName(s, st && st.overall && st.overall.title); };
 H('saga:preview', (folder) => sagaPreview(String(folder || '')));
-H('saga:create', async ({ folder, name, game, language, way, model, ai: recognize } = {}) => {
+const hintOf = (x) => String(x || '').replace(/[ \t]+/g, ' ').trim().slice(0, 1500);
+H('saga:create', async ({ folder, name, game, language, hint, way, model, ai: recognize } = {}) => {
   const p = sagaPreview(String(folder || ''));
   if (!p.ok) return p;
   const str = (x, n) => String(x || '').replace(/\s+/g, ' ').trim().slice(0, n);
@@ -1940,7 +1941,7 @@ H('saga:create', async ({ folder, name, game, language, way, model, ai: recogniz
   if (!tools.status(HOME).core) return { ok: false, message: tr('Інструменти ще завантажуються.') };
   const taken = new Set([...sagas.map((s) => s.id), ...evs.map((e) => story.groupOf(e.id))]);
   try { for (const d of fs.readdirSync(evRoot())) taken.add(d.replace(/_story$/, '').replace(/_\d{4}-\d{2}-\d{2}_\d+$/, '')); } catch { }
-  const s = { id: sagaLib.newId(name || p.name, taken), name: str(name, 120) || p.name, folder, mode, way, model, game: str(game, 200), language: str(language, 8), createdAt: Date.now() };
+  const s = { id: sagaLib.newId(name || p.name, taken), name: str(name, 120) || p.name, folder, mode, way, model, game: str(game, 200), language: str(language, 8), ...(hintOf(hint) ? { hint: hintOf(hint) } : {}), createdAt: Date.now() };
   sagas.push(s);
   // підставимо їх і наступного разу
   settings.evGame = s.game || settings.evGame; settings.evLanguage = s.language || settings.evLanguage; settings.evAiMode = mode; settings.way = way;
@@ -1952,12 +1953,13 @@ H('saga:create', async ({ folder, name, game, language, way, model, ai: recogniz
   if (!r.ok) { sagas = sagas.filter((x) => x !== s); saveSagas(); return r; }
   return { ok: true, id: s.id, added: r.added };
 });
-H('saga:edit', (id, { name, game, language } = {}) => {
+H('saga:edit', (id, { name, game, language, hint } = {}) => {
   const s = sagaBy(id); if (!s) return { ok: false };
   const str = (x, k) => String(x || '').replace(/\s+/g, ' ').trim().slice(0, k);
   // гра й мова - підказки моделі для наступних розпізнавань
   if (typeof game === 'string' && s.game != null && str(game, 200) !== s.game) { if (s.digestGame == null && fs.existsSync(stFile(id, 'story.json'))) s.digestGame = s.game; s.game = str(game, 200); saveSagas(); }
   if (typeof language === 'string' && s.language != null && str(language, 8) !== s.language) { s.language = str(language, 8); saveSagas(); }
+  if (typeof hint === 'string' && hintOf(hint) !== (s.hint || '')) { s.hint = hintOf(hint); saveSagas(); }
   const n = String(name || '').replace(/\s+/g, ' ').trim().slice(0, 120);
   if (n && n !== sagaTitle(s)) { s.name = n; saveSagas(); }   // не міняли - назва й далі береться з хроніки
   return { ok: true };
@@ -2295,7 +2297,7 @@ const techState = new Map(), techQueue = []; let techBusy = false;
 function techActive(id) { return running.has('tech:' + id) || techQueue.some((x) => x.id === id); }
 function techUpdate(id, patch) { const s = { ...(techState.get(id) || { id }), ...patch }; techState.set(id, s); send('tech', s); }
 function techStop(id) {
-  const i = techQueue.findIndex((x) => x.id === id); if (i >= 0) { techQueue.splice(i, 1); techUpdate(id, { busy: false, stage: null }); }
+  const i = techQueue.findIndex((x) => x.id === id); if (i >= 0) { techQueue.splice(i, 1); techUpdate(id, { busy: false, stage: null }); const e = evs.find((x) => x.id === id); if (e) techRenameLater(e); }
   const r = running.get('tech:' + id); if (r) { r.stopped = true; r.abort.abort(); for (const k of r.children) killTree(k); }
 }
 async function techPump() {
@@ -2303,6 +2305,40 @@ async function techPump() {
   techBusy = true;
   try { for (let j; (j = techQueue.shift());) { const e = evs.find((x) => x.id === j.id); if (e) await techRun(e, j); } } finally { techBusy = false; }
 }
+// назва зібраного відео - та, що у списку: своя, інакше з хроніки, інакше як в оригіналу. YouTube бере назву відео саме з імені файла
+const techName = (e) => {
+  const d = ((readJsonFile(stFile(story.groupOf(e.id), 'story.json')) || {}).digests || []).find((x) => x.id === e.id);
+  return [(readJsonFile(techFile(e)) || {}).name, d && d.title].find((n) => n && clips.fileName(n) !== 'Short') || path.basename(e.source).replace(/\.[^.]+$/, '');
+};
+function techFileName(e, dir) {
+  const u = readJsonFile(techFile(e)) || {}, own = u.out && u.out.file ? path.basename(u.out.file) : null, g = story.groupOf(e.id);
+  const taken = new Set(evs.filter((x) => x !== e && story.groupOf(x.id) === g).map((x) => { const o = (readJsonFile(techFile(x)) || {}).out; return o && o.file ? path.basename(o.file) : null; }).filter(Boolean));
+  return clips.freeName(dir, techName(e), own, taken);
+}
+// зібраний файл зветься так, як запис у списку. -> нова назва або null, якщо файл зайнятий
+function techRename(e) {
+  const o = (readJsonFile(techFile(e)) || {}).out; if (!o || !o.file || !fs.existsSync(o.file)) return '';
+  const dir = path.dirname(o.file), to = path.join(dir, techFileName(e, dir));
+  if (to !== o.file) { try { fs.renameSync(o.file, to); } catch { return null; } techSave(e, { out: { ...o, file: to } }); }
+  return path.basename(to);
+}
+// назву змінили під час завдання: файл отримує її, щойно воно скінчилось
+const techRenameLater = (e) => { try { if ((readJsonFile(techFile(e)) || {}).late) { if (techRename(e) === null) log('tech', e.id, 'rename: the file is busy'); techSave(e, { late: undefined }); } } catch (x) { log('tech', e.id, 'rename', x.message); } };
+// відео зібралось раніше, ніж хроніка дала запису назву: файл ще зветься як оригінал. Названого вже не чіпаємо
+function techNamed(g) {
+  for (const e of evs) { const o = story.groupOf(e.id) === g && !techActive(e.id) && (readJsonFile(techFile(e)) || {}).out;
+    if (o && o.file && path.basename(o.file) === clips.fileName(path.basename(e.source).replace(/\.[^.]+$/, '')) + '.mp4') try { techRename(e); } catch (x) { log('tech', e.id, 'rename', x.message); } }
+}
+// назва запису: її видно у списку, і так само зветься зібране відео. Порожня - як було
+H('ev:name', (id, name) => {
+  const e = evs.find((x) => x.id === id); if (!e) return { ok: false };
+  if (sagaOffline(story.groupOf(id))) return { ok: false, message: offlineText() };
+  const u = readJsonFile(techFile(e)) || {}, was = u.name; name = String(name || '').replace(/[\x00-\x1f\s]+/g, ' ').trim().slice(0, 100);
+  fs.mkdirSync(e.dir, { recursive: true });   // запис ще в черзі - своєї теки не має
+  techSave(e, { name: name || undefined, ...(techActive(id) ? { late: true } : {}) });
+  if (!techActive(id) && techRename(e) === null) { techSave(e, { name: was }); return { ok: false, message: tr('Файл зараз зайнятий іншою програмою. Закрийте її і спробуйте ще раз.') }; }
+  return { ok: true, name };
+});
 async function techRun(e, { scan, build }) {
   const g = story.groupOf(e.id), r = track('tech:' + e.id);
   let last = 0; const prog = (stage, done, total) => { if (Date.now() - last < 400 && done < total) return; last = Date.now(); techUpdate(e.id, { stage, done, total, wait: null }); };
@@ -2331,11 +2367,16 @@ async function techRun(e, { scan, build }) {
       // шматки відео + готовий файл + звук без стиснення
       const need = size * 2.05 + (e.duration || 0) * 96e3 * (await tech.probe(tp().ffprobe, e.source)).channels, free = freeBytes(dir);
       if (free != null && free < need) throw new Error(tr('Замало місця на диску: потрібно тимчасово {need}, вільно {free}.', { need: fmtGB(need), free: fmtGB(free) }));
-      let base = path.basename(e.source).replace(/\.[^.]+$/, '');
-      if (evs.some((x) => x !== e && story.groupOf(x.id) === g && path.basename(x.source).replace(/\.[^.]+$/, '').toLowerCase() === base.toLowerCase())) base += ' ' + e.id;
       techUpdate(e.id, { stage: 'build', done: 0, total: 100 });
-      const out = await tech.build({ ffmpeg: tp().ffmpeg, ffprobe: tp().ffprobe, work: path.join(dir, '.' + e.id + '.tmp'), signal: r.abort.signal, register: (k) => r.children.add(k), onProgress: (x) => prog('build', Math.round(x * 100), 100) }, e.source, t.items, path.join(dir, base + '.mp4'));
-      techSave(e, { out: { file: out.file, key, ms: out.ms, cut_ms: out.cut_ms, at: Date.now() } });
+      const out = await tech.build({ ffmpeg: tp().ffmpeg, ffprobe: tp().ffprobe, work: path.join(dir, '.' + e.id + '.tmp'), signal: r.abort.signal, register: (k) => r.children.add(k), onProgress: (x) => prog('build', Math.round(x * 100), 100) }, e.source, t.items, path.join(dir, '.' + e.id + '.done.mp4'));
+      // назву обираємо аж тепер: поки збиралось, її могли змінити або зайняти іншим записом
+      const was = (readJsonFile(techFile(e)) || {}).out; let file;
+      for (let i = 0; ; i++) {
+        file = path.join(dir, techFileName(e, dir));
+        try { fs.renameSync(out.file, file); break; } catch { if (i > 6) { fs.rmSync(out.file, { force: true }); throw new Error(tr('Файл зараз зайнятий іншою програмою. Закрийте її і спробуйте ще раз.')); } await new Promise((z) => setTimeout(z, 300)); }
+      }
+      techSave(e, { out: { file, key, ms: out.ms, cut_ms: out.cut_ms, at: Date.now() }, late: undefined });
+      if (was && was.file && was.file.toLowerCase() !== file.toLowerCase()) { try { fs.rmSync(was.file, { force: true }); } catch { } }   // попередня збірка під старою назвою; у Windows великі й малі літери - той самий файл
       log('tech', e.id, 'clean copy', out.ms, 'cut', out.cut_ms);
       done = 'built';
     } else if (build) done = 'built';
@@ -2344,7 +2385,7 @@ async function techRun(e, { scan, build }) {
     const stopped = r.stopped || err instanceof ai.Stop || err instanceof tech.Stop;
     if (!stopped) log('tech', e.id, 'error', err.stack || err);
     techUpdate(e.id, { busy: false, stage: null, wait: null, result: null, error: stopped ? null : String(err.message || err) });
-  } finally { untrack('tech:' + e.id, r); }
+  } finally { untrack('tech:' + e.id, r); techRenameLater(e); }
 }
 H('tech:get', (id) => {
   const e = evs.find((x) => x.id === id); if (!e) return { ok: false };
@@ -2366,12 +2407,12 @@ H('tech:run', (ids, { scan, build } = {}) => {
   return { ok: true, n };
 });
 // програму закрили посеред збірки: тимчасові шматки важать як саме відео
-setTimeout(() => { for (const s of sagas) { const d = path.join(stDir(s.id), 'clean'); fs.promises.readdir(d).then((l) => { for (const f of l) if (/^\..+\.tmp$/.test(f) && !techActive(f.slice(1, -4))) fs.promises.rm(path.join(d, f), { recursive: true, force: true }).catch(() => {}); }).catch(() => {}); } }, 5000);
+setTimeout(() => { for (const s of sagas) { const d = path.join(stDir(s.id), 'clean'); fs.promises.readdir(d).then((l) => { for (const f of l) if (/^\..+\.(tmp|done\.mp4)$/.test(f) && !techActive(f.slice(1).replace(/\.(tmp|done\.mp4)$/, ''))) fs.promises.rm(path.join(d, f), { recursive: true, force: true }).catch(() => {}); }).catch(() => {}); } }, 5000);
 H('tech:stop', (id) => { techStop(id); return { ok: true }; });
 H('tech:youtube', async (id) => {
   const e = evs.find((x) => x.id === id), t = e && techOf(e); if (!t || !t.out) return { ok: false, message: tr('Файлу зараз немає на місці.') };
   const st = readJsonFile(stFile(story.groupOf(id), 'story.json')), d = st && (st.digests || []).find((x) => x.id === id);
-  await toYouTube(t.out.file, d ? [d.title, d.summary].filter(Boolean).join('\n\n') : ''); return { ok: true, text: !!d };
+  await toYouTube(t.out.file, d ? [(readJsonFile(techFile(e)) || {}).name || d.title, d.summary].filter(Boolean).join('\n\n') : ''); return { ok: true, text: !!d };
 });
 H('tech:show', (id) => { const e = evs.find((x) => x.id === id), t = e && techOf(e); if (t && t.out) shell.showItemInFolder(t.out.file); return { ok: !!(t && t.out) }; });
 
@@ -2384,7 +2425,7 @@ const stDurations = (g) => new Map(evs.filter((e) => story.groupOf(e.id) === g &
 function stAi(g, r, extra = {}) {
   const { url, model, mode } = sagaTarget(g);
   return {
-    dir: stDir(g), url, model, key: mode === 'agy' ? '' : aiKey.get(mode), ...(mode === 'agy' ? { agy: agyFor(model) } : {}), lang: stLang(), game: stGame(g), fetch: fetcher, signal: r.abort.signal, ffmpeg: tp().ffmpeg, ffprobe: tp().ffprobe,
+    dir: stDir(g), url, model, key: mode === 'agy' ? '' : aiKey.get(mode), ...(mode === 'agy' ? { agy: agyFor(model) } : {}), lang: stLang(), game: stGame(g), hint: (sagaBy(g) || {}).hint || '', fetch: fetcher, signal: r.abort.signal, ffmpeg: tp().ffmpeg, ffprobe: tp().ffprobe,
     log: (...a) => log('story', g, ...a), register: (k) => r.children.add(k),
     onUsage: (u) => usageLog.record({ s: 'events', mode, job: 'story:' + g, model, tin: u.prompt, tout: u.completion, usd: u.cost }),
     onWait: (sec) => stUpdate(g, { wait: sec ? Date.now() + sec * 1000 : null }), ...extra,
@@ -2520,9 +2561,9 @@ H('st:get', (g) => {
   if (!okGroup(g)) return { ok: false };
   const { ready, waiting } = stVideos(g), st = readJsonFile(stFile(g, 'story.json'));
   const saga = sagaBy(g), todo = evTodo(g);
-  return { ok: true, group: g, name: sagaName(saga, st && st.overall && st.overall.title), saga: { name: saga.name, folder: saga.folder || null, folderOk: !!(saga.folder && fs.existsSync(saga.folder)), game: saga.game || '', language: saga.language || '' },
+  return { ok: true, group: g, name: sagaName(saga, st && st.overall && st.overall.title), saga: { name: saga.name, folder: saga.folder || null, folderOk: !!(saga.folder && fs.existsSync(saga.folder)), game: saga.game || '', language: saga.language || '', hint: saga.hint || '' },
     newFiles: sagaFresh(saga).length, way: sagaTarget(g).way, todo: { n: todo.length, ids: todo.map((e) => e.id), unknown: todo.filter((e) => !e.duration).length, sec: todo.reduce((a, e) => a + (e.duration || 0), 0), model: sagaTarget(g).model, mode: sagaTarget(g).mode, textModel: sagaTarget(g).textModel }, covers: Object.fromEntries(evs.filter((e) => story.groupOf(e.id) === g).map((e) => [e.id, evCover(e)]).filter(([, c]) => c)),
-    ready: ready.map((v) => v.id), waiting, tech: evs.filter((e) => ready.some((v) => v.id === e.id)).map(techInfo), story: st && st.overall ? st : null, fresh: stFresh(st, ready), shorts: stShortsView(g), have: [...stHave(g)], chat: readJsonFile(stFile(g, 'chat.json')) || [],
+    ready: ready.map((v) => v.id), waiting, tech: evs.filter((e) => ready.some((v) => v.id === e.id)).map(techInfo), story: st && st.overall ? stFull(g) : null, fresh: stFresh(st, ready), shorts: stShortsView(g), have: [...stHave(g)], names: Object.fromEntries(evs.filter((e) => story.groupOf(e.id) === g).map((e) => [e.id, (readJsonFile(techFile(e)) || {}).name]).filter(([, n]) => n)), chat: readJsonFile(stFile(g, 'chat.json')) || [],
     frames: Object.fromEntries(evs.filter((e) => story.groupOf(e.id) === g).map((e) => [e.id, pathToFileURL(e.dir + path.sep).href])), dir: stDir(g), lang: stLang(), state: stState.get(g) || null };
 });
 // again - нічого нового немає, але користувач хоче інший текст: модель перечитує всі журнали
@@ -2545,7 +2586,7 @@ function stAppendSoon(g, tries = 0) {
   const wait = evs.some((e) => story.groupOf(e.id) === g && e.flow && (running.has('ev:' + e.id) || evQueue.includes(e.id))) || running.has('st:' + g);
   if (wait) return void stAppendT.set(g, setTimeout(() => stAppendSoon(g, tries + 1), process.env.CV_WATCH_MS ? 300 : 15e3));
   if (!stFresh(st, stVideos(g).ready)) return;
-  stBuild(g, false).then((r) => { send('story-changed', g); if (r.ok) toast(tr('Хроніку саги «{n}» дописано.', { n: sagaTitle(sagaBy(g)) })); else if (r.message) toast(tr('Хроніку не дописано: {e}', { e: r.message }), 'bad'); }).catch((err) => log('story', g, 'append', err.stack || err));
+  stBuild(g, false).then((r) => { if (r.ok) techNamed(g); send('story-changed', g); if (r.ok) toast(tr('Хроніку саги «{n}» дописано.', { n: sagaTitle(sagaBy(g)) })); else if (r.message) toast(tr('Хроніку не дописано: {e}', { e: r.message }), 'bad'); }).catch((err) => log('story', g, 'append', err.stack || err));
 }
 H('st:build', (g, again) => stBuild(g, again));
 async function stBuild(g, again) {
@@ -2595,6 +2636,10 @@ H('st:play', async (id) => {
 // ---------------- Shorts: shorts.json поруч з хронікою, готові mp4 - у підпапці Shorts
 const stShortsDir = (g) => path.join(stDir(g), 'Shorts');
 const stShorts = (g) => { const j = readJsonFile(stFile(g, 'shorts.json')); return j && Array.isArray(j.items) ? j : { v: 1, items: [] }; };
+// хроніка разом з моментами, які знайшли за описом користувача (found.json)
+const stFound = (g) => { const j = readJsonFile(stFile(g, 'found.json')); return j && Array.isArray(j.items) ? j.items : []; };
+const stSaveFound = (g, items) => writeAtomic(stFile(g, 'found.json'), JSON.stringify({ v: 1, items }, null, 1));
+const stFull = (g) => clips.withFound(readJsonFile(stFile(g, 'story.json')), stFound(g));
 const stSaveShorts = (g, j) => writeAtomic(stFile(g, 'shorts.json'), JSON.stringify(j, null, 1));
 const stHave = (g) => new Set([...stSources(g)].filter(([, f]) => fs.existsSync(f)).map(([id]) => id));   // записи, файли яких на місці
 const shSrc = (x, src) => (x.type === 'mix' ? src : src.get(x.video));   // нарізці потрібні всі записи
@@ -2637,44 +2682,45 @@ async function stRenderShorts(g, r, uids, quiet) {
 // правки назв з усіх саг: модель вчиться на них
 const stTitleStyle = (g) => clips.titleStyle(sagas.flatMap((s) => stShorts(s.id).items), (sagaBy(g) || {}).game, stShorts(g).items);
 // Short з одного моменту хроніки: тексти, точні межі, вертикальне відео
+async function stMakeShort(g, r, st, hid) {
+  stUpdate(g, { stage: 'shorts' });
+  const skip = techSkip(g), { item, usage } = await clips.one(stTextAi(g, r), st, hid, { layout: settings.stShortLayout, skip, style: stTitleStyle(g) });
+  const save = (x) => { const j = stShorts(g), i = j.items.findIndex((y) => y.uid === x.uid); if (i < 0) j.items.unshift(x); else j.items[i] = x; stSaveShorts(g, j); };
+  save(item);
+  let warn = null;
+  if (sagaReady(g)) {   // модель дивиться сам кліп і ставить точні межі
+    const src = new Map([...stSources(g)].filter(([, f]) => fs.existsSync(f)));
+    stUpdate(g, { stage: 'refine', done: 0, total: 0, usage: { ...usage } });
+    try {
+      const f = await story.refine({ ...stAi(g, r), skip }, { items: [item], usage }, src, stDurations(g), (done, total, p) => { save(p.items[0]); stUpdate(g, { stage: 'refine', done, total, wait: null, usage: { ...p.usage } }); });
+      save(f.items[0]); Object.assign(usage, f.usage);
+      if (f.items[0].off && f.items[0].note) warn = tr('Модель радить пропустити: {t}', { t: f.items[0].note });   // вибрав користувач - збираємо все одно, але кажемо
+    } catch (err) {   // закінчились гроші чи немає доступу: межі з журналу теж придатні
+      if (r.stopped || err instanceof ai.Stop) throw err;
+      log('story', g, 'shorts refine error', err.stack || err);
+      warn = tr('Точні межі не перевірено: {e}', { e: String(err.message || err) });
+    }
+  }
+  await stRenderShorts(g, r, [item.uid]);
+  log('story', g, 'short', JSON.stringify(usage));
+  return { warn, uid: item.uid };
+}
 H('st:short-make', async (g, hid) => {
   if (okGroup(g)) await sagaWarm(g);
   const no = stIdle(g); if (no) return no;
   if (!stTextReady(g)) return { ok: false, message: stTextNotReady(g) };
-  const st = readJsonFile(stFile(g, 'story.json'));
+  const st = stFull(g);
   if (!st || !st.overall) return { ok: false, message: tr('Спершу складіть хроніку.') };
   const m = st.digests.flatMap((d) => d.highlights).find((h) => h.hid === hid);
   if (m && stShorts(g).items.some((x) => x.video === m.video && x.at_ms && x.at_ms[0] === m.start_ms && x.at_ms[1] === m.end_ms)) return { ok: false, message: tr('З цього моменту Short уже є.') };
-  return stTask(g, 'shorts', async (r) => {
-    stUpdate(g, { stage: 'shorts' });
-    const skip = techSkip(g), { item, usage } = await clips.one(stTextAi(g, r), st, String(hid), { layout: settings.stShortLayout, skip, style: stTitleStyle(g) });
-    const save = (x) => { const j = stShorts(g), i = j.items.findIndex((y) => y.uid === x.uid); if (i < 0) j.items.unshift(x); else j.items[i] = x; stSaveShorts(g, j); };
-    save(item);
-    let warn = null;
-    if (sagaReady(g)) {   // модель дивиться сам кліп і ставить точні межі
-      const src = new Map([...stSources(g)].filter(([, f]) => fs.existsSync(f)));
-      stUpdate(g, { stage: 'refine', done: 0, total: 0, usage: { ...usage } });
-      try {
-        const f = await story.refine({ ...stAi(g, r), skip }, { items: [item], usage }, src, stDurations(g), (done, total, p) => { save(p.items[0]); stUpdate(g, { stage: 'refine', done, total, wait: null, usage: { ...p.usage } }); });
-        save(f.items[0]); Object.assign(usage, f.usage);
-        if (f.items[0].off && f.items[0].note) warn = tr('Модель радить пропустити: {t}', { t: f.items[0].note });   // вибрав користувач - збираємо все одно, але кажемо
-      } catch (err) {   // закінчились гроші чи немає доступу: межі з журналу теж придатні
-        if (r.stopped || err instanceof ai.Stop) throw err;
-        log('story', g, 'shorts refine error', err.stack || err);
-        warn = tr('Точні межі не перевірено: {e}', { e: String(err.message || err) });
-      }
-    }
-    await stRenderShorts(g, r, [item.uid]);
-    log('story', g, 'short', JSON.stringify(usage));
-    return { warn, uid: item.uid };
-  });
+  return stTask(g, 'shorts', (r) => stMakeShort(g, r, st, String(hid)));
 });
 // Нарізка: один Short з кількох моментів. o: { theme, video } - про що і з якого запису (порожньо - з усієї саги)
 H('st:mix-make', async (g, q) => {
   if (okGroup(g)) await sagaWarm(g);
   const no = stIdle(g); if (no) return no;
   if (!stTextReady(g)) return { ok: false, message: stTextNotReady(g) };
-  const st = readJsonFile(stFile(g, 'story.json'));
+  const st = stFull(g);
   if (!st || !st.overall) return { ok: false, message: tr('Спершу складіть хроніку.') };
   const { theme, video } = q || {};
   return stTask(g, 'shorts', async (r) => {
@@ -2703,13 +2749,39 @@ H('st:mix-make', async (g, q) => {
     return { warn, uid: item.uid };
   });
 });
+H('st:found-del', (g, hid) => { const no = stIdle(g); if (no) return no; stSaveFound(g, stFound(g).filter((h) => h.hid !== hid)); return { ok: true }; });
 H('st:mix-add', (g, edit, uid, hid) => {
   const no = stIdle(g); if (no) return no;
-  const j = stEditShorts(g, edit), i = j.items.findIndex((y) => y.uid === uid && y.type === 'mix'), st = readJsonFile(stFile(g, 'story.json'));
+  const j = stEditShorts(g, edit), i = j.items.findIndex((y) => y.uid === uid && y.type === 'mix'), st = stFull(g);
   let x = null; try { x = i >= 0 && st && clips.addPart(j.items[i], st, String(hid), stDurations(g), techSkip(g), stHave(g)); } catch (e) { return { ok: false, message: e.message }; }
   if (!x) return { ok: false, message: tr('Не вдалося додати цей момент.') };
   j.items[i] = x; stSaveShorts(g, j);
   return { ok: true, part: x.parts[x.parts.length - 1] };
+});
+// «Знайти момент»: опис своїми словами -> місце у відео -> Short. Знайдене лишається в списку моментів
+H('st:find', async (g, q) => {
+  if (okGroup(g)) await sagaWarm(g);
+  const no = stIdle(g); if (no) return no;
+  const query = String((q && q.query) || '').trim().slice(0, 1500), video = String((q && q.video) || '');
+  if (!query) return { ok: false, message: tr('Опишіть момент.') };
+  if (!stTextReady(g)) return { ok: false, message: stTextNotReady(g) };
+  if (!sagaReady(g)) return { ok: false, message: sagaNotReady(g) };
+  const st = stFull(g); if (!st || !st.overall) return { ok: false, message: tr('Спершу складіть хроніку.') };
+  return stTask(g, 'shorts', async (r) => {
+    stUpdate(g, { stage: 'find' });
+    const src = new Map([...stSources(g)].filter(([, f]) => fs.existsSync(f)));
+    const { hit, looked, usage } = await clips.find(stTextAi(g, r), stAi(g, r), st, { query, video, events: stEvents, src, durations: stDurations(g), onStep: (done, total, u) => stUpdate(g, { stage: 'look', done, total, usage: { ...u } }) });
+    log('story', g, 'find', hit ? hit.hid : 'nothing', looked, JSON.stringify(usage));
+    if (!hit) return { none: true };
+    // це вже шукали: беремо той самий момент, а якщо з нього є Short - його й показуємо
+    const old = stFound(g).find((h) => clips.same(h, hit)), h = old || hit, short = stShorts(g).items.find((x) => x.type !== 'mix' && clips.same(hit, x.at_ms ? { video: x.video, start_ms: x.at_ms[0], end_ms: x.at_ms[1] } : x));
+    if (short) return { uid: short.uid, had: true };
+    if (!old) stSaveFound(g, [...stFound(g), hit]);
+    try { return { ...(await stMakeShort(g, r, stFull(g), h.hid)), hid: h.hid }; } catch (err) {   // знайдене не губимо й кажемо про нього
+      const stop = r.stopped || err instanceof ai.Stop; if (!stop) log('story', g, 'find short error', err.stack || err);
+      return { cut: true, video: h.video, ms: h.start_ms, why: stop ? '' : String(err.message || err) };
+    }
+  });
 });
 const stIdle = (g) => (!okGroup(g) ? { ok: false } : running.has('st:' + g) ? { ok: false, message: tr('Зачекайте: ще триває попереднє завдання.') } : null);
 // хроніка й Shorts - різні файли: правки зберігаємо і поки хроніка пишеться
@@ -2719,11 +2791,26 @@ H('st:shorts-render', (g, edit, uid) => {
   stEditShorts(g, edit);
   return stTask(g, 'shorts', (r) => stRenderShorts(g, r, uid ? [String(uid)] : null));
 });
+// змінили назву чи хештеги готового Short - файл перейменовуємо одразу. Застарілий не чіпаємо: його ще збирати
+H('st:short-rename', async (g, uid) => {
+  if (stIdle(g)) return { ok: false };
+  const j = stShorts(g), x = j.items.find((y) => y.uid === uid), dir = stShortsDir(g);
+  if (!x || !x.file || !clips.isFresh(x, shSrc(x, stSources(g)), dir)) return { ok: false };
+  const to = clips.freeName(dir, clips.fullTitle(x), x.file, new Set(j.items.filter((y) => y !== x).map((y) => y.file).filter(Boolean)));
+  for (let i = 0; to !== x.file; i++) {   // плеєр відпускає файл не миттєво
+    try { fs.renameSync(path.join(dir, x.file), path.join(dir, to)); break; } catch { if (i > 5) return { ok: false, message: tr('Файл зараз зайнятий іншою програмою. Закрийте її і спробуйте ще раз.') }; await new Promise((r) => setTimeout(r, 150)); }
+    if (running.has('st:' + g)) return { ok: false };
+  }
+  const k = stShorts(g), y = k.items.find((z) => z.uid === uid); if (!y) return { ok: false };   // поки чекали, могли зберегти інші правки
+  y.file = to; stSaveShorts(g, k);
+  return { ok: true, file: to, url: stShortsView(g).find((z) => z.uid === uid).url };
+});
 H('st:short-del', (g, uid) => {
   const no = stIdle(g); if (no) return no;
   const j = stShorts(g), x = j.items.find((y) => y.uid === uid);
   if (!x) return { ok: false };
   if (x.file) { try { fs.rmSync(path.join(stShortsDir(g), x.file), { force: true }); } catch { } }
+  if (x.hid && stFound(g).some((h) => h.hid === x.hid)) stSaveFound(g, stFound(g).filter((h) => h.hid !== x.hid));   // знайшлось не те: разом зі Short зникає і сам момент
   j.items = j.items.filter((y) => y !== x); stSaveShorts(g, j); clips.pruneSounds(stDir(g), j.items);
   return { ok: true };
 });

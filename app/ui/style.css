@@ -782,5 +782,10 @@ input[type=range] { margin: 0; }
 .mx-b { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; min-width: 0; } .mx-n { min-width: 0; display: flex; gap: 8px; font-size: 13px; line-height: 20px; color: var(--text); white-space: nowrap; } .mx-n b { font-weight: 400; min-width: 0; overflow: hidden; text-overflow: ellipsis; } .mx-n span { flex: none; color: var(--time); }
 .mx-a { display: flex; align-self: end; } .mx-a .icon-btn { width: 32px; height: 36px; display: grid; place-items: center; font-size: 15px; color: var(--text-2); } .mx-a [data-p-del] { width: 36px; font-size: 20px; } .mx-a .icon-btn:disabled { opacity: .3; }
 .mx-f { display: flex; align-items: center; gap: 10px; margin-top: 8px; } .mx-f select { width: auto; max-width: 260px; }
-.sh-tg.stale::before { background: var(--amber); } .st-story.busy [data-mix-new] { opacity: .5; pointer-events: none; }
+.sh-tg.stale::before { background: var(--amber); } .st-story.busy :is([data-mix-new], [data-find]) { opacity: .5; pointer-events: none; }
 .st-body.solo .st-err { padding-inline: max(18px, calc(50% - 396px)); }
+.ytm-f textarea { border: 1px solid transparent; border-radius: 10px; padding: 9px 12px; color: var(--text); font: inherit; font-size: 14px; line-height: 1.45; resize: vertical; width: 100%; }
+.rec-n { display: flex; align-items: center; gap: 4px; width: fit-content; max-width: 100%; cursor: text; } .rec-n[hidden] { display: none; } .rec-n b { flex: 0 1 auto; min-width: 0; }
+.rec-n button { flex: none; border: 0; background: none; padding: 0 4px; font-size: 14px; line-height: 1.4; color: var(--text-3); opacity: .55; cursor: pointer; } .rec-n:hover b { color: var(--time); } .rec-n:hover button, .rec-n button:focus-visible { opacity: 1; color: var(--text); }
+.rec-ren { display: block; width: calc(100% + 11px); height: 26px; margin: -3px 0 -2px -11px; border: 1px solid transparent; border-radius: 8px; padding: 0 10px; color: var(--text); font: inherit; font-size: 15px; font-weight: 700; } .rec-ren:focus { outline-offset: -2px; }
+.st-fdel { position: absolute; top: 54px; right: 2px; font-size: 12.5px; } .st-body:not(.solo) .st-fdel { position: static; margin: 0 0 12px 122px; }

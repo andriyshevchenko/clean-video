@@ -529,12 +529,23 @@
     <div class="ytm-f"><label>Назва саги<input id="sagaName" type="text" maxlength="120" spellcheck="false"></label>
       <label class="sg-new">Гра<input id="sagaGame" type="text" maxlength="200" spellcheck="false" placeholder="Стоятиме в кінці назв Shorts"></label>
       <label class="sg-new">Мова гри<select id="sagaLang"><option value="ru">Російська</option><option value="uk">Українська</option><option value="en">Англійська</option><option value="">Не знаю</option></select></label>
+      <label class="sg-new">Підказка для моделі<textarea id="sagaHint" rows="3" maxlength="1500" spellcheck="false" placeholder="Що модель має знати й шукати. Наприклад: собаки тут можуть злітати в повітря, це не привиди. Шукай, коли в мене щось крадуть."></textarea></label>
       <div id="sagaModelRow"><label>Чим обробляти<select id="sagaWay"><option value="agy">Antigravity: усе за підпискою Google</option><option value="claude">OpenRouter + Claude: відео платно, текст за підпискою</option><option value="openrouter">OpenRouter: усе платно за запитами</option><option value="server">Свій сервер (RunPod)</option></select></label><label>Модель, яка дивиться відео<input id="sagaModel" type="text" maxlength="120" spellcheck="false" list="sagaModels"></label>
         <datalist id="sagaModels"><option value="google/gemini-4-carbon"></option><option value="google/gemini-3.5-flash-lite"></option></datalist></div>
       <p class="ask-note" id="sagaModelNote"></p></div>
     <label class="switch" id="sagaAiRow"><input type="checkbox" id="sagaAi"><span></span><em class="sw-t" id="sagaAiText"></em></label>
     <p class="ask-note bad" id="sagaErr" hidden></p>
     <div class="ask-btns"><button type="button" class="link" id="sagaHide">Прибрати сагу зі списку</button><span class="grow"></span><button type="button" class="ghost" id="sagaCancel">Скасувати</button><button type="submit" class="primary" id="sagaOk"></button></div>
+  </form>
+</div>
+<div class="ask-wrap" id="findAsk" hidden>
+  <form class="ask" role="dialog" aria-modal="true" aria-labelledby="findTitle" id="findForm">
+    <h2 id="findTitle">Знайти момент</h2>
+    <p class="ask-sub">Опишіть його своїми словами. Модель знайде це місце, навіть якщо спершу пропустила його або зрозуміла не так, і зробить Short.</p>
+    <div class="ytm-f"><label>Що сталося<textarea id="findQ" rows="3" maxlength="1500" spellcheck="false" placeholder="Торговець обчистив мою схованку прямо при мені, десь на 40-й хвилині"></textarea></label>
+      <label>Де шукати<select id="findFrom"></select></label></div>
+    <p class="ask-note" id="findNote" hidden>Нових записів тут ще немає: спершу допишіть хроніку.</p>
+    <div class="ask-btns"><span class="grow"></span><button type="button" class="ghost" id="findCancel">Скасувати</button><button type="submit" class="primary" id="findOk"></button></div>
   </form>
 </div>
 <div class="ask-wrap" id="mixAsk" hidden>

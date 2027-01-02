@@ -1426,7 +1426,7 @@ function recWhen(id) {
   const day = d.toLocaleDateString(LOC(), { day: 'numeric', month: 'long', ...(Math.abs(Date.now() - d) > 300 * 864e5 ? { year: 'numeric' } : {}) });
   return m && m[4] ? day + ', ' + m[4] + ':' + m[5] : k && +k[4] > 1 ? tr('{d}, запис {n}', { d: day, n: +k[4] }) : day;
 }
-const recTitle = (id) => { const g = ST.d && ST.d.story && ST.d.story.digests.find((x) => x.id === id); return (g && g.title) || ''; };
+const recTitle = (id) => { const g = ST.d && ST.d.story && ST.d.story.digests.find((x) => x.id === id); return (ST.d && ST.d.names && ST.d.names[id]) || (g && g.title) || ''; };   // своя назва, а якщо немає - та, що дала хроніка
 const recDur = (sec) => { const m = Math.max(1, Math.round(sec / 60)), h = Math.floor(m / 60); return h ? tr('{h} год {m} хв', { h, m: m % 60 }) : tr('{m} хв', { m }); };
 const withPrice = (t, c) => (c ? t + ' · ' + c : t);
 const recMine = (e) => (e.logs || []).find((x) => x.id === evSlug(((ST.d && ST.d.todo) || {}).model));
@@ -1448,7 +1448,7 @@ const againPrice = (e) => (ST.d.todo.mode === 'openrouter' ? evPrice(ST.d.todo.m
 const REC = { filter: 'all', sort: 'new' };
 const recFiltered = (l) => l.filter((e) => REC.filter === 'all' || (REC.filter === 'bad' ? e.status === 'error' : recState(e).todo || recBusy(e)));
 function renderEvs() {
-  if (!ST.d) return;
+  if (!ST.d || $('#evList .rec-ren')) return;   // саме пишуть назву - оновимо, коли допишуть
   const all = [...EV.list.values()].filter((e) => sagaId(e.id) === ST.g).sort((a, b) => a.id.localeCompare(b.id, 'en', { numeric: true }) * (REC.sort === 'new' ? -1 : 1)), sec = all.reduce((a, e) => a + (e.duration || 0), 0);
   const nTodo = all.filter((e) => recState(e).todo || recBusy(e)).length, nBad = all.filter((e) => e.status === 'error').length, many = all.length > 5 && (nTodo || nBad) && nTodo < all.length;
   if (!many || (REC.filter === 'bad' && !nBad)) REC.filter = 'all';
@@ -1463,12 +1463,28 @@ function renderEvs() {
       !tc || s.busy ? '' : ts && ts.busy ? `<small class="tc-line">${esc(techText(tc, ts))}</small>` : ts && ts.error ? `<small class="tc-line bad">${esc(techText(tc, ts))}</small>` : tc.clean ? `<button type="button" class="link tc-line" data-ea="yt-show">${esc(tr('Відео готове. Завантажити на YouTube'))}</button>` : tc.known && !tc.n ? '' : `<button type="button" class="link" data-ea="yt">${esc(withPrice(tr('Зібрати відео для YouTube'), tc.known ? null : techPrice([tc], ST.d.todo)))}</button>`].join('');
     return [e.id, `<div class="rec ev-card" data-id="${esc(e.id)}" data-status="${esc(e.status)}">
       <span class="rec-pic"${cover ? ` style="background-image:url(&quot;${esc(cover)}&quot;)"` : ''}>${cover ? '' : '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z" fill="currentColor"/></svg>'}</span>
-      <div class="rec-t"><b title="${esc(e.source)}">${esc(title || when)}</b><small>${esc(sub)}</small></div>
+      <div class="rec-t"><div class="rec-n" title="${esc(tr('Змінити назву. Так само зватиметься зібране відео'))}"><b data-ren>${esc(title || when)}</b><button type="button" data-ren aria-label="${esc(tr('Змінити назву'))}">✎</button></div><small>${esc(sub)}</small></div>
       <div class="rec-s ${s.cls || ''}"><span title="${esc(s.text)}">${esc(s.text)}</span>${s.busy ? `<div class="bar"><i style="width:${Math.round(s.pct)}%"></i></div>` : ''}${notes}</div>
       <button type="button" class="ghost" data-ea="${s.act}">${esc(s.label)}</button>
       <div class="more"><button type="button" class="icon-btn" data-ea="menu" aria-haspopup="menu" aria-expanded="false" aria-label="${esc(tr('Ще'))}">⋯</button></div></div>`];
   }), `<div class="ev-empty big"><b>${esc(tr('У цій сазі ще немає записів'))}</b><p>${esc(tr('Покладіть відео в папку саги або додайте їх кнопкою «Додати записи…».'))}</p></div>`);
 }
+// назва запису просто у списку: клац по ній - поле, Enter - зберегти, Esc - лишити як було
+function recRename(id) {
+  const row = () => $$('#evList .rec').find((r) => r.dataset.id === id), b = row()?.querySelector('.rec-n'); if (!b || b.hidden) return;
+  const g = ST.g, was = recTitle(id), i = document.createElement('input'); let done = false;
+  Object.assign(i, { type: 'text', className: 'rec-ren', maxLength: 100, value: was, placeholder: recWhen(id), spellcheck: false }); i.setAttribute('aria-label', tr('Назва запису'));
+  // key - Enter: підтверджує і ту назву, яку дала хроніка
+  const end = async (save, key) => {
+    if (done) return; done = true; const name = i.value.trim(); i.remove(); b.hidden = false;
+    if (save && (name !== was || (key && name && !(ST.d.names || {})[id]))) { const r = await api.call('ev:name', id, name).catch(() => ({})); if (!r.ok) toast(r.message || tr('Не вдалося змінити назву. Спробуйте ще раз.'), 'bad'); else if (ST.g === g && ST.d) { ST.d.names = { ...ST.d.names, [id]: r.name }; renderStory(); } }
+    renderEvs(); if (key && document.activeElement === document.body) row()?.querySelector('button[data-ren]').focus();
+  };
+  i.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); end(true, true); } else if (e.key === 'Escape') { e.preventDefault(); end(false, true); } });
+  i.addEventListener('blur', () => end(true)); i.addEventListener('click', (e) => e.stopPropagation());
+  b.hidden = true; b.after(i); i.focus(); i.select();
+}
+$('#evList').addEventListener('click', (e) => { const b = e.target.closest('.rec-n'); if (b) { e.stopImmediatePropagation(); recRename(b.closest('.rec').dataset.id); } }, true);
 $('#recFilter').addEventListener('click', (e) => { const b = e.target.closest('[data-f]'); if (b) { REC.filter = b.dataset.f; renderEvs(); } });
 $('#recSort').addEventListener('change', (e) => { REC.sort = e.target.value; try { localStorage.setItem('recSort', REC.sort); } catch { } renderEvs(); });
 try { if (localStorage.getItem('recSort') === 'old') REC.sort = $('#recSort').value = 'old'; } catch { }
@@ -1478,7 +1494,7 @@ function recMenu(btn, e) {
     !busy && has && !mine && e.prepared ? ['recognize', withPrice(tr('Розпізнати'), againPrice(e))] : null,
     !busy && mine && st.act === 'view' ? ['again', withPrice(tr('Розпізнати заново'), againPrice(e))] : null,
     !busy && t.mode === 'server' && e.prepared && (!u.at || (e.aiAt && e.aiAt > u.at)) ? ['upload', tr('Завантажити на HF')] : null, u.url && u.at ? ['dataset', tr('Папка в датасеті')] : null,
-    ['reveal', tr('Показати відео в папці')], ['open', tr('Папка журналу')], ['facts', tr('Деталі')], busy ? null : ['remove', tr('Прибрати із саги'), 'danger']].filter(Boolean), (k) => recAct(k, e.id));
+    ['rename', tr('Змінити назву…')], ['reveal', tr('Показати відео в папці')], ['open', tr('Папка журналу')], ['facts', tr('Деталі')], busy ? null : ['remove', tr('Прибрати із саги'), 'danger']].filter(Boolean), (k) => recAct(k, e.id));
 }
 const recFacts = (e) => [[tr('Файл'), e.source], [tr('Тривалість'), e.duration ? fmtTime(e.duration) : '?'], e.frames ? [tr('Кадри'), e.frames + (e.bytes ? ', ' + fmtSize(e.bytes) : '')] : null,
   ...(e.logs || []).map((x) => [logName(x) + (x.id === e.log && e.logs.length > 1 ? ' (' + tr('основний') + ')' : ''), [tr('подій: {n}', { n: x.events }), x.usage && x.usage.cost ? '≈ $' + (x.usage.cost < 0.01 ? x.usage.cost.toFixed(4) : x.usage.cost.toFixed(2)) : x.usage && x.usage.prompt ? tr('{n} тис. токенів', { n: Math.round((x.usage.prompt + x.usage.completion) / 1000) }) : null].filter(Boolean).join(', ')]),
@@ -1487,6 +1503,7 @@ async function ytGo(id) { const r = await api.call('tech:youtube', id); if (!r.o
 async function recAct(a, id) {
   const e = EV.list.get(id); if (!e) return;
   if (a === 'view') return openEvPlayer(id);
+  if (a === 'rename') return recRename(id);
   if (a === 'tech') { await openEvPlayer(id); return evTab('tech'); }
   if (a === 'yt-show') return ytGo(id);
   if (a === 'yt') { const r = await api.call('tech:run', [id], { scan: true, build: true }); if (!r.ok) toast(r.message || tr('Помилка'), 'bad'); return; }
@@ -1524,10 +1541,10 @@ function sagaDialog(p, id) {
   $('#sagaTitle').textContent = id ? tr('Налаштування саги') : tr('Нова сага');
   $('#sagaSub').textContent = id ? p.folder || '' : `${p.folder} · ${tr('відео: {n}', { n: p.count })}, ${fmtSize(p.bytes)}`;
   const lang = p.language || '', ls = $('#sagaLang'); $$('[data-x]', ls).forEach((x) => x.remove()); if (![...ls.options].some((x) => x.value === lang)) { const x = new Option(lang, lang); x.dataset.x = 1; ls.add(x); }
-  $('#sagaName').value = p.name || ''; $('#sagaGame').value = p.game || ''; ls.value = lang;
+  $('#sagaName').value = p.name || ''; $('#sagaGame').value = p.game || ''; $('#sagaHint').value = p.hint || ''; ls.value = lang;
   for (const x of [$('#sagaAiRow'), $('#sagaModelRow')]) x.hidden = !!id;
   for (const x of $$('#sagaAsk .sg-new')) x.hidden = false; $('#sagaAi').checked = !!p.ai;
-  if (id) $('#sagaModelNote').textContent = tr('Модель: {m}. Змінити її в сазі не можна: для іншої моделі створіть ще одну сагу з тієї самої папки.', { m: p.model }) + ' ' + tr('Гра й мова діють для наступних розпізнавань.');
+  if (id) $('#sagaModelNote').textContent = tr('Модель: {m}. Змінити її в сазі не можна: для іншої моделі створіть ще одну сагу з тієї самої папки.', { m: p.model }) + ' ' + tr('Гра, мова й підказка діють для наступних розпізнавань.');
   else {   // цю папку вже мали й прибрали - пропонуємо повернути саме ту сагу
     const h = p.same.find((x) => x.hidden);
     $('#sagaWay').value = h ? (h.mode === 'server' ? 'server' : p.way === 'server' ? 'openrouter' : p.way) : p.way; $('#sagaModel').value = h ? h.model : p.models[p.way]; sagaWayInfo();
@@ -1575,7 +1592,7 @@ document.addEventListener('keydown', (e) => { if ($('#sagaAsk').hidden || askDon
 $('#sagaForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   if (!$('#sagaName').value.trim()) return $('#sagaName').focus();
-  const v = { name: $('#sagaName').value, game: $('#sagaGame').value, language: $('#sagaLang').value };
+  const v = { name: $('#sagaName').value, game: $('#sagaGame').value, language: $('#sagaLang').value, hint: $('#sagaHint').value };
   $('#sagaOk').disabled = true;
   const r = await (SG.id ? api.call('saga:edit', SG.id, v) : api.call('saga:create', { ...v, folder: SG.p.folder, way: $('#sagaWay').value, model: $('#sagaModel').value.trim(), ai: $('#sagaAi').checked && !$('#sagaAi').disabled })).catch((x) => ({ message: String(x.message || x) }));
   $('#sagaOk').disabled = false;
@@ -1894,6 +1911,8 @@ const stTaskText = (s) => {
   if (s.stage === 'overall') return tr('Складаю загальну історію…') + usd;
   if (s.stage === 'refine') return (s.total ? tr('Передивляюсь кліпи: {a} з {b}', { a: s.done, b: s.total }) : tr('Передивляюсь кліпи…')) + usd;
   if (s.stage === 'shorts') return tr('Вибираю моменти для Shorts…') + usd;
+  if (s.stage === 'find') return tr('Шукаю в журналах…') + usd;
+  if (s.stage === 'look') return tr('Дивлюсь відео: місце {a} з {b}', { a: Math.min(s.total, s.done + 1), b: s.total }) + usd;
   if (s.stage === 'sound') return tr('Додаю звук: {p}%', { p: s.done || 0 });
   if (s.stage === 'short' && s.total === 100) return tr('Збираю відео: {p}%', { p: s.done || 0 });
   if (s.stage === 'short') return tr('Збираю Shorts: {a} з {b}', { a: Math.min(s.total / 100, Math.floor(s.done / 100) + 1), b: s.total / 100 });
@@ -2000,7 +2019,7 @@ function renderStory() {
   $('#stBuild').textContent = withPrice(!st ? tr('Скласти хроніку') : !stale ? tr('Переписати хроніку') : all ? tr('Переписати цією мовою') : tr('Дописати хроніку'), stale ? storyPrice(d, all ? d.ready.length : d.fresh) : null);
   $('#stBuild').className = stale ? 'primary' : 'ghost'; $('#stBuild').hidden = st ? !stale : !d.ready.length; $('#stRewrite').hidden = !st || all;   // переписати все - рідкісне, у меню
   $('#stFresh').textContent = st && d.fresh ? tr('Нових або змінених записів: {n}', { n: d.fresh }) : '';
-  $('#stJump').innerHTML = !st ? '' : [['story', tr('Історія')], mixCan(st) || SH.items.some((x) => x.parts) ? ['mix', tr('Нарізки')] : null, st.overall.top.length ? ['best', tr('Найкращі моменти')] : null, ['parts', tr('Розділи')]].filter(Boolean).map(([k, t]) => `<button type="button" class="chip" data-j="${k}">${esc(t)}</button>`).join('');
+  $('#stJump').innerHTML = !st ? '' : [['story', tr('Історія')], mixCan(st) || SH.items.some((x) => x.parts) ? ['mix', tr('Нарізки')] : null, ['best', tr('Найкращі моменти')], ['parts', tr('Розділи')]].filter(Boolean).map(([k, t]) => `<button type="button" class="chip" data-j="${k}">${esc(t)}</button>`).join('');
   if (!st) {
     box.innerHTML = `<div class="ev-empty big"><b>${esc(d.ready.length ? tr('Хроніки ще немає') : tr('Спершу розпізнайте записи'))}</b><p>${esc(d.ready.length ? tr('Модель прочитає журнали всіх розпізнаних записів ({n}) і складе одну історію: розділи, як ріс персонаж, моменти на волосині, найкращі сцени для Shorts.', { n: d.ready.length }) : tr('Хроніка складається з журналів записів. Вони на вкладці «Записи».'))}</p></div>`;
     return;
@@ -2018,11 +2037,13 @@ function renderStory() {
     ${o.parts.map((p) => `<h3>${esc(p.title)}</h3>${paras(p.text)}`).join('')}
     ${o.now ? `<h3>${tr('Де ви зараз')}</h3>${paras(o.now)}` : ''}
     ${mixCan(st) || mixes.length ? `<div class="st-hrow"><h3 id="j-mix">${tr('Нарізки')}</h3>${mixCan(st) ? `<button type="button" class="ghost" data-mix-new>${esc(tr('Зробити нарізку…'))}</button>` : ''}</div>${mixes.length ? `<div class="st-list">${mixes.map(mixRow).join('')}</div>` : `<p class="st-hint">${tr('Кілька коротких моментів в одному Short: наприклад, усі рази, коли ви мало не загинули.')}</p>`}` : ''}
-    ${best.length ? `<h3 id="j-best">${tr('Найкращі моменти')}</h3>${byRec(best, (h) => { const mine = SH.items.filter((x) => own.get(x.uid) === h.hid); return `<div class="st-mom">${moment(h)}${mine.length ? shToggle(mine) : `<button type="button" class="ghost st-mb" data-short="${esc(h.hid)}">${esc(withPrice(tr('Зробити Short'), shortPrice))}</button>`}${mine.map(shCard).join('')}</div>`; }, 'b')}` : ''}
+    <div class="st-hrow"><h3 id="j-best">${tr('Найкращі моменти')}</h3><button type="button" class="ghost" data-find>${esc(tr('Знайти момент…'))}</button></div>
+    ${best.length ? '' : `<p class="st-hint">${tr('Модель нічого не вибрала. Опишіть момент своїми словами, і вона пошукає його у відео.')}</p>`}
+    ${best.length ? `${byRec(best, (h) => { const mine = SH.items.filter((x) => own.get(x.uid) === h.hid); return `<div class="st-mom">${moment(h)}${mine.length ? shToggle(mine) : `<button type="button" class="ghost st-mb" data-short="${esc(h.hid)}">${esc(withPrice(tr('Зробити Short'), shortPrice))}</button>${h.found ? `<button type="button" class="link st-fdel" data-found-del="${esc(h.hid)}">${tr('Прибрати')}</button>` : ''}`}${mine.map(shCard).join('')}</div>`; }, 'b')}` : ''}
     ${rest.length ? `<h3>${tr('Інші Shorts')}</h3>${rest.map((x) => `<div class="st-mom">${moment({ video: x.video, frame: x.frame, start_ms: x.start_ms, title: x.name || x.title, why: x.why })}${shToggle([x])}${shCard(x)}</div>`).join('')}` : ''}
     ${close.length ? `<h3>${tr('На волосині')}</h3>${byRec(close, moment, 'c')}` : ''}
     ${o.progress.length ? `<h3>${tr('Як ріс персонаж')}</h3><ul>${o.progress.map((p) => `<li>${stJump(p.video, 0, recWhen(p.video))} ${esc(p.text)}</li>`).join('')}</ul>` : ''}
-    <h3 id="j-parts">${tr('Розділи')}</h3>${st.digests.map((x) => `<details${st.digests.length < 3 ? ' open' : ''}><summary>${esc(x.title)} <span class="loc">${esc(recWhen(x.id))}</span></summary>${x.chapters.map((c) => `<div class="st-ch">${stJump(c.video, c.start_ms)} <b>${esc(c.title)}</b>${c.location ? ` <span class="loc">${esc(c.location)}</span>` : ''}<p>${esc(c.summary)}</p></div>`).join('')}</details>`).join('')}`;
+    <h3 id="j-parts">${tr('Розділи')}</h3>${st.digests.map((x) => `<details${st.digests.length < 3 ? ' open' : ''}><summary>${esc(recTitle(x.id) || x.title)} <span class="loc">${esc(recWhen(x.id))}</span></summary>${x.chapters.map((c) => `<div class="st-ch">${stJump(c.video, c.start_ms)} <b>${esc(c.title)}</b>${c.location ? ` <span class="loc">${esc(c.location)}</span>` : ''}<p>${esc(c.summary)}</p></div>`).join('')}</details>`).join('')}`;
 }
 $('#stJump').addEventListener('click', (e) => { const b = e.target.closest('[data-j]'), h = b && $('#j-' + b.dataset.j), box = $('#stStory'); if (h) box.scrollTo({ top: h.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop - 12, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }); });
 // режим саги: хто дивиться відео і хто пише текст. Під перемикачем - що працює, або один наступний крок
@@ -2258,6 +2279,29 @@ async function shSave() {
   if ((r && r.ok) || ST.g !== g || $('#stView').hidden) return;
   SH.dirty = true; SH.saveT = setTimeout(shSave, 3000);   // триває інше завдання - збережемо, щойно закінчиться
 }
+// назву змінено: готовий файл одразу зветься так само. Якщо він саме у плеєрі - відпускаємо на мить і повертаємо на те саме місце
+// Перейменування йдуть по одному; якщо триває інше завдання - чекають його кінця
+const REN = { q: new Map(), p: Promise.resolve(), t: null };
+const shRename = (x) => { REN.q.set(x.uid, ST.g); return shRenames(); };
+const shRenames = () => (REN.p = REN.p.then(async () => {
+  clearTimeout(REN.t); await shSave();
+  for (const [uid, g] of [...REN.q]) {
+    if (ST.g !== g) { REN.q.delete(uid); continue; }
+    if (SH.dirty || trimBusy()) { REN.t = setTimeout(shRenames, 3000); return; }
+    REN.q.delete(uid); await shRename1(g, uid);
+  }
+}).catch(() => {}));
+async function shRename1(g, uid) {
+  const x = SH.items.find((z) => z.uid === uid); if (!x || !x.url || !x.fresh) return;
+  const old = x.url, v = $('#stVideo'), held = v.dataset.src === old, at = v.currentTime, on = !v.paused, seq = ST.seq;
+  if (held) { v.pause(); v.removeAttribute('src'); v.dataset.src = ''; v.load(); }
+  const r = await api.call('st:short-rename', g, uid).catch(() => ({})), y = ST.g === g && SH.items.find((z) => z.uid === uid);
+  if (r.message && !r.ok) toast(r.message, 'bad');
+  if (y && r.ok) { y.url = r.url; y.file = r.file; if (v.dataset.src === old && old !== y.url) return stPlayFilm(y.url); }   // поки перейменовували, натиснули «дивитись»
+  if (!held || seq !== ST.seq || !y || v.dataset.src) return;
+  await new Promise((ok) => { v.addEventListener('loadedmetadata', ok, { once: true }); setTimeout(ok, 3000); v.dataset.src = y.url; v.src = y.url; });
+  if (seq === ST.seq && v.dataset.src === y.url) { v.currentTime = at; if (on) v.play().catch(() => {}); }
+}
 const shTouch = () => { SH.dirty = true; clearTimeout(SH.saveT); SH.saveT = setTimeout(shSave, 800); };
 const shRow = (e) => { const row = e.target.closest('.sh-it'); return row ? [row, SH.items.find((x) => x.uid === row.dataset.u)] : []; };
 function shTitle(row, x) { if (x.parts) row.closest('.st-mom').querySelector('.sum').textContent = YTITLE.split(x.title).base; if (TR.uid === x.uid) $('#trimName').textContent = x.title || x.name; row.querySelector('[data-full]').innerHTML = shFull(x); for (const b of row.querySelectorAll('[data-alt]')) b.setAttribute('aria-pressed', shAlts(x)[b.dataset.alt] === x.title); }
@@ -2273,11 +2317,44 @@ async function shRun(ch, ...a) {   // завдання з правками: сп
   if (held && seq === ST.seq && ST.g === g && !v.dataset.src) { const x = SH.items.find((y) => y.uid === held.uid); if (x && x.url) { v.dataset.src = x.url; v.src = x.url; } else { trimClose(); stageOn(false); } }   // повертаємо відео в плеєр, а не лишаємо порожній
   return r;
 }
+// ---- вікно «Знайти момент»
+let findDone = null;
+// найбільше: чотири місця по 2,5 хв, журнали й тексти
+const findPrice = () => { const t = { ...ST.d.todo, way: ST.d.way }; if (t.mode !== 'openrouter') return null; const x = (EV_PRICE[t.model] || NaN) / 6 + textK(t) * 0.12 + 0.02; return Number.isNaN(x) ? tr('платно') : tr('до') + ' $' + (Math.ceil(x * 10) / 10).toFixed(2); };
+const recOptions = (min) => { const have = new Set(ST.d.have || []); return ST.d.story.digests.filter((x) => x.highlights.length >= min && have.has(x.id)).reverse().map((x) => `<option value="${esc(x.id)}">${esc([recWhen(x.id), recTitle(x.id)].filter(Boolean).join(' · '))}</option>`).join(''); };
+function findAsk() {
+  const same = findAsk.g === ST.g, was = $('#findFrom').value; findAsk.g = ST.g; if (!same) $('#findQ').value = '';
+  $('#findNote').hidden = !ST.d.fresh;
+  $('#findFrom').innerHTML = recOptions(0) + `<option value="">${esc(tr('Уся сага'))}</option>`;
+  if ($('#findQ').value) $('#findFrom').value = was; if ($('#findFrom').selectedIndex < 0) $('#findFrom').selectedIndex = 0;
+  $('#findOk').textContent = withPrice(tr('Знайти й зробити Short'), findPrice());
+  return new Promise((resolve) => { const close = modal($('#findAsk'), $('#findQ')); findDone = (v) => { findDone = null; close(); resolve(v); }; });
+}
+$('#findForm').addEventListener('submit', (e) => { e.preventDefault(); const query = $('#findQ').value.trim(); if (!query) return $('#findQ').focus(); if (findDone) findDone({ query, video: $('#findFrom').value }); });
+$('#findCancel').addEventListener('click', () => findDone && findDone(null));
+$('#findAsk').addEventListener('mousedown', (e) => { if (e.target === $('#findAsk') && findDone) findDone(null); });
+document.addEventListener('keydown', (e) => { if (!findDone || askDone) return; e.stopPropagation(); if (e.key === 'Escape') { e.preventDefault(); findDone(null); } }, true);
+$('#stStory').addEventListener('click', async (e) => { const b = e.target.closest('[data-found-del]'), g = ST.g; if (!b || trimBusy()) return; const r = await api.call('st:found-del', g, b.dataset.foundDel); if (r.ok) stReload(g); else if (r.message) toast(r.message, 'bad'); });
+$('#stStory').addEventListener('click', async (e) => {
+  if (!e.target.closest('[data-find]') || trimBusy()) return;
+  if (WAY.st && WAY.st.step) return toast(WAY.st.step.text, 'bad');
+  const g = ST.g, q = await findAsk(); if (!q || ST.g !== g) return;
+  const n = ST.seq, r = await shRun('st:find', q); if (r.warn) toast(r.warn, 'bad');
+  if (r.none) return toast(tr('Не вдалося знайти цей момент. Перевірте, чи той запис вибрано, і допишіть, де й коли це було.'), 'bad');   // опис лишається у вікні
+  if (!r.ok) return;
+  $('#findQ').value = '';
+  if (r.cut) {   // знайшли, а Short не вийшов: показуємо момент у списку
+    toast(tr('Момент знайдено, він у списку. Short ще не зроблено.') + (r.why ? ' ' + r.why : ''), r.why ? 'bad' : '');
+    const b = ST.g === g && $$('#stStory .st-mom .st-t').find((y) => y.dataset.v === r.video && y.dataset.ms === String(r.ms)); if (b) b.closest('.st-mom').scrollIntoView({ block: 'center' });
+    return;
+  }
+  toast(r.had ? tr('З цього моменту Short уже є.') : tr('Знайдено, Short готовий.'), 'ok');
+  const x = ST.g === g && SH.items.find((y) => y.uid === r.uid); if (x && n === ST.seq && ST.tab === 'story' && !$('#stView').hidden) { shExpand([x.uid]); trimOpen(x.uid); await shPlay(x); shShow(x.uid); }
+});
 // ---- вікно «Нарізка моментів»
 let mixDone = null;
 function mixAsk() {
-  const have = new Set(ST.d.have || []), d = ST.d.story.digests.filter((x) => x.highlights.length >= 2 && have.has(x.id)).reverse(); mixChip();
-  $('#mixFrom').innerHTML = `<option value="">${esc(tr('Уся сага'))}</option>` + d.map((x) => `<option value="${esc(x.id)}">${esc([recWhen(x.id), x.title].filter(Boolean).join(' · '))}</option>`).join('');
+  mixChip(); $('#mixFrom').innerHTML = `<option value="">${esc(tr('Уся сага'))}</option>` + recOptions(2);
   $('#mixOk').textContent = withPrice(tr('Зробити нарізку'), mixPrice());
   return new Promise((resolve) => { const close = modal($('#mixAsk'), $('#mixTheme')); mixDone = (v) => { mixDone = null; close(); resolve(v); }; });
 }
@@ -2336,17 +2413,18 @@ $('#stStory').addEventListener('click', async (e) => {
     return;
   }
   if (hit('show')) { const g = ST.g; if (x.url && x.fresh) await shRun('st:shorts-render', shEdit(), x.uid); return api.call('st:short-show', g, x.uid); }   // назву могли змінити: файл спершу перейменовуємо
-  if (hit('del')) { if (!(await ask(x.parts ? tr('Видалити цю нарізку?') : tr('Видалити цей Short?'), x.parts ? tr('Файл теж буде видалено. Моменти в хроніці лишаться.') : tr('Файл теж буде видалено. Момент у хроніці лишиться.'), tr('Видалити'), { danger: true }))) return; await shSave(); return shRun('st:short-del', x.uid); }
+  if (hit('del')) { if (!(await ask(x.parts ? tr('Видалити цю нарізку?') : tr('Видалити цей Short?'), x.parts ? tr('Файл теж буде видалено. Моменти в хроніці лишаться.') : /#f/.test(x.hid || '') ? tr('Файл і знайдений за описом момент теж буде видалено.') : tr('Файл теж буде видалено. Момент у хроніці лишиться.'), tr('Видалити'), { danger: true }))) return; await shSave(); return shRun('st:short-del', x.uid); }
   const cp = hit('copy'); if (cp) { await api.call('st:copy', cp.dataset.copy === 'title' ? YTITLE.full(x.title, x.tags).text : x.description); return toast(tr('Скопійовано'), 'ok'); }
   const al = hit('alt'); if (al) { const was = x.title.trim(), l = shAlts(x), pick = l[al.dataset.alt];
     x.title = pick; row.querySelector('[data-f="title"]').value = pick;
     if (was && !l.includes(was)) { x.mine = was; row.querySelector('.sh-alts').innerHTML = altBtns(x); row.querySelectorAll('[data-alt]')[al.dataset.alt]?.focus(); }   // власна назва лишається серед варіантів
-    shTitle(row, x); return shTouch(); }
+    shTitle(row, x); shTouch(); return shRename(x); }
   if (hit('go')) return shGo(x);
 });
 
 $('#stStory').addEventListener('change', async (e) => {
   const [, x] = shRow(e); if (!x) return;
+  if (['title', 'tags'].includes(e.target.dataset.f)) return shRename(x);
   if (e.target.dataset.s === 'from_ms') return sndPlay(x);
   if (e.target.dataset.pAdd != null && e.target.value) {
     const sel = e.target, g = ST.g, hid = sel.value; sel.disabled = true; await shSave();

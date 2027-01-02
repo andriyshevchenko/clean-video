@@ -85,9 +85,10 @@ function cleanPicks(j, ix, durations, used, count, layout, skip = new Map(), tai
     const wide = { ...h, start_ms: Math.max(0, h.start_ms - AROUND), end_ms: Math.min(dur, h.end_ms + AROUND) };
     let [a, b] = story.windowOf(wide, clamp(Number(x.seconds) || 25, 8, 58));
     if (b > dur) { b = dur; a = Math.max(0, Math.min(a, b - MIN)); }
-    const clear = tech.avoid(a, b, skip.get(h.video), MIN); if (!clear) continue;
+    if (h.found) { [a, b] = [h.start_ms, h.end_ms]; if (b - a > 58000) { a = clamp(Math.round(h.best_ms - 35000), h.start_ms, h.end_ms - 58000); b = a + 58000; } if (b - a < 5000) { b = Math.min(dur, a + 5000); a = Math.max(0, b - 5000); } }   // краї вже точні: модель щойно дивилась саме це місце
+    const clear = h.found ? [a, b] : tech.avoid(a, b, skip.get(h.video), MIN); if (!clear) continue;
     [a, b] = clear;
-    out.push({ uid: uid(), type: 'clip', hid: h.hid, video: h.video, start_ms: Math.round(a), end_ms: Math.round(b), from_ms: wide.start_ms, to_ms: wide.end_ms, at_ms: [h.start_ms, h.end_ms], frame: h.frame, name: h.title, why: h.why, kind: h.kind, score: h.score,
+    out.push({ uid: uid(), type: 'clip', ...(h.found ? { refined: true } : {}), hid: h.hid, video: h.video, start_ms: Math.round(a), end_ms: Math.round(b), from_ms: wide.start_ms, to_ms: wide.end_ms, at_ms: [h.start_ms, h.end_ms], frame: h.frame, name: h.title, why: h.why, kind: h.kind, score: h.score,
       caption: str(x.hook, 60), title: ytitle.withTail(titles[0], tail), draft: titles[0], alts: titles.map((t) => ytitle.withTail(t, tail)), description: plain(text(x.description, 1500)), tags: cleanTags(x.hashtags), layout, keepCaption: true, at: Date.now() });
     if (out.length >= count) break;
   }
@@ -116,9 +117,98 @@ async function one(o, st, hid, { layout = 'mid', skip, style = {} } = {}) {
   const probe = (j) => cleanPicks({ shorts: (j && Array.isArray(j.shorts) ? j.shorts : []).slice(0, 1).map((x) => ({ ...x, id: k })) }, ix, durations, [], 1, layout, skip, style.tail);
   if (!probe({ shorts: [{ id: k, title: 'x' }] })) throw new Error('Цей момент позначено як технічний, Short з нього не зробити.');   // до запиту: даремно не платимо
   const near = (d.chapters || []).filter((c) => c.start_ms < h.end_ms && c.end_ms > h.start_ms).map((c) => `[${c.location}] ${c.title}: ${c.summary}`).join('\n');
-  const user = [`Playthrough: ${st.overall.title}. ${st.overall.logline}`, near && 'What was going on:\n' + near, styleText(style), `Moments:\n${k} (${Math.round((h.end_ms - h.start_ms) / 1000)} s, ${h.kind}) ${h.title}: ${h.why}`].filter(Boolean).join('\n\n');
+  const user = [`Playthrough: ${st.overall.title}. ${st.overall.logline}`, near && 'What was going on:\n' + near, h.query && `The author describes this moment himself. Trust his words more than anything else:\n"""\n${h.query}\n"""`, styleText(style), `Moments:\n${k} (${Math.round((h.end_ms - h.start_ms) / 1000)} s, ${h.kind}) ${h.title}: ${h.why}`].filter(Boolean).join('\n\n');
   const items = await ai.askJson(oo, [{ role: 'system', content: pickPrompt(o.lang, o.game, 1) + '\nThe author has already chosen the moment: the list has only one. Always return it.' }, { role: 'user', content: user }], { maxTokens: 6000, check: probe });
   return { item: items[0], usage };
+}
+
+// ---------------------------------------------------------------- «Знайти момент»: автор описує своїми словами, модель шукає
+// Спершу за журналами (дешево) - де це могло бути, навіть якщо записано інакше; тоді передивляємось самі місця у відео.
+// Знайдене живе окремо від хроніки (found.json): хроніку можуть переписати, а знайдене лишається
+const FIND_LOGS = 350000, FIND_LOOK = 150000, FIND_TRIES = 4;
+const quoted = (q) => `The player's description:\n"""\n${q}\n"""`;
+function findPrompt(game, pickOnly) {
+  return [
+    `A player of${game ? ' ' + game : ' a game'} remembers a moment from his recordings and describes it in his own words. You get ${pickOnly ? 'short digests of the recordings. Name the recordings where it could have happened' : 'the event logs. Find the places where it could have happened'}.`,
+    'The logs were written minute by minute by a model that sees little and knows the game badly: it could miss the moment, name a creature or a person wrongly, or describe only a part of it. So look for the same place, people, items and circumstances, not for the same words. If he says roughly when it was, trust him.',
+    pickOnly ? 'Answer with JSON only: {"videos":["V2","V1"]} - up to 4, most likely first.' : 'Answer with JSON only: {"places":[{"video":"V1","from":"12:30","to":"13:10","why":""}]} - up to 4 different places, most likely first, each 20-120 seconds long. from, to: times of that recording. An empty list only if nothing is even close.',
+  ].join('\n');
+}
+function lookPrompt(lang, game) {
+  return [
+    `You watch one piece of gameplay footage${game ? ' of ' + game : ''} with sound. The player describes a moment he remembers. He knows this game much better than you: use his names for creatures, people and places.`,
+    'Decide whether that moment really happens in this piece. Do not stretch: a similar place without the event itself is not it.',
+    'Times are in seconds from the start of THIS piece.',
+    'Answer with JSON only: {"found":true,"start_s":0,"end_s":0,"best_s":0,"title":"","why":"","kind":"story"}',
+    '- start_s: just before it begins, so that a viewer understands what is going on; end_s: right after its result. best_s: the most telling second.',
+    `- title: what happens, up to 60 characters. why: one sentence, why it is worth watching. Both in ${langName(lang)}.`,
+    `- kind: one of ${JSON.stringify(story.KINDS)}.`,
+  ].join('\n');
+}
+const clockMs = (t) => { if (/^\d+(\.\d+)?$/.test(String(t == null ? '' : t).trim())) return Math.round(Number(t) * 1000); const m = /^(?:(\d+):)?(\d+):(\d{1,2})$/.exec(String(t || '').trim()); return m ? (Number(m[1] || 0) * 3600 + Number(m[2]) * 60 + Number(m[3])) * 1000 : NaN; };
+function cleanPlaces(j, ix, durations) {
+  if (!j || !Array.isArray(j.places)) return null;
+  const out = [];
+  for (const x of j.places) {
+    const d = x && ix.v.get(String(x.video || '').trim()); if (!d) continue;
+    const dur = durations.get(d.id) || d.duration_ms || Infinity; let a = clockMs(x.from), b = clockMs(x.to);
+    if (!Number.isFinite(a) || a >= dur) continue;
+    if (!Number.isFinite(b) || b <= a) b = a + 30000;
+    a = Math.max(0, a - 15000); b = Math.min(dur, b + 15000);
+    // «десь між 5-ю і 10-ю хвилиною» - дивимось кількома шматками поспіль, а не лише початок
+    for (let from = a; from < b && out.length < FIND_TRIES; from += FIND_LOOK) {
+      const to = Math.min(b, from + FIND_LOOK); if (from > a && to - from < 20000) break;
+      if (!out.some((y) => y.video === d.id && Math.min(y.b, to) - Math.max(y.a, from) > (to - from) / 2)) out.push({ video: d.id, a: from, b: to });
+    }
+  }
+  return out;
+}
+// o - текстова модель, eye - та, що дивиться відео. events: (id) => події; src: Map(id -> шлях) -> { hit | null, looked, usage }
+async function find(o, eye, st, { query, video = '', events, src, durations, onStep }) {
+  const usage = zero(), oo = metered(o, usage), ee = { ...metered(eye, usage), jsonMode: { on: true }, audioKw: { on: true } };
+  query = text(query, 1500);
+  let ix = story.index(st.digests.filter((d) => src.has(d.id) && (!video || d.id === video)));
+  if (!ix.v.size) throw new Error(tr('Немає записів, у яких можна шукати.'));
+  const user = (body) => `${quoted(query)}\n\n${body}`, log = ([k, d]) => `== ${k}, length ${story.tc(d.duration_ms || 0)}\n${story.journal(events(d.id) || [])}`;
+  let logs = [...ix.v].map(log);
+  if (logs.join('').length > FIND_LOGS && logs.length > 1) {   // уся довга сага в один запит не влізе: спершу вибираємо записи
+    const r = await ai.askJson(oo, [{ role: 'system', content: findPrompt(o.game, true) }, { role: 'user', content: user([...ix.v].map(([k, d]) => story.digestText(d, k)).join('\n\n')) }], { maxTokens: 8000, check: (j) => { const l = (j && Array.isArray(j.videos) ? j.videos : []).map((v) => String(v).trim()).filter((v) => ix.v.has(v)); return l.length ? [...new Set(l)].slice(0, 4) : null; } });
+    ix = { ...ix, v: new Map(r.map((k) => [k, ix.v.get(k)])) }; logs = [...ix.v].map(log);
+    while (logs.length > 1 && logs.join('').length > FIND_LOGS) logs.pop();
+  }
+  const places = await ai.askJson(oo, [{ role: 'system', content: findPrompt(o.game) }, { role: 'user', content: user(logs.join('\n\n')) }], { maxTokens: 12000, check: (j) => cleanPlaces(j, ix, durations) });
+  const dir = path.join(o.dir, '.state', 'refine'); fs.mkdirSync(dir, { recursive: true });
+  for (const [i, p] of places.entries()) {
+    onStep && onStep(i, places.length, usage);
+    const clip = path.join(dir, 'find-' + uid() + '.mp4');
+    try {
+      if (!(await ai.cutClip({ ...ee, source: src.get(p.video) }, { start: p.a, end: p.b }, clip))) continue;
+      const len = p.b - p.a, at = (x) => ai.secToMs(x, { start: 0, end: len });
+      const r = await ai.askJson(ee, [{ role: 'system', content: lookPrompt(o.lang, o.game) }, { role: 'user', content: [{ type: 'text', text: `The piece is ${Math.round(len / 1000)} seconds long. ${quoted(query)}` }, ai.videoPart(clip)] }], { hasVideo: true, maxTokens: 8000, check: (j) => {
+        if (!j || j.found === false) return j ? { no: true } : null;
+        const s = at(j.start_s), e = at(j.end_s), title = str(j.title, 160) || str(query, 60);
+        return j.found === true && Number.isFinite(s) && Number.isFinite(e) && s < len ? { s, e, m: at(j.best_s), title, why: text(j.why, 500), kind: story.KINDS.includes(j.kind) ? j.kind : 'story' } : null;
+      } });
+      if (r.no) continue;
+      const a = Math.round(clamp(p.a + r.s, p.a, p.b - 2000)), b = Math.round(clamp(p.a + r.e, a + 2000, p.b)), best = Math.round(clamp(Number.isFinite(r.m) ? p.a + r.m : (a + b) / 2, a, b));
+      const near = (events(p.video) || []).filter((e) => e.frame).sort((x, y) => Math.abs(x.t_start_ms - best) - Math.abs(y.t_start_ms - best))[0];
+      return { hit: { hid: `${p.video}#f${uid()}`, video: p.video, start_ms: a, end_ms: b, best_ms: best, frame: near ? near.frame : null, title: r.title, why: r.why, kind: r.kind, score: 9, found: true, query, at: Date.now() }, looked: i + 1, usage };
+    } catch (e) {   // одне місце не вийшло - дивимось решту; ключ, гроші, заборона чи Стоп - зупиняємось
+      if (e instanceof ai.Stop || (e instanceof ai.ApiError && e.kind !== 'unusable')) throw e;
+      o.log && o.log('find: place failed', p.video, p.a, String(e.message || e).slice(0, 200));
+    } finally { fs.rmSync(clip, { force: true }); }
+  }
+  return { hit: null, looked: places.length, usage };
+}
+// два моменти про те саме: перекриваються щонайменше наполовину коротшого
+const same = (a, b) => a.video === b.video && Math.min(a.end_ms, b.end_ms) - Math.max(a.start_ms, b.start_ms) >= Math.min(a.end_ms - a.start_ms, b.end_ms - b.start_ms) / 2;
+// хроніка разом зі знайденим: у кінці списків, щоб номери решти моментів не зсунулись
+function withFound(st, list) {
+  if (!st || !st.overall || !Array.isArray(list) || !list.length) return st;
+  const by = (id) => list.filter((h) => h.video === id), ids = new Set(st.digests.map((d) => d.id));
+  // той самий момент, який хроніка вже мала, показуємо раз - з точнішими краями
+  const twin = new Set(st.digests.flatMap((d) => d.highlights.filter((h) => by(d.id).some((f) => same(f, h))).map((h) => h.hid)));
+  return { ...st, digests: st.digests.map((d) => (by(d.id).length ? { ...d, highlights: [...d.highlights, ...by(d.id)] } : d)), overall: { ...st.overall, top: [...st.overall.top.filter((k) => !twin.has(k)), ...list.filter((h) => ids.has(h.video)).map((h) => h.hid)] } };
 }
 
 // ---------------------------------------------------------------- нарізка: один Short з кількох коротких шматків
@@ -143,7 +233,8 @@ function mixMoments(st, video, have) {
   const out = new Map();
   st.digests.forEach((d, i) => {
     if ((video && d.id !== video) || (have && !have.has(d.id))) return;
-    d.highlights.forEach((h, k) => out.set(`V${i + 1}H${k + 1}`, h));
+    const own = d.highlights.filter((h) => h.found);
+    d.highlights.forEach((h, k) => { if (h.found || !own.some((f) => same(f, h))) out.set(`V${i + 1}H${k + 1}`, h); });
     (d.close_calls || []).forEach((c, k) => { if (!d.highlights.some((h) => h.start_ms < c.end_ms && h.end_ms > c.start_ms)) out.set(`V${i + 1}C${k + 1}`, { ...c, hid: `${d.id}#c${k + 1}`, title: str(c.text, 90), why: c.text, kind: 'close_call', score: 7 }); });
   });
   return out;
@@ -409,4 +500,4 @@ async function render(o, x, src, others = []) {
   } finally { for (const f of [part, sub]) { try { fs.rmSync(path.join(work, f), { force: true }); } catch { } } }
 }
 
-module.exports = { mix, mixClips, mixTake, mixMs, mixMoments, cleanMix, addPart, addSound, pruneSounds, soundDir, one, pick, applyEdits, render, isFresh, fullTitle, titleStyle, fileName, cleanTags, cleanPicks, LAYOUTS };
+module.exports = { same, freeName, find, withFound, mix, mixClips, mixTake, mixMs, mixMoments, cleanMix, addPart, addSound, pruneSounds, soundDir, one, pick, applyEdits, render, isFresh, fullTitle, titleStyle, fileName, cleanTags, cleanPicks, LAYOUTS };

@@ -234,11 +234,14 @@ async function request(o, messages, maxTokens, hasVideo, timeoutMs = TIMEOUT_MS)
     usage: { prompt: Number(u.prompt_tokens) || 0, completion: Number(u.completion_tokens) || 0, cost: Number.isFinite(Number(u.cost)) ? Number(u.cost) : null } };
 }
 
+// Підказка гравця до саги. Без неї запит - слово в слово той самий
+const notes = (h) => { const t = String(h || '').trim().slice(0, 1500); return t ? '\n\nNotes from the player, who knows this game better than you. They help to name things correctly and to notice what matters to him, but they are not events: report only what is really seen or heard.\n"""\n' + t + '\n"""' : ''; };
+
 // одна хвилина: до 3 спроб отримати розбірливий JSON; мережеві збої й 429/5xx - чекаємо й повторюємо без ліку
 async function doChunk(o, ch, prev, prior) {
   const pe = prev && prev.events && prev.events.length ? prev.events[prev.events.length - 1] : null;
   const ctx = `This clip is ${Math.round((ch.end - ch.start) / 1000)} seconds long (it starts at ${mmss(ch.start)} of the full video, but give all times from 0 = the start of this clip).\n`
-    + (pe ? 'The previous clip ended with: ' + JSON.stringify({ location: pe.location, summary: pe.summary, tags: pe.tags }) : 'This is the first clip of this part of the video.');
+    + (pe ? 'The previous clip ended with: ' + JSON.stringify({ location: pe.location, summary: pe.summary, tags: pe.tags }) : 'This is the first clip of this part of the video.') + notes(o.hint);
   // шматок відео ріжемо один раз на хвилину (повтори запиту - з тим самим файлом), після відповіді видаляємо
   const clip = path.join(o.clipDir, ch.start + '-' + ch.end + '.mp4');
   if (!fs.existsSync(clip)) {
@@ -503,4 +506,4 @@ async function balance(key, opts = {}) {
   return d && Number.isFinite(Number(d.total_credits)) ? Number(d.total_credits) - (Number(d.total_usage) || 0) : null;
 }
 
-module.exports = { recognize, scanTechnical, logId, savedModels, setAside, rebuild, askJson, cutClip, videoPart, secToMs, sleep, checkKey, balance, chunks, clean, toAbs, parseJson, merge, Stop, ApiError, DEFAULT_URL, DEFAULT_MODEL, TAGS };
+module.exports = { notes, recognize, scanTechnical, logId, savedModels, setAside, rebuild, askJson, cutClip, videoPart, secToMs, sleep, checkKey, balance, chunks, clean, toAbs, parseJson, merge, Stop, ApiError, DEFAULT_URL, DEFAULT_MODEL, TAGS };

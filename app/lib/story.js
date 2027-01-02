@@ -210,7 +210,7 @@ async function append(o, oo, usage, videos, old, digestOf) {
     const cut = ov.parts.slice(from, from + len), all = [...new Set([...ids, ...cut.flatMap((p) => p.videos)])].filter((id) => D.has(id)).sort(byOrd), ix = index(all.map((id) => D.get(id)));
     const say = (l) => l.map((p) => `## ${p.title}\n${p.text}`).join('\n\n');
     const user = [`Chronicle: ${ov.title}. ${ov.logline}`, ov.parts.slice(0, from).length ? say(ov.parts.slice(0, from)) : '(nothing before)', len ? 'PASSAGE (write it again):\n' + say(cut) : null, ov.parts.length > from + len ? 'WHAT FOLLOWS (do not write it):\n' + say(ov.parts.slice(from + len)) : null,
-      `DIGESTS${fix || len ? '' : ' OF THE NEW RECORDINGS'}:\n` + all.map((id, i) => digestText(D.get(id), 'V' + (i + 1))).join('\n\n')].filter(Boolean).join('\n\n');
+      `DIGESTS${fix || len ? '' : ' OF THE NEW RECORDINGS'}:\n` + all.map((id, i) => digestText(D.get(id), 'V' + (i + 1))).join('\n\n')].filter(Boolean).join('\n\n') + ai.notes(o.hint);
     const p = await ai.askJson(oo, [{ role: 'system', content: appendPrompt(o.lang, o.game, !!len, Math.max(...g.map((v) => longK(v.duration_ms)))) }, { role: 'user', content: user }], { maxTokens: 24000, check: (j) => cleanPatch(j, ix, ids) });
     ov = { ...ov, parts: [...ov.parts.slice(0, from), ...p.parts, ...ov.parts.slice(from + len).filter((x) => !x.videos.length || x.videos.some((id) => !own.has(id)))], progress: [...ov.progress.filter((x) => !own.has(x.video)), ...p.progress].sort((a, b) => byOrd(a.video, b.video)),
       top: [...ov.top.filter((h) => !own.has(h.split('#')[0])), ...p.top], now: own.has(newest) && p.now ? p.now : ov.now };
@@ -243,7 +243,7 @@ async function build(o) {
     // 0.7.30 зберігала дайджести окремо для кожної моделі
     for (const m of d || since ? [] : [model, 'google/gemini-4-carbon', 'google/gemini-3.5-flash-lite', 'google/gemini-4-neon']) { d = readJson(path.join(cache, v.id + '-' + sha([PROMPT_V, m, o.lang, o.game || '', h]) + '.json')); if (d) break; }
     if (!d || !d.chapters) {
-      const user = `${prev ? 'State at the end of the previous recording:\n' + JSON.stringify(prev.state) + '\nPrevious recording: ' + prev.summary : 'This is the first recording of the playthrough.'}\n\nRecording ${i + 1} of ${videos.length}, ${v.id}, length ${tc(v.duration_ms || 0)}. Event log:\n${journal(v.events)}`;
+      const user = `${prev ? 'State at the end of the previous recording:\n' + JSON.stringify(prev.state) + '\nPrevious recording: ' + prev.summary : 'This is the first recording of the playthrough.'}\n\nRecording ${i + 1} of ${videos.length}, ${v.id}, length ${tc(v.duration_ms || 0)}. Event log:\n${journal(v.events)}${ai.notes(o.hint)}`;
       d = await ai.askJson(oo, [{ role: 'system', content: digestPrompt(o.lang, o.game, longK(v.duration_ms)) }, { role: 'user', content: user }], { maxTokens: 24000, check: (j) => cleanDigest(j, v.id, v.events) });
       d.duration_ms = v.duration_ms || endOf(v.events[v.events.length - 1]);
       writeAtomic(file, JSON.stringify(d));
@@ -632,6 +632,6 @@ async function chat(o, story, events, history, question) {
   return { answer: cleanAnswer(r.answer, ix), usage };
 }
 
-module.exports = { build, plan, refine, render, fcpXml, scriptMd, chat, applyEdits, stdFps, groupOf, byOrder, eventsHash, journal, filmMs, itemMs, tc,
+module.exports = { KINDS, digestText, build, plan, refine, render, fcpXml, scriptMd, chat, applyEdits, stdFps, groupOf, byOrder, eventsHash, journal, filmMs, itemMs, tc,
   cleanDigest, cleanOverall, cleanFilm, cleanAnswer, index, windowOf, assFile, fileUrl, probeSource,
   _: { digestPrompt, longK, str, text, clamp, sha, uid, langName, metered, zero, assText, assTime } };
